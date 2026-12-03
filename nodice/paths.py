@@ -1,7 +1,7 @@
 """Where NoDiCE keeps its files, the way normal Windows programs do.
 
     Error log   %LOCALAPPDATA%\\NoDiCE\\logs\\NoDiCE-errors.log
-    Settings    %APPDATA%\\NoDiCE\\           (GitHub key lives here)
+    Settings    %APPDATA%\\NoDiCE\\settings.json (+ the GitHub key)
     Data logs   Documents\\NoDiCE\\Logs        (default; you can pick another)
 
 On Linux/macOS (tests, source checkouts) the same layout goes under ~/.local
@@ -24,6 +24,19 @@ def local_data_dir():
     else:
         base = os.environ.get("XDG_STATE_HOME") or os.path.join(_home(), ".local", "state")
     return os.path.join(base, APP)
+
+
+def config_dir():
+    """Roaming per-user settings (%APPDATA%\\NoDiCE on Windows)."""
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.join(_home(), "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_home(), ".config")
+    return os.path.join(base, APP)
+
+
+def settings_path():
+    return os.path.join(config_dir(), "settings.json")
 
 
 def log_dir():

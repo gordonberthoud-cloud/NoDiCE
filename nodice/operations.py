@@ -390,6 +390,22 @@ def _wake_buses(conn, on_status):
             on_status(f"Couldn't set the dashboard clock ({exc}).")
 
 
+def _is_me9_sbl(sbl):
+    return sbl is not None and sbl.call == p1.ME9_SBL_ADDRESS
+
+
+def _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_status):
+    """Read with the running SBL, using the read command that SBL has.
+
+    The P1 ME9.0 SBL has no 0xBC read command (only the P2 ME7 one does), so
+    it reads one byte at a time with set-address (0x9C) + checksum (0xB4).
+    """
+    if _is_me9_sbl(sbl):
+        return d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress,
+                                                  should_stop, on_status)
+    return d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
+
+
 def resolve_sbl(ecu_addr, sbl_path):
     """The SBL to use: the one picked in the UI, else NoDiCE's built-in one."""
     return sbl_path or p1.default_sbl_path(ecu_addr)
@@ -402,9 +418,9 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 
     Same sequence as the old D2ReaderME7 / D2FlasherImpl: sleep the buses,
     start the primary bootloader, upload + start the secondary bootloader
-    (built-in P1 ME9.0 one unless another is chosen), read with 0xBC, and
-    ALWAYS wake the buses at the end. Modules without an SBL fall back to the
-    slow checksum read.
+    (built-in P1 ME9.0 one unless another is chosen), read, and ALWAYS wake
+    the buses at the end. The ME9.0 SBL reads byte by byte with 0x9C + 0xB4
+    (it has no 0xBC); other SBLs use 0xBC; no SBL = checksum read via the PBL.
     """
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
@@ -412,6 +428,10 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
+    if _is_me9_sbl(sbl):
+        problem = p1.me9_sbl_range_problem(start, size)
+        if problem:
+            raise ValueError(problem)   # before touching the car
     step = _Steps(on_status, 5 if sbl else 4)
 
     with D2Connection(device, pins, with_ms=True) as conn:
@@ -432,7 +452,7 @@ def dump_memory(device, ecu_addr, start, size, out_path,
                     on_status(f"Starting the secondary bootloader at 0x{sbl.call:X}...")
                     d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
                 step(f"Reading 0x{size:X} bytes from 0x{start:X}")
-                data = d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
+                data = _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_status)
             else:
                 step(f"Reading 0x{size:X} bytes from 0x{start:X} (checksum method, slow)")
                 data = d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress,
@@ -470,6 +490,11 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path,
     firmware = load_firmware(firmware_path, base_address=base_address)
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
+    if _is_me9_sbl(sbl):
+        for write_offset, data in firmware.chunks:
+            problem = p1.me9_sbl_range_problem(write_offset, len(data))
+            if problem:
+                raise ValueError("Can't flash this file: " + problem)
 
     with D2Connection(device, pins, with_ms=True) as conn:
         can = conn.can
@@ -495,9 +520,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path,
             backup = bytearray()
             for write_offset, data in firmware.chunks:
                 if sbl is not None:
-                    region = d2.bootloader.read_memory_me7(
-                        can, ecu_addr, write_offset, len(data), on_progress, should_stop
-                    )
+                    region = _sbl_read(can, ecu_addr, sbl, write_offset, len(data),
+                                       on_progress, should_stop, on_status)
                 else:
                     region = d2.bootloader.read_memory_checksum(
                         can, ecu_addr, write_offset, len(data), on_progress, should_stop

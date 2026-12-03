@@ -36,6 +36,7 @@ from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
+from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
 ECU_PRESETS = [
     ("Engine ECM (petrol) 0x7A", 0x7A),
@@ -46,7 +47,7 @@ ECU_PRESETS = [
 ]
 
 
-from ..paths import error_log_path, log_dir, default_datalog_folder  # noqa: E402
+from ..paths import error_log_path, log_dir, default_datalog_folder, open_in_explorer  # noqa: E402
 
 DEFAULT_LOG_FOLDER = default_datalog_folder()
 
@@ -134,12 +135,21 @@ class NoDiceApp(ctk.CTk):
         self._show_selected_only = False
         self._row_by_name = {}
 
+        # Remembered between sessions (adapter, pins, ECU, sort order).
+        self.settings = Settings()
+        pin_labels = [t for t, _ in p1.PIN_CHOICES]
+        ecu_labels = [t for t, _ in ECU_PRESETS]
+        saved_pins, saved_ecu = self.settings.get("pins"), self.settings.get("ecu")
         self.device_var = tk.StringVar()
-        self.pins_var = tk.StringVar(value=p1.PIN_CHOICES[0][0])
-        self.ecu_var = tk.StringVar(value=ECU_PRESETS[0][0])
+        self.pins_var = tk.StringVar(value=saved_pins if saved_pins in pin_labels else pin_labels[0])
+        self.ecu_var = tk.StringVar(value=saved_ecu if saved_ecu in ecu_labels else ecu_labels[0])
+        self.sort_var = tk.StringVar(value="Most used" if self.settings.get("sort") == SORT_USED else "A–Z")
 
         self._build()
         self._refresh_devices()
+        for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu")):
+            var.trace_add("write", lambda *_a, v=var, k=key: self._remember(k, v.get()))
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(120, self._drain)
 
     # -- icon -----------------------------------------------------------------
@@ -182,18 +192,9 @@ class NoDiceApp(ctk.CTk):
         self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
-
-        # One-click updater lives at the bottom of the sidebar, error log above it.
-        self._errlog_btn = ctk.CTkButton(
-            sb, text="\U0001f4c4  Error Log", height=34,
-            fg_color="gray30", hover_color="gray40",
-            command=self._on_error_log, font=ctk.CTkFont(size=13))
-        self._update_btn = ctk.CTkButton(
-            sb, text="⭳  Check for Updates", height=38,
-            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER,
-            command=self._on_check_updates, font=ctk.CTkFont(size=13))
-        self._update_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 16))
-        self._errlog_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 4))
+        # Settings (updates, error log) sits apart at the bottom of the sidebar.
+        self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
+        self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
 
         self._view = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
         self._view.pack(side="right", fill="both", expand=True)
@@ -202,6 +203,7 @@ class NoDiceApp(ctk.CTk):
         self._build_connection()
         self._build_flasher()
         self._build_logger()
+        self._build_settings()
 
         # Shared progress + status at the very bottom.
         bar = ctk.CTkFrame(self._view, fg_color="transparent")
@@ -282,9 +284,13 @@ class NoDiceApp(ctk.CTk):
         self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
         ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
                       command=self._refresh_devices).grid(row=0, column=2, padx=6)
-        self._labeled_option(grid, 1, "CAN pins:", self.pins_var, [t for t, _ in p1.PIN_CHOICES])
-        self._labeled_option(grid, 2, "Target ECU:", self.ecu_var, [t for t, _ in ECU_PRESETS])
+        self._pins_om = self._labeled_option(grid, 1, "CAN pins:", self.pins_var, [])
+        self._ecu_om = self._labeled_option(grid, 2, "Target ECU:", self.ecu_var, [])
+        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=3, column=0, sticky="w", padx=4, pady=6)
+        ctk.CTkSegmentedButton(grid, values=["Most used", "A–Z"], variable=self.sort_var,
+                               command=self._on_sort_change).grid(row=3, column=1, sticky="w", padx=4, pady=6)
         grid.columnconfigure(1, weight=1)
+        self._apply_sort()
 
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=18)
@@ -298,6 +304,72 @@ class NoDiceApp(ctk.CTk):
         om = ctk.CTkOptionMenu(parent, variable=var, values=values or [""], width=320)
         om.grid(row=row, column=1, sticky="we", padx=4, pady=6)
         return om
+
+    # ---- remembered settings + list sorting --------------------------------
+    def _remember(self, key, value):
+        self.settings.set(key, value)
+        self.settings.save()
+
+    def _on_sort_change(self, value):
+        self.settings.set("sort", SORT_USED if value == "Most used" else SORT_AZ)
+        self.settings.save()
+        self._apply_sort()
+
+    def _apply_sort(self):
+        st = self.settings
+        self._dev_om.configure(values=st.sort_labels("device", [d.label for d in self.devices]) or [""])
+        self._pins_om.configure(values=st.sort_labels("pins", [t for t, _ in p1.PIN_CHOICES]))
+        self._ecu_om.configure(values=st.sort_labels("ecu", [t for t, _ in ECU_PRESETS]))
+
+    def _count_use(self):
+        """Called when an action actually uses the current choices."""
+        self.settings.count_use("device", self.device_var.get())
+        self.settings.count_use("pins", self.pins_var.get())
+        self.settings.count_use("ecu", self.ecu_var.get())
+        self.settings.save()
+        if self.settings.get("sort") == SORT_USED:
+            self._apply_sort()
+
+    def _on_close(self):
+        self.settings.set("device", self.device_var.get())
+        self.settings.set("pins", self.pins_var.get())
+        self.settings.set("ecu", self.ecu_var.get())
+        self.settings.save()
+        self.destroy()
+
+    # ---- Settings page ------------------------------------------------------
+    def _build_settings(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["settings"] = f
+        ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
+                     text_color="gray60").pack(anchor="w", padx=18)
+
+        def section(title, note):
+            box = ctk.CTkFrame(f, corner_radius=10)
+            box.pack(fill="x", padx=18, pady=(14, 0))
+            ctk.CTkLabel(box, text=title, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
+            ctk.CTkLabel(box, text=note, text_color="gray60", justify="left").pack(anchor="w", padx=14)
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(anchor="w", padx=14, pady=10)
+            return row
+
+        row = section("Updates", f"You have NoDiCE v{__version__}.")
+        self._update_btn = ctk.CTkButton(
+            row, text="⭳  Check for Updates", height=36,
+            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER, command=self._on_check_updates)
+        self._update_btn.pack(side="left")
+
+        row = section("Error log", f"Details of anything that went wrong are saved to:\n{error_log_path()}")
+        ctk.CTkButton(row, text="\U0001f4c4  View Error Log", command=self._on_error_log).pack(side="left")
+        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
+                      command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
+
+        row = section("Remembered settings",
+                      "Your adapter, CAN pins, target ECU and list order are remembered here:\n"
+                      + self.settings.path)
+        ctk.CTkButton(row, text="\U0001f4c2  Open folder", fg_color="gray35", hover_color="gray45",
+                      command=lambda: open_in_explorer(self.settings.path)).pack(side="left")
 
     # ---- Flasher ------------------------------------------------------------
     def _build_flasher(self):
@@ -323,10 +395,11 @@ class NoDiceApp(ctk.CTk):
         self.read_out = self._file_row(rd, "Save to (.bin):", save=True, types=[("Binary", "*.bin")])
         self.read_sbl = self._file_row(rd, "Bootloader SBL (.vbf, optional):")
         ctk.CTkLabel(rd, text="Leave the SBL empty for the engine ECU: NoDiCE uses its built-in "
-                     "P1 ME9.0 bootloader. The CAN buses are always woken up afterwards.",
-                     text_color="gray60").pack(anchor="w")
-        self.read_addr = self._entry_row(rd, "Start address:", "0x0")
-        self.read_size = self._entry_row(rd, "Size (bytes):", "0x80000")
+                     "P1 ME9.0 bootloader. It can read 0x20000-0x1FFFFF (not 0x90000-0x9FFFF), "
+                     "one byte at a time, so start small. The CAN buses are always woken afterwards.",
+                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w")
+        self.read_addr = self._entry_row(rd, "Start address:", "0x20000")
+        self.read_size = self._entry_row(rd, "Size (bytes):", "0x1000")
         ctk.CTkButton(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=8)
 
         pn = tabs.tab("PIN")
@@ -507,6 +580,13 @@ class NoDiceApp(ctk.CTk):
             self._status("Busy -- wait for the current action to finish."); return False
         if self.selected_device() is None:
             self._status("No adapter selected (Connection tab → Refresh)."); return False
+        if self._connected:
+            # The Logger holds the adapter open; a second open fails instantly.
+            messagebox.showinfo("Logger is connected", parent=self,
+                                message="The Logger is using the adapter right now.\n\n"
+                                        "Disconnect it on the Logger page, then try again.")
+            return False
+        self._count_use()
         self.busy = True
         self.stop_flag.clear()
         self._job_start = time.time()
@@ -587,10 +667,13 @@ class NoDiceApp(ctk.CTk):
     # -- Connection actions ---------------------------------------------------
     def _refresh_devices(self):
         self.devices = operations.detect_adapters()
-        labels = [d.label for d in self.devices]
+        labels = self.settings.sort_labels("device", [d.label for d in self.devices])
         self._dev_om.configure(values=labels or [""])
         if labels:
-            self.device_var.set(labels[0]); self._status(f"Found {len(self.devices)} adapter(s).")
+            saved = self.settings.get("device")
+            current = self.device_var.get()
+            pick = current if current in labels else (saved if saved in labels else labels[0])
+            self.device_var.set(pick); self._status(f"Found {len(self.devices)} adapter(s).")
         else:
             self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh.")
 
@@ -870,6 +953,9 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected."); return
         if not any(p.enabled for p in self.params):
             self._status("Load/enable some parameters first."); return
+        if self.busy:
+            self._status("Busy -- wait for the current action to finish."); return
+        self._count_use()
         self._logger_stop.clear()
         self._connected = True
         self._plot_start = time.time()

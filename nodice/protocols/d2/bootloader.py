@@ -221,12 +221,27 @@ def read_memory_me7(channel, ecu_id, start, size, progress_cb=None, should_stop=
     return bytes(out)
 
 
+def _checksum_byte(channel, ecu_id, addr, timeout_ms=3000):
+    """Ask for the checksum of [addr, addr+1) -- i.e. the byte at addr.
+
+    Returns the byte, or None if no 0xB1 answer came within the window.
+    Other frames that turn up (e.g. a late 0x9C echo) are skipped.
+    """
+    channel.clear_rx()
+    channel.send(_frame(ecu_id, [0xB4] + _u32(addr + 1)), timeout_ms)
+    for resp in _replies(channel, 10, timeout_ms):
+        if len(resp.data) >= 3 and resp.data[0] == ecu_id and resp.data[1] == 0xB1:
+            return resp.data[2]
+    return None
+
+
 def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_stop=None,
                          on_retry=None):
-    """Read memory one byte at a time via the checksum trick (no SBL needed).
+    """Read memory one byte at a time via the checksum trick.
 
-    Port of D2ReaderChecksum: set address, then [ecu, 0xB4, (addr+1)4]; when the
-    reply is 0xB1 the byte is reply[2].
+    Port of D2ReaderChecksum: set address (0x9C), then [ecu, 0xB4, (addr+1)4];
+    the 0xB1 reply's data[2] is the byte. This is also the only way to read
+    with the P1 ME9.0 SBL (it has no 0xBC read command).
     """
     progress_cb = progress_cb or (lambda n: None)
     should_stop = should_stop or (lambda: False)
@@ -235,9 +250,16 @@ def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_
         if should_stop():
             break
         addr = start + i
-        set_address(channel, ecu_id, addr, on_retry)
-        resp = _send_read_one(channel, _frame(ecu_id, [0xB4] + _u32(addr + 1)))
-        if len(resp.data) >= 3 and resp.data[1] == 0xB1:
-            out.append(resp.data[2])
-            progress_cb(1)
+        value = None
+        for _attempt in range(3):
+            set_address(channel, ecu_id, addr, on_retry)
+            value = _checksum_byte(channel, ecu_id, addr)
+            if value is not None:
+                break
+            if on_retry:
+                on_retry(f"No checksum answer at 0x{addr:X}, trying again")
+        if value is None:
+            raise RuntimeError(f"ECU stopped answering while reading at 0x{addr:X} (0xB4)")
+        out.append(value)
+        progress_cb(1)
     return bytes(out)

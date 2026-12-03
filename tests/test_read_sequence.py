@@ -95,7 +95,7 @@ class AlwaysWakes(unittest.TestCase):
              mock.patch.object(bl, "start_pbl"), \
              mock.patch.object(bl, "transfer_data", side_effect=RuntimeError("no 0x9C")):
             with self.assertRaises(RuntimeError):
-                operations.dump_memory(object(), 0x7A, 0, 16, "/nonexistent/x.bin")
+                operations.dump_memory(object(), 0x7A, 0x20000, 16, "/nonexistent/x.bin")
         self.assertIn(WAKE, conns[0].can.sent)
         self.assertIn(WAKE, conns[0].ms.sent)
         # then the DIM clock, on the MS bus only (old tool: SetDIMTime)
@@ -110,7 +110,7 @@ class AlwaysWakes(unittest.TestCase):
              mock.patch.object(bl, "fall_asleep"), \
              mock.patch.object(bl, "start_pbl", side_effect=RuntimeError("no 0xC6")):
             with self.assertRaises(RuntimeError):
-                operations.dump_memory(object(), 0x7A, 0, 16, "/nonexistent/x.bin", on_status=notes.append)
+                operations.dump_memory(object(), 0x7A, 0x20000, 16, "/nonexistent/x.bin", on_status=notes.append)
         self.assertTrue(notes[0].startswith("Step 1/5"))
         self.assertTrue(any("Waking the network" in n for n in notes))
 
