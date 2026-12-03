@@ -24,49 +24,55 @@ copy (or `git pull` if you use git) and run again.
 
 ---
 
-## Running it
+## Opening No-DiCE (the window)
 
-Open **Command Prompt**, go to the No-DiCE folder, and run the commands below.
-(To get to the folder, type `cd ` then drag the No-DiCE folder onto the window
-and press Enter.)
+**Double-click `No-DiCE.bat`** in the No-DiCE folder. That's it — the window
+opens. No typing, no commands.
 
-### Step 1 — check your adapter is visible (safe, nothing sent)
+(If Windows hasn't found Python yet, the launcher will tell you to install
+Python 3.9+ with "Add Python to PATH" ticked, then try again.)
 
-```
-python scripts\detect_adapter.py
-```
+### Using the window
 
-This lists your installed J2534 adapters and opens one to confirm No-DiCE can
-talk to it. It does not touch any car. You should see your MongoosePro listed.
+Everything is buttons, and everything here is **safe** — No-DiCE only listens
+to the car, it never sends anything to the ECU.
 
-### Step 2 — listen to your car (safe, receive-only)
-
-With the car's ignition on and the adapter plugged into the OBD port:
-
-```
-python scripts\sniff_can.py --seconds 30 --save mycar.csv
-```
-
-This **only listens** — it never sends anything to the car, so it cannot change
-or harm anything. It prints every CAN message it hears and saves them to
-`mycar.csv`. That recording is exactly what we'll use to get reading working
-correctly for your P1.
+1. **Detect Adapter** — pick your adapter in the dropdown (your MongoosePro
+   should be there) and click *Detect Adapter*. It confirms No-DiCE can talk to
+   it. Nothing is sent to any car.
+2. **Start Listening** — with the ignition on and the adapter plugged into the
+   OBD port, set how many seconds (or tick *Keep listening until I click Stop*)
+   and click *Start Listening*. Every CAN message the car is sending scrolls in
+   the Output box.
+3. **Save capture to CSV** — saves what you heard to a file. **Send me that
+   file** and I'll use it to get reading working correctly for your P1.
 
 If you see **no** messages, that's useful too: it most likely means your ECU is
-on the adapter's *other* CAN channel (your adapter has two). Note it and we'll
-adjust the bus selection.
+on the adapter's *other* CAN channel (your adapter has two). Tell me and I'll
+switch which channel we open.
+
+### (Optional) command-line fallback
+
+If you ever want to run things without the window, the same two actions exist
+as scripts: `python scripts\detect_adapter.py` and
+`python scripts\sniff_can.py --seconds 30 --save mycar.csv`. You don't need
+these — the window is the normal way.
 
 ---
 
 ## How it's organised (plain overview)
 
 ```
+No-DiCE.bat   <- double-click this to open the window
+app.py        same thing, for `python app.py`
 nodice/
+  ui/         the window you see (app.py)
+  operations.py the actions behind the buttons (detect, capture) -- shared code
   j2534/      talks to the adapter's Windows driver (find it, open it, read/write CAN)
   can/        a simple CAN "frame" and a send/receive channel
   protocols/  the ECU's language -- D2 today (what your P1 uses); UDS/KWP later
   platforms/  per-car settings -- p1.py is your car (Bosch ME9.0, D2 over CAN)
-scripts/      the things you actually run (detect_adapter, sniff_can)
+scripts/      optional command-line fallback (same actions as the window)
 ```
 
 Each layer is small and independent, so it's easy to change one piece without
@@ -85,6 +91,7 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 
 ## Status
 
-Early foundation. Working now: adapter detection and passive CAN sniffing.
-In progress: faithfully porting the old tool's P1/D2 connect-and-read sequence
-so we have something concrete to run and debug against the car.
+Early foundation with a working window. Working now: a desktop app that detects
+your adapter and captures live CAN traffic (listen-only). Under the hood, the
+old tool's P1/D2 message format is ported and tested, ready to debug against
+your car using the captures you save.
