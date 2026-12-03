@@ -1,4 +1,4 @@
-"""No-DiCE desktop app -- styled to match the v1.5.0 wrapper UI.
+"""NoDiCE desktop app -- styled to match the v1.5.0 wrapper UI.
 
 Dark theme, left sidebar (Connection / Flasher / Logger), colored action
 buttons, and the full Logger (parameters table with live values + min/max,
@@ -41,7 +41,7 @@ def _assets_dir():
 
 
 ASSETS = _assets_dir()
-ICON_PATH = os.path.join(ASSETS, "no-dice.ico")
+ICON_PATH = os.path.join(ASSETS, "nodice.ico")
 
 ECU_PRESETS = [
     ("Engine ECM (petrol) 0x7A", 0x7A),
@@ -67,7 +67,7 @@ class NoDiceApp(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode(theme.APPEARANCE)
         ctk.set_default_color_theme(theme.COLOR_THEME)
-        self.title(f"No-DiCE  v{__version__}")
+        self.title(f"NoDiCE  v{__version__}")
         self.geometry(theme.WINDOW_SIZE)
         self.minsize(*theme.WINDOW_MIN)
         self._apply_icon()
@@ -137,7 +137,7 @@ class NoDiceApp(ctk.CTk):
         sb = ctk.CTkFrame(self, width=theme.SIDEBAR_WIDTH, corner_radius=0)
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
-        ctk.CTkLabel(sb, text="\U0001f527 No-DiCE",
+        ctk.CTkLabel(sb, text="\U0001f527 NoDiCE",
                      font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(22, 2))
         ctk.CTkLabel(sb, text=f"v{__version__}", font=ctk.CTkFont(size=11),
                      text_color="gray55").pack()
@@ -779,25 +779,25 @@ class NoDiceApp(ctk.CTk):
         self._update_btn.configure(state="normal", text="⭳  Check for Updates")
         if status == "up_to_date":
             self._status("You're up to date.")
-            messagebox.showinfo("No-DiCE", "You're up to date. \U0001f389")
+            messagebox.showinfo("NoDiCE", "You're up to date. \U0001f389")
         elif status in ("no_git", "no_auth"):
             self._status("Auto-update isn't available.")
-            messagebox.showwarning("No-DiCE", res.get("message", ""))
+            messagebox.showwarning("NoDiCE", res.get("message", ""))
         else:  # error
             self._status("Update check failed.")
-            messagebox.showwarning("No-DiCE", "Couldn't check for updates.\n\n"
+            messagebox.showwarning("NoDiCE", "Couldn't check for updates.\n\n"
                                    + res.get("message", ""))
 
     def _handle_update_applied(self, res):
         if res.get("status") == "ok":
             self._status("Updated, restarting.")
-            messagebox.showinfo("No-DiCE", "Update installed. No-DiCE will now restart.")
+            messagebox.showinfo("NoDiCE", "Update installed. NoDiCE will now restart.")
             updater.relaunch()
             self.destroy()
         else:
             self._update_btn.configure(state="normal", text="⭳  Check for Updates")
             self._status("Update failed.")
-            messagebox.showwarning("No-DiCE",
+            messagebox.showwarning("NoDiCE",
                                    "Couldn't install the update automatically.\n\n"
                                    + res.get("message", "")
                                    + "\n\nYou can still update with GitHub Desktop.")

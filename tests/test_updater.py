@@ -35,8 +35,8 @@ def _fake_resp(payload):
 
 class ReleaseCheck(unittest.TestCase):
     def _release(self, tag, with_asset=True):
-        assets = [{"name": "No-DiCE.exe", "url": "https://api/asset/1",
-                   "browser_download_url": "https://dl/No-DiCE.exe"}] if with_asset else []
+        assets = [{"name": "NoDiCE.exe", "url": "https://api/asset/1",
+                   "browser_download_url": "https://dl/NoDiCE.exe"}] if with_asset else []
         return {"tag_name": tag, "assets": assets}
 
     def test_update_available(self):

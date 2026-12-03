@@ -1,4 +1,4 @@
-"""No-DiCE — a ground-up tool for logging and flashing Volvo ECUs.
+"""NoDiCE — a ground-up tool for logging and flashing Volvo ECUs.
 
 This package is organised in clean layers, from the hardware up:
 

@@ -1,6 +1,6 @@
-"""Launch the No-DiCE window.
+"""Launch the NoDiCE window.
 
-Most people just double-click `No-DiCE.bat`. This file does the same thing and
+Most people just double-click `NoDiCE.bat`. This file does the same thing and
 can be run with `python app.py` if you prefer.
 """
 

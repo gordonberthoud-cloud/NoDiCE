@@ -1,10 +1,10 @@
 name: Build Windows exe
 
-# Builds No-DiCE.exe on a real Windows runner with PyInstaller.
+# Builds NoDiCE.exe on a real Windows runner with PyInstaller.
 #   * on a pull request / manual run  -> build and upload the exe as an artifact
 #     (so we can confirm the build is green before merging / releasing)
 #   * on pushing a version tag v*     -> build and publish it to a GitHub Release
-#     so Gordon gets a downloadable No-DiCE.exe
+#     so Gordon gets a downloadable NoDiCE.exe
 
 on:
   pull_request:
@@ -34,7 +34,7 @@ jobs:
           pip install customtkinter matplotlib pyinstaller
 
       - name: Build the exe
-        run: pyinstaller --noconfirm --clean "No-DiCE.spec"
+        run: pyinstaller --noconfirm --clean "NoDiCE.spec"
 
       - name: Show what was built
         run: dir dist
@@ -42,8 +42,8 @@ jobs:
       - name: Upload the exe as a build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: No-DiCE-exe
-          path: dist/No-DiCE.exe
+          name: NoDiCE-exe
+          path: dist/NoDiCE.exe
           if-no-files-found: error
 
       - name: Publish to a GitHub Release (tagged builds only)
@@ -51,7 +51,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" "dist/No-DiCE.exe" `
+          gh release create "${{ github.ref_name }}" "dist/NoDiCE.exe" `
             --repo "${{ github.repository }}" `
-            --title "No-DiCE ${{ github.ref_name }}" `
-            --notes "Automated build of No-DiCE ${{ github.ref_name }}. Download No-DiCE.exe below and double-click it -- no Python needed. In-app Check for Updates handles future versions."
+            --title "NoDiCE ${{ github.ref_name }}" `
+            --notes "Automated build of NoDiCE ${{ github.ref_name }}. Download NoDiCE.exe below and double-click it -- no Python needed. In-app Check for Updates handles future versions."

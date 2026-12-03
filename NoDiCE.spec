@@ -1,7 +1,7 @@
-# PyInstaller spec for No-DiCE -- a single-file, windowed Windows .exe.
+# PyInstaller spec for NoDiCE -- a single-file, windowed Windows .exe.
 #
 # Built on a Windows runner by the GitHub Actions workflow
-# (.github/workflows/build-exe.yml). Produces dist/No-DiCE.exe with Gordon's
+# (.github/workflows/build-exe.yml). Produces dist/NoDiCE.exe with Gordon's
 # icon baked in and no console window.
 #
 # customtkinter ships theme JSON + assets as package data, so we collect the
@@ -17,7 +17,7 @@ for _pkg in ("customtkinter",):
     hiddenimports += _h
 
 # Ship the icon alongside the frozen app too, so the UI can set its window icon.
-datas += [("assets/no-dice.ico", "assets")]
+datas += [("assets/nodice.ico", "assets")]
 
 block_cipher = None
 
@@ -42,12 +42,12 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="No-DiCE",
+    name="NoDiCE",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     runtime_tmpdir=None,
     console=False,              # windowed app, no console
-    icon="assets/no-dice.ico",
+    icon="assets/nodice.ico",
 )

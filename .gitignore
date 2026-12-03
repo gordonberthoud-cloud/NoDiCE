@@ -22,4 +22,4 @@ build/
 dist/
 
 # Never commit a GitHub token used by the exe's updater
-No-DiCE.token
+NoDiCE.token

@@ -1,4 +1,4 @@
-"""Entry point for the packaged No-DiCE.exe (PyInstaller bundles this).
+"""Entry point for the packaged NoDiCE.exe (PyInstaller bundles this).
 
 Running from source still uses `python -m nodice.ui.app`; this thin wrapper
 exists so PyInstaller has a single script to freeze into one .exe.

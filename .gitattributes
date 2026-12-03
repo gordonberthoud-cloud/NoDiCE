@@ -1,0 +1,3 @@
+# Batch files must have Windows (CRLF) line endings or cmd.exe can misparse them.
+*.bat text eol=crlf
+*.ico binary

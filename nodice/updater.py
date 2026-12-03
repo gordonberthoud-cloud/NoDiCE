@@ -7,9 +7,9 @@ Two very different situations, picked automatically:
   sign-in GitHub Desktop already stored, which matters because the repo is
   private.
 
-* **Running as the packaged No-DiCE.exe** (PyInstaller, `sys.frozen`): there is
+* **Running as the packaged NoDiCE.exe** (PyInstaller, `sys.frozen`): there is
   no git repo or Python source to pull. Instead we ask GitHub *Releases* for the
-  latest version, download the new `No-DiCE.exe`, swap it in next to the running
+  latest version, download the new `NoDiCE.exe`, swap it in next to the running
   one, and restart. (On Windows a running .exe can't be overwritten but it *can*
   be renamed, so we rename the old one aside, drop the new one in its place, and
   clean up the leftover on next launch.)
@@ -20,7 +20,7 @@ error (no internet, no git, a private release we can't authenticate to, etc.).
 
 Private-repo note: downloading a Release asset from a *private* repo needs a
 GitHub token. The exe looks for one in the ``NODICE_GITHUB_TOKEN`` environment
-variable or a ``No-DiCE.token`` file sitting next to the exe (first line). If
+variable or a ``NoDiCE.token`` file sitting next to the exe (first line). If
 the repo is public, no token is needed. When neither applies, Check for Updates
 says so plainly instead of failing cryptically.
 """
@@ -35,7 +35,7 @@ import urllib.request
 from . import __version__
 
 REPO = "gordonberthoud-cloud/NoDiCE"
-ASSET_NAME = "No-DiCE.exe"
+ASSET_NAME = "NoDiCE.exe"
 _API = "https://api.github.com"
 
 # Don't flash a console window when we shell out to git on Windows.
@@ -93,7 +93,7 @@ def _token():
     if tok:
         return tok
     try:
-        sidecar = os.path.join(os.path.dirname(sys.executable), "No-DiCE.token")
+        sidecar = os.path.join(os.path.dirname(sys.executable), "NoDiCE.token")
         if os.path.exists(sidecar):
             with open(sidecar, encoding="utf-8") as fh:
                 return fh.readline().strip()
@@ -105,7 +105,7 @@ def _token():
 def _api_request(url, accept="application/vnd.github+json"):
     req = urllib.request.Request(url)
     req.add_header("Accept", accept)
-    req.add_header("User-Agent", "No-DiCE-Updater")
+    req.add_header("User-Agent", "NoDiCE-Updater")
     tok = _token()
     if tok:
         req.add_header("Authorization", f"Bearer {tok}")
@@ -120,10 +120,10 @@ def _release_check():
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404):
             return {"status": "no_auth", "message":
-                    "No-DiCE couldn't read its updates from GitHub. The project "
+                    "NoDiCE couldn't read its updates from GitHub. The project "
                     "is private, so in-app updates need a GitHub access token "
                     "(or the project made public). Until then you can download "
-                    "the latest No-DiCE.exe from the project's Releases page."}
+                    "the latest NoDiCE.exe from the project's Releases page."}
         return {"status": "error", "message": f"GitHub returned an error ({exc.code})."}
     except urllib.error.URLError:
         return {"status": "error", "message":
@@ -135,7 +135,7 @@ def _release_check():
     asset = next((a for a in data.get("assets", []) if a.get("name") == ASSET_NAME), None)
     if not asset:
         return {"status": "error", "message":
-                "The latest release has no No-DiCE.exe attached yet. Try again shortly."}
+                "The latest release has no NoDiCE.exe attached yet. Try again shortly."}
 
     if not _is_newer(tag, __version__):
         return {"status": "up_to_date", "message": "You're up to date."}
@@ -151,7 +151,7 @@ def _release_apply(info):
     browser_url = info.get("browser_url")
     exe = os.path.abspath(sys.executable)
     folder = os.path.dirname(exe)
-    new_tmp = os.path.join(folder, "No-DiCE.new.exe")
+    new_tmp = os.path.join(folder, "NoDiCE.new.exe")
 
     # Prefer the authenticated asset API (works for private repos with a token);
     # fall back to the public browser URL.
@@ -161,7 +161,7 @@ def _release_apply(info):
                     open(new_tmp, "wb") as out:
                 _copy(resp, out)
         else:
-            req = urllib.request.Request(browser_url, headers={"User-Agent": "No-DiCE-Updater"})
+            req = urllib.request.Request(browser_url, headers={"User-Agent": "NoDiCE-Updater"})
             with urllib.request.urlopen(req, timeout=120) as resp, open(new_tmp, "wb") as out:
                 _copy(resp, out)
     except Exception as exc:
@@ -193,7 +193,7 @@ def _release_apply(info):
 
 
 def cleanup_old_exe():
-    """Delete the leftover No-DiCE.exe.old from a previous self-update."""
+    """Delete the leftover NoDiCE.exe.old from a previous self-update."""
     if not is_frozen():
         return
     _quiet_remove(os.path.abspath(sys.executable) + ".old")
@@ -259,11 +259,11 @@ def _git_check(root=None):
     root = root or find_repo_root()
     if not root:
         return {"status": "no_git", "message":
-                "No-DiCE isn't set up for auto-update. Reinstall it by cloning "
+                "NoDiCE isn't set up for auto-update. Reinstall it by cloning "
                 "the repo with GitHub Desktop and updates will work from here."}
     if not _git_available():
         return {"status": "no_git", "message":
-                "Git isn't installed, so No-DiCE can't auto-update. Install "
+                "Git isn't installed, so NoDiCE can't auto-update. Install "
                 "GitHub Desktop (it includes git), then try again."}
 
     rc, out = _git(root, "fetch", "--quiet", "origin")
@@ -307,13 +307,13 @@ def _git_apply(root=None):
 # relaunch (both modes)
 # ---------------------------------------------------------------------------
 def relaunch(root=None):
-    """Start a fresh copy of No-DiCE, then the caller should close this one."""
+    """Start a fresh copy of NoDiCE, then the caller should close this one."""
     try:
         if is_frozen():
             subprocess.Popen([sys.executable], cwd=os.path.dirname(sys.executable))
             return True
         root = root or find_repo_root() or os.getcwd()
-        bat = os.path.join(root, "No-DiCE.bat")
+        bat = os.path.join(root, "NoDiCE.bat")
         if sys.platform == "win32" and os.path.exists(bat):
             os.startfile(bat)  # noqa: S606 -- launching our own script
             return True

@@ -1,6 +1,6 @@
 # Architecture
 
-No-DiCE is built in clean layers, lowest (hardware) to highest (UI). Each layer
+NoDiCE is built in clean layers, lowest (hardware) to highest (UI). Each layer
 only knows about the one directly below it, so any layer can be changed or
 tested on its own.
 
