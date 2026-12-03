@@ -1,21 +1,30 @@
 name: Build Windows exe
 
-# Builds NoDiCE.exe on a real Windows runner with PyInstaller, then wraps it
-# in a normal Windows installer (NoDiCE-Setup.exe, Inno Setup).
-#   * on a pull request / manual run -> build and upload the exe as an artifact
-#     (so we can confirm the build is green before merging / releasing)
-#   * when a GitHub Release is published (e.g. "v0.3.0", from the Releases page
-#     or the API) -> build and attach NoDiCE.exe to that Release, which is
-#     where Gordon downloads it and where the in-app updater looks
+# Builds NoDiCE on a real Windows runner (PyInstaller), wraps it in a normal
+# Windows installer (NoDiCE-Setup.exe, Inno Setup), and publishes releases.
+#   * pull request / manual run -> build + test, upload as a build artifact
+#     (so we know it's green before merging)
+#   * merge to main -> build once and, if this version (nodice/__init__.py)
+#     has no Release yet, create Release vX.Y.Z with the installer and exe
+#     attached. That's where the in-app "Check for Updates" looks, so
+#     merging is the only step -- no tags or Publish clicks by hand.
+#   * a Release published by hand -> build and attach (fallback)
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
   release:
     types: [published]
 
+# One main build at a time, so two quick merges can't race to release.
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write        # needed to attach the exe to the Release
+  contents: write        # needed to create the Release and attach files
 
 jobs:
   build:
@@ -80,3 +89,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"
+
+      # Merge to main: publish this version automatically, once. A Release
+      # made with the workflow's own token doesn't start another build.
+      - name: Publish the Release for this version (merge to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = python -c "import nodice; print(nodice.__version__)"
+          $tag = "v$ver"
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists -- nothing to publish (bump the version to release)."
+            exit 0
+          }
+          gh release create $tag "dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe" `
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" `
+            --title "NoDiCE $tag" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Published $tag"

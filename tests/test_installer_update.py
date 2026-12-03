@@ -81,5 +81,15 @@ class InnoScript(unittest.TestCase):
         self.assertIn(r"dist\folder\NoDiCE\*", iss)  # one-folder build
 
 
+class AutoRelease(unittest.TestCase):
+    def test_merge_to_main_publishes_the_release(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        wf = open(os.path.join(root, ".github", "workflows", "build-exe.yml"), encoding="utf-8").read()
+        self.assertIn("branches: [main]", wf)
+        self.assertIn("gh release create $tag", wf)
+        self.assertIn('"dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe"', wf)
+        self.assertIn("gh release view $tag", wf)  # never re-publishes an existing version
+
+
 if __name__ == "__main__":
     unittest.main()
