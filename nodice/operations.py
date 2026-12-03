@@ -1,30 +1,41 @@
 """High-level operations the UI (and scripts) call.
 
-This is the single place the actual adapter work lives, so the graphical app
-and the fallback scripts behave identically. Nothing here knows about tkinter
-or about printing -- callers pass in small callbacks for output and status, so
-the same functions drive a window or a terminal.
+Single place where the actual adapter work lives, so the window and any
+fallback scripts behave identically. Nothing here knows about tkinter; callers
+pass small callbacks for output, progress and status.
 
-Everything here is read-only / listen-only on the car.
+Operations map 1:1 to the buttons in the window:
+    detect_adapters / identify_adapter   -> Connection
+    read_identity / wakeup / test         -> Flasher (Test/Wakeup) + Connection
+    LoggerSession                         -> Logger
+    dump_memory                           -> Flasher (Read)
+    flash_firmware                        -> Flasher (Flash)  [auto-backup + write]
+    pin_crack                             -> Flasher (PIN)
+
+Read-type operations cannot harm the ECU. flash_firmware WRITES; it takes a
+full backup of the target regions first and expects the UI to have confirmed.
+Ported faithfully from the old P1/D2 code and UNVERIFIED on a real car.
 """
 
+import csv
 import time
 
 from . import j2534
 from .platforms import p1
+from .protocols import d2
+from .logging_params import load_parameters
+from .formats import load_firmware
 
+
+# ---------------------------------------------------------------------------
+# Adapter discovery / identify
+# ---------------------------------------------------------------------------
 
 def detect_adapters():
-    """Return the list of installed J2534 adapters (possibly empty)."""
     return j2534.list_installed_devices()
 
 
 def identify_adapter(device):
-    """Open one adapter and read its version. Returns a dict of details.
-
-    Opening the adapter does not touch any car bus. Raises j2534.J2534Error
-    if the adapter can't be opened.
-    """
     lib = j2534.J2534Library(device.function_library)
     lib.load()
     lib.open()
@@ -34,76 +45,368 @@ def identify_adapter(device):
             fw, dll, api = lib.read_version()
             info.update(firmware=fw, driver=dll, api=api)
         except j2534.J2534Error:
-            # Some clones don't implement ReadVersion; opening is the real
-            # success signal.
             pass
         return info
     finally:
         lib.close()
 
 
-class CaptureSession:
-    """A listen-only CAN capture that can be started and stopped.
+# ---------------------------------------------------------------------------
+# A connected D2 session (opens adapter + one CAN channel)
+# ---------------------------------------------------------------------------
 
-    Usage:
-        session = CaptureSession(device)
-        session.run(on_frame=..., on_status=..., should_stop=..., seconds=30)
+class D2Connection:
+    """Opens the adapter and a D2 channel; use as a context manager."""
 
-    `run` blocks, so callers put it on a background thread. `on_frame` gets
-    (elapsed_seconds, can_id, data_bytes) for each frame; `on_status` gets
-    short human messages; `should_stop` is a zero-arg callable that returns
-    True to stop early. `seconds=None` means "until should_stop()".
-
-    Captured frames are also kept in `self.frames` for saving afterwards.
-    """
-
-    def __init__(self, device):
+    def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False):
         self.device = device
-        self.frames = []  # list of (elapsed, can_id, data_bytes)
+        self.pins = pins
+        self.pass_all = pass_all
+        self._lib = None
+        self._channel = None
+        self.can = None
+
+    def __enter__(self):
+        self._lib = j2534.J2534Library(self.device.function_library)
+        self._lib.load()
+        self._lib.open()
+        self._channel, self.can = p1.open_d2_channel(
+            self._lib, pass_all=self.pass_all, pins=self.pins
+        )
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._channel is not None:
+                self._channel.disconnect()
+        finally:
+            if self._lib is not None:
+                self._lib.close()
+
+
+# ---------------------------------------------------------------------------
+# Simple actions
+# ---------------------------------------------------------------------------
+
+def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins) as conn:
+        on_status("Sending CAN wakeup...")
+        d2.bootloader.wake_up(conn.can)
+        on_status("Wakeup sent.")
+
+
+def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Ask the CEM for VIN and vehicle configuration. Returns a dict of bytes.
+
+    Read-only. Values are returned raw (hex) because the exact decoding for
+    Gordon's car is one of the things to confirm on-car.
+    """
+    on_status = on_status or (lambda m: None)
+    result = {}
+    with D2Connection(device, pins) as conn:
+        on_status("Requesting VIN...")
+        try:
+            vin = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB])
+            result["vin_raw"] = vin
+        except Exception as exc:
+            result["vin_error"] = str(exc)
+        on_status("Requesting vehicle configuration...")
+        try:
+            cfg = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
+            result["config_raw"] = cfg
+        except Exception as exc:
+            result["config_error"] = str(exc)
+    return result
+
+
+def test_connection(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Connectivity check: wake the bus and try an identity request."""
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins) as conn:
+        on_status("Waking bus...")
+        d2.bootloader.wake_up(conn.can)
+        time.sleep(0.2)
+        on_status("Trying an identity request...")
+        try:
+            vin = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB], timeout_ms=1500)
+            return {"ok": True, "vin_raw": vin}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# Passive CAN capture (listen only) -- used by the sniffer script
+# ---------------------------------------------------------------------------
+
+class CaptureSession:
+    def __init__(self, device, pins=p1.PINS_DEFAULT):
+        self.device = device
+        self.pins = pins
+        self.frames = []  # (elapsed, can_id, data)
 
     def run(self, on_frame=None, on_status=None, should_stop=None, seconds=30.0):
         on_frame = on_frame or (lambda *a: None)
         on_status = on_status or (lambda *a: None)
         should_stop = should_stop or (lambda: False)
-
         self.frames = []
-        lib = j2534.J2534Library(self.device.function_library)
-        channel = None
-        try:
-            on_status("Loading adapter driver...")
-            lib.load()
-            lib.open()
-            on_status("Connecting to the car bus (listen-only)...")
-            channel, can = p1.open_d2_channel(lib, pass_all=True)
-            on_status("Listening. Nothing is being sent to the car.")
-
+        with D2Connection(self.device, self.pins, pass_all=True) as conn:
+            on_status("Listening (nothing is sent to the car).")
             start = time.time()
             while True:
                 if should_stop():
                     on_status("Stopped.")
                     break
                 if seconds is not None and (time.time() - start) >= seconds:
-                    on_status("Finished (time limit reached).")
+                    on_status("Finished (time limit).")
                     break
-                frames = can.receive(max_frames=32, timeout_ms=200)
-                elapsed = time.time() - start
-                for frame in frames:
+                for frame in conn.can.receive(max_frames=32, timeout_ms=200):
+                    elapsed = time.time() - start
                     self.frames.append((elapsed, frame.can_id, frame.data))
                     on_frame(elapsed, frame.can_id, frame.data)
-        finally:
-            if channel is not None:
-                channel.disconnect()
-            lib.close()
         return self.frames
 
     def save_csv(self, path):
-        """Write captured frames to a CSV file. Returns the frame count."""
-        import csv
-
         with open(path, "w", newline="") as fh:
-            writer = csv.writer(fh)
-            writer.writerow(["time_s", "can_id_hex", "data_hex"])
+            w = csv.writer(fh)
+            w.writerow(["time_s", "can_id_hex", "data_hex"])
             for elapsed, can_id, data in self.frames:
-                data_hex = " ".join(f"{b:02X}" for b in data)
-                writer.writerow([f"{elapsed:.3f}", f"{can_id:X}", data_hex])
+                w.writerow([f"{elapsed:.3f}", f"{can_id:X}", " ".join(f"{b:02X}" for b in data)])
         return len(self.frames)
+
+
+# ---------------------------------------------------------------------------
+# Logger
+# ---------------------------------------------------------------------------
+
+class LoggerSession:
+    """Live D2 logging: register parameters, then poll them repeatedly.
+
+    Port of D2LoggerImpl: unregister all, register each address, then each poll
+    sends requestMemory and splits the returned bytes per parameter.
+    """
+
+    def __init__(self, device, parameters, pins=p1.PINS_DEFAULT):
+        self.device = device
+        self.pins = pins
+        self.parameters = [p for p in parameters if p.enabled]
+
+    def run(self, on_values=None, on_status=None, should_stop=None,
+            csv_path=None, poll_interval_s=0.0):
+        on_values = on_values or (lambda vals: None)
+        on_status = on_status or (lambda m: None)
+        should_stop = should_stop or (lambda: False)
+
+        csv_file = None
+        writer = None
+        if csv_path:
+            csv_file = open(csv_path, "w", newline="")
+            writer = csv.writer(csv_file)
+            writer.writerow(["time_s"] + [p.name for p in self.parameters])
+
+        try:
+            with D2Connection(self.device, self.pins) as conn:
+                on_status("Registering parameters with the ECU...")
+                self._register(conn.can)
+                on_status("Logging. Click Stop to end.")
+                start = time.time()
+                while not should_stop():
+                    raw_values = self._poll(conn.can)
+                    values = {}
+                    for i, param in enumerate(self.parameters):
+                        raw = raw_values[i] if i < len(raw_values) else 0
+                        values[param.name] = param.format_value(raw)
+                    on_values(values)
+                    if writer:
+                        t = time.time() - start
+                        writer.writerow([f"{t:.3f}"] + [f"{values[p.name]:.4f}" for p in self.parameters])
+                    if poll_interval_s > 0:
+                        time.sleep(poll_interval_s)
+                on_status("Logging stopped.")
+        finally:
+            if csv_file is not None:
+                csv_file.close()
+
+    def _register(self, can):
+        d2.request.process(can, d2.messages.ECU.ECM_ME, [0xAA, 0x00])  # unregister all
+        for param in self.parameters:
+            b1 = (param.addr >> 16) & 0xFF
+            b2 = (param.addr >> 8) & 0xFF
+            b3 = param.addr & 0xFF
+            d2.request.process(
+                can, d2.messages.ECU.ECM_ME, [0xAA, 0x50], [b1, b2, b3, param.size & 0xFF]
+            )
+
+    def _poll(self, can):
+        data = d2.request.process(can, d2.messages.ECU.ECM_ME, [0xA6, 0xF0, 0x00], [0x01])
+        # Split the concatenated big-endian values per parameter size.
+        result = []
+        idx = 0
+        offset = 0
+        value = 0
+        for byte in data:
+            if idx >= len(self.parameters):
+                break
+            param = self.parameters[idx]
+            value += byte << ((param.size - offset - 1) * 8)
+            offset += 1
+            if offset >= param.size:
+                result.append(value)
+                idx += 1
+                offset = 0
+                value = 0
+        while len(result) < len(self.parameters):
+            result.append(0)
+        return result
+
+
+def load_logger_parameters(path):
+    return load_parameters(path)
+
+
+# ---------------------------------------------------------------------------
+# Memory read / dump
+# ---------------------------------------------------------------------------
+
+def dump_memory(device, ecu_addr, start, size, out_path,
+                pins=p1.PINS_DEFAULT, sbl_path=None,
+                on_status=None, on_progress=None, should_stop=None):
+    """Read `size` bytes from `start` and save to `out_path`.
+
+    If `sbl_path` is given, the secondary bootloader is uploaded first and the
+    fast ME7 read (0xBC) is used; otherwise the slower checksum read (no SBL)
+    is used. Read-only on the car.
+    """
+    on_status = on_status or (lambda m: None)
+    on_progress = on_progress or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+
+    with D2Connection(device, pins) as conn:
+        can = conn.can
+        on_status("Waking bus...")
+        d2.bootloader.wake_up(can)
+        d2.bootloader.fall_asleep(can)
+        on_status("Entering bootloader...")
+        d2.bootloader.start_pbl(can, ecu_addr)
+
+        use_sbl = bool(sbl_path)
+        if use_sbl:
+            on_status("Uploading secondary bootloader...")
+            sbl = load_firmware(sbl_path)
+            d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, on_progress)
+            if sbl.call:
+                d2.bootloader.start_routine(can, ecu_addr, sbl.call)
+            on_status("Reading memory (fast)...")
+            data = d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
+        else:
+            on_status("Reading memory (checksum method, slower)...")
+            data = d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress, should_stop)
+
+        with open(out_path, "wb") as fh:
+            fh.write(data)
+        on_status(f"Saved {len(data)} bytes to {out_path}")
+        d2.bootloader.wake_up(can)
+    return len(data)
+
+
+# ---------------------------------------------------------------------------
+# Flash (writes!) -- with auto-backup first
+# ---------------------------------------------------------------------------
+
+def flash_firmware(device, ecu_addr, firmware_path, out_backup_path,
+                   base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
+                   on_state=None, on_status=None, on_progress=None, should_stop=None):
+    """Write firmware to the ECU. Takes a backup of the target regions first.
+
+    Sequence ported from D2FlasherImpl: fall asleep, start PBL, (upload + start
+    SBL), back up target regions, erase, write+verify, wake up.
+
+    WRITES to the ECU. The UI confirms before calling this. UNVERIFIED on a
+    real P1/ME9.0 car.
+    """
+    on_state = on_state or (lambda s: None)
+    on_status = on_status or (lambda m: None)
+    on_progress = on_progress or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+
+    firmware = load_firmware(firmware_path, base_address=base_address)
+    sbl = load_firmware(sbl_path) if sbl_path else None
+
+    with D2Connection(device, pins) as conn:
+        can = conn.can
+
+        on_state("fall_asleep")
+        on_status("Putting bus to sleep...")
+        d2.bootloader.fall_asleep(can)
+
+        on_state("start_pbl")
+        on_status("Entering primary bootloader...")
+        d2.bootloader.start_pbl(can, ecu_addr)
+
+        if sbl is not None:
+            on_state("load_sbl")
+            on_status("Uploading secondary bootloader...")
+            d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, on_progress)
+            if sbl.call:
+                on_state("start_sbl")
+                d2.bootloader.start_routine(can, ecu_addr, sbl.call)
+
+        # --- auto-backup the exact regions we are about to overwrite ---
+        on_state("backup")
+        on_status("Backing up current contents before writing...")
+        backup = bytearray()
+        for write_offset, data in firmware.chunks:
+            if sbl is not None:
+                region = d2.bootloader.read_memory_me7(
+                    can, ecu_addr, write_offset, len(data), on_progress, should_stop
+                )
+            else:
+                region = d2.bootloader.read_memory_checksum(
+                    can, ecu_addr, write_offset, len(data), on_progress, should_stop
+                )
+            backup.extend(region)
+        with open(out_backup_path, "wb") as fh:
+            fh.write(bytes(backup))
+        on_status(f"Backup saved to {out_backup_path} ({len(backup)} bytes).")
+
+        if should_stop():
+            on_status("Stopped before erase -- nothing was written.")
+            return {"written": False, "backup": out_backup_path}
+
+        on_state("erase")
+        on_status("Erasing flash...")
+        d2.bootloader.erase_flash(can, ecu_addr, firmware.chunks)
+
+        on_state("write")
+        on_status("Writing firmware...")
+        d2.bootloader.transfer_data(can, ecu_addr, firmware.chunks, on_progress)
+
+        on_state("wakeup")
+        on_status("Waking the network...")
+        d2.bootloader.wake_up(can)
+        on_state("done")
+        on_status("Flash complete.")
+    return {"written": True, "backup": out_backup_path}
+
+
+# ---------------------------------------------------------------------------
+# PIN crack (D2) -- honest status
+# ---------------------------------------------------------------------------
+
+def pin_crack(device, pins=p1.PINS_DEFAULT, downward=False, on_status=None, should_stop=None):
+    """D2 PIN cracking.
+
+    The original tool's D2 PIN step was a stub (its tryPin always returned
+    false) -- D2 doesn't use the standard UDS security-access, so PIN cracking
+    needs per-ECU bootloader work. We surface that honestly rather than pretend
+    to run. We'll implement the real sequence once we've captured the ECM's
+    auth exchange from Gordon's car.
+    """
+    on_status = on_status or (lambda m: None)
+    on_status(
+        "D2 PIN cracking is not implemented yet. The original tool left this as "
+        "a stub for D2 (P1) ECUs because D2 has no standard security-access "
+        "command. We'll build the real sequence from a capture of your ECM's "
+        "auth exchange."
+    )
+    return {"implemented": False}

@@ -26,53 +26,68 @@ copy (or `git pull` if you use git) and run again.
 
 ## Opening No-DiCE (the window)
 
-**Double-click `No-DiCE.bat`** in the No-DiCE folder. That's it — the window
-opens. No typing, no commands.
+**Double-click `No-DiCE.bat`** in the No-DiCE folder. The window opens. No
+typing, no commands.
 
-(If Windows hasn't found Python yet, the launcher will tell you to install
+Want a proper icon to launch from? Double-click **`Create Desktop Shortcut.bat`**
+once — it puts a **No-DiCE** shortcut (with the custom icon) on your Desktop.
+Launch from there afterwards. While the program runs, the same icon shows in
+the Windows taskbar.
+
+(If Windows hasn't found Python yet, the launcher tells you to install
 Python 3.9+ with "Add Python to PATH" ticked, then try again.)
 
-### Using the window
+### The window
 
-Everything is buttons, and everything here is **safe** — No-DiCE only listens
-to the car, it never sends anything to the ECU.
+Three tabs across the top:
 
-1. **Detect Adapter** — pick your adapter in the dropdown (your MongoosePro
-   should be there) and click *Detect Adapter*. It confirms No-DiCE can talk to
-   it. Nothing is sent to any car.
-2. **Start Listening** — with the ignition on and the adapter plugged into the
-   OBD port, set how many seconds (or tick *Keep listening until I click Stop*)
-   and click *Start Listening*. Every CAN message the car is sending scrolls in
-   the Output box.
-3. **Save capture to CSV** — saves what you heard to a file. **Send me that
-   file** and I'll use it to get reading working correctly for your P1.
+**Connection** — pick your adapter, choose the **CAN pins** (your MongoosePro
+has two CAN channels; if a function finds nothing, switch this), and the **ECU**
+(defaults to the engine ECM 0x7A). *Detect Adapter* confirms the adapter works;
+*Identify ECU* asks the car for its VIN / configuration.
 
-If you see **no** messages, that's useful too: it most likely means your ECU is
-on the adapter's *other* CAN channel (your adapter has two). Tell me and I'll
-switch which channel we open.
+**Flasher** — five sub-tabs, matching your old tool:
+- **Flash** — write a firmware `.bin`/`.vbf` (with an optional bootloader SBL).
+  Before writing, it **automatically backs up** the regions it will overwrite
+  and asks you to confirm.
+- **Read** — dump ECU memory to a `.bin` (give a start address and size).
+- **PIN** — PIN extraction. (See the honest note under *Status*.)
+- **Wakeup** — send CAN wakeup frames.
+- **Test** — a quick connectivity check.
+
+**Logger** — load a parameters file (`.ecu`/`.csv`), then *Start Logging* to see
+live values and save them to a CSV.
+
+Reading, logging, identifying, waking and testing are all **safe** — they can't
+harm an ECU. **Flash** is the only one that writes, and it backs up first and
+asks before doing anything.
 
 ### (Optional) command-line fallback
 
-If you ever want to run things without the window, the same two actions exist
-as scripts: `python scripts\detect_adapter.py` and
-`python scripts\sniff_can.py --seconds 30 --save mycar.csv`. You don't need
-these — the window is the normal way.
+The same adapter detection and a listen-only CAN sniffer also exist as scripts
+(`python scripts\detect_adapter.py`, `python scripts\sniff_can.py`). You don't
+need these — the window is the normal way in.
 
 ---
 
 ## How it's organised (plain overview)
 
 ```
-No-DiCE.bat   <- double-click this to open the window
-app.py        same thing, for `python app.py`
+No-DiCE.bat                 <- double-click to open the window
+Create Desktop Shortcut.bat <- double-click once for a Desktop icon
+app.py                      same as the .bat, for `python app.py`
+assets/no-dice.ico          the program icon
 nodice/
-  ui/         the window you see (app.py)
-  operations.py the actions behind the buttons (detect, capture) -- shared code
-  j2534/      talks to the adapter's Windows driver (find it, open it, read/write CAN)
-  can/        a simple CAN "frame" and a send/receive channel
-  protocols/  the ECU's language -- D2 today (what your P1 uses); UDS/KWP later
-  platforms/  per-car settings -- p1.py is your car (Bosch ME9.0, D2 over CAN)
-scripts/      optional command-line fallback (same actions as the window)
+  ui/           the window you see (app.py)
+  operations.py the actions behind every button (identify, log, read, flash...)
+  j2534/        talks to the adapter's Windows driver (find/open/read/write CAN)
+  can/          a simple CAN "frame" and a send/receive channel
+  protocols/d2/ the ECU's language for P1: framing, requests, bootloader/flash
+  platforms/    per-car settings -- p1.py is your car (Bosch ME9.0, D2 over CAN)
+  formats/      VBF + .bin firmware loading
+  logging_params.py  reads your logger parameter files and scales values
+scripts/        optional command-line fallback
+tests/          byte-level checks that run on any computer
 ```
 
 Each layer is small and independent, so it's easy to change one piece without
@@ -91,7 +106,22 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 
 ## Status
 
-Early foundation with a working window. Working now: a desktop app that detects
-your adapter and captures live CAN traffic (listen-only). Under the hood, the
-old tool's P1/D2 message format is ported and tested, ready to debug against
-your car using the captures you save.
+Complete first version of the program, built in one pass from the old tool's
+P1/D2 logic — ready to run and then debug on the car together.
+
+What's wired up: Connection (detect/identify), Logger (register + live values +
+CSV), Read/dump, Flash (with auto-backup + confirm), Wakeup, Test. The byte-level
+pieces (D2 framing, VBF parsing, value scaling, request/response) are covered by
+tests that pass.
+
+Honest notes:
+- None of the on-car protocol sequences have been run against a real car yet, so
+  expect to debug them together — especially reading and flashing, which were
+  broken in the old tool for P1. They're ported faithfully and marked UNVERIFIED
+  in the code.
+- **PIN extraction** is not functional: the original tool left D2 PIN cracking as
+  a stub (D2 has no standard security-access command), so the button explains
+  that rather than pretending. We'll build the real sequence from a capture of
+  your ECM's auth exchange.
+- The window itself was written and error-checked but couldn't be clicked in the
+  build environment (no Windows there) — you're the first to actually open it.

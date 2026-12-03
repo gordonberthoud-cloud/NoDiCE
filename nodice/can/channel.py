@@ -25,6 +25,15 @@ class CanChannel(ABC):
         for frame in frames:
             self.send(frame, timeout_ms)
 
+    def receive_one(self, timeout_ms: int = 1000):
+        """Return the next single CanFrame, or None if none arrived in time."""
+        frames = self.receive(max_frames=1, timeout_ms=timeout_ms)
+        return frames[0] if frames else None
+
+    def clear_rx(self):
+        """Discard any buffered incoming frames. Default: best-effort no-op."""
+        pass
+
 
 class J2534CanChannel(CanChannel):
     """A CanChannel backed by a connected J2534 channel."""
@@ -43,3 +52,6 @@ class J2534CanChannel(CanChannel):
         for can_id, payload in raw:
             frames.append(CanFrame(can_id=can_id, data=payload, extended=True))
         return frames
+
+    def clear_rx(self):
+        self._ch.clear_rx_buffer()
