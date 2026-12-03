@@ -32,7 +32,15 @@ from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
+def _assets_dir():
+    # Packaged .exe: PyInstaller unpacks bundled data into sys._MEIPASS.
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return os.path.join(base, "assets")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
+
+
+ASSETS = _assets_dir()
 ICON_PATH = os.path.join(ASSETS, "no-dice.ico")
 
 ECU_PRESETS = [
@@ -761,7 +769,7 @@ class NoDiceApp(ctk.CTk):
             self._status(res.get("message", "Update found, installing…"))
             def work():
                 try:
-                    ar = updater.apply_update()
+                    ar = updater.apply_update(res)
                 except Exception as exc:
                     ar = {"status": "error", "message": str(exc)}
                 self._post("update_applied", ar)
@@ -772,7 +780,7 @@ class NoDiceApp(ctk.CTk):
         if status == "up_to_date":
             self._status("You're up to date.")
             messagebox.showinfo("No-DiCE", "You're up to date. \U0001f389")
-        elif status == "no_git":
+        elif status in ("no_git", "no_auth"):
             self._status("Auto-update isn't available.")
             messagebox.showwarning("No-DiCE", res.get("message", ""))
         else:  # error
@@ -843,6 +851,7 @@ class NoDiceApp(ctk.CTk):
 
 def main():
     _set_windows_app_id()
+    updater.cleanup_old_exe()   # remove leftover from a previous self-update
     app = NoDiceApp()
     app.mainloop()
 

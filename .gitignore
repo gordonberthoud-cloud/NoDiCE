@@ -16,3 +16,10 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# PyInstaller build output (the .exe is built by GitHub Actions)
+build/
+dist/
+
+# Never commit a GitHub token used by the exe's updater
+No-DiCE.token

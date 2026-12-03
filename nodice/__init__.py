@@ -11,4 +11,4 @@ The user interface (added later) will call into these layers directly, in the
 same Python process -- it will NOT launch a separate command-line program.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

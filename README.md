@@ -10,6 +10,32 @@ definitions) right. None of its code is reused here.
 
 ---
 
+## Easiest: the No-DiCE.exe (no Python needed)
+
+1. Open the project's **Releases** page on GitHub and download **`No-DiCE.exe`**
+   from the newest release.
+2. Put it wherever you like (e.g. its own folder on your Desktop) and
+   **double-click it**. That's it — no Python, no `.bat`, no installs.
+
+To update, click **Check for Updates** in the app. The exe asks GitHub Releases
+for a newer version, downloads it, swaps itself out and restarts. Your saved
+logs, CSVs and `.ecu` files are never touched.
+
+> **Private repo note:** while the GitHub project is private, the exe needs a
+> GitHub access token to download its own updates (put it in a file called
+> `No-DiCE.token` next to the exe, or the `NODICE_GITHUB_TOKEN` environment
+> variable). Without one, Check for Updates tells you so, and you can grab the
+> newest exe from the Releases page by hand. If the project is ever made
+> public, no token is needed.
+
+The exe is built automatically on a Windows machine by GitHub Actions
+(`.github/workflows/build-exe.yml`) every time a version tag like `v0.3.0` is
+pushed.
+
+---
+
+## Running from source (alternative)
+
 ## What you need (one-time, on your Windows laptop)
 
 1. **Windows 10/11** (the adapter driver is Windows-only).
