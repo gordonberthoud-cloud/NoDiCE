@@ -21,6 +21,33 @@ _GRID = "#3a3a3a"
 _TEXT = "#dce4ee"
 
 
+class _DebouncedCanvas(FigureCanvasTkAgg):
+    """Re-render the plot once the window stops changing size.
+
+    matplotlib normally redraws the whole figure on every single resize step,
+    which makes dragging / maximizing the window crawl (worst on Windows).
+    """
+
+    DELAY_MS = 150
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._pending = None
+        self._last_event = None
+
+    def resize(self, event):
+        self._last_event = event
+        widget = self.get_tk_widget()
+        if self._pending is not None:
+            widget.after_cancel(self._pending)
+        self._pending = widget.after(self.DELAY_MS, self._do_resize)
+
+    def _do_resize(self):
+        self._pending = None
+        if self._last_event is not None:
+            super().resize(self._last_event)
+
+
 class LivePlotSlot(ctk.CTkFrame):
     def __init__(self, parent, index, history_getter, on_selection_change=None):
         super().__init__(parent, fg_color=TREE_BG, corner_radius=8)
@@ -40,7 +67,7 @@ class LivePlotSlot(ctk.CTkFrame):
         self._ax = self._fig.add_subplot(111)
         self._ax2 = None
         self._style_axes()
-        self._canvas = FigureCanvasTkAgg(self._fig, master=self)
+        self._canvas = _DebouncedCanvas(self._fig, master=self)
         self._canvas.get_tk_widget().pack(side="right", fill="both", expand=True, padx=6, pady=6)
 
         self._rows = {}  # name -> control button

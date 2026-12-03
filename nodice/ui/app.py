@@ -107,6 +107,10 @@ class NoDiceApp(ctk.CTk):
         self.events = queue.Queue()
         self.busy = False
         self._progress_max = 0
+        self._job_start = 0.0
+        self._job_log = "flasher"
+        self._job_status = ""
+        self._job_done_n = 0
 
         # Flasher / general stop flag.
         self.stop_flag = threading.Event()
@@ -210,6 +214,44 @@ class NoDiceApp(ctk.CTk):
                      text_color="gray60").pack(fill="x")
 
         self._show("connection")
+        self._resize_after = None
+        self._last_size = None
+        self._last_resize_t = 0.0
+        self._frozen = False
+        self.bind("<Configure>", self._on_root_configure, add="+")
+
+    # -- fast resizing -------------------------------------------------------
+    RESIZE_SETTLE_MS = 140
+
+    def _on_root_configure(self, event):
+        """Lay the content out once when resizing stops, not on every step.
+
+        While the window edge is being dragged, Tk would re-layout and redraw
+        every rounded widget dozens of times a second (slow on Windows). We
+        hide the page during the drag and show it again at the final size.
+        A single jump (maximize / restore) is laid out straight away.
+        """
+        if event.widget is not self:
+            return
+        size = (event.width, event.height)
+        if size == self._last_size:
+            return
+        self._last_size = size
+        now = time.monotonic()
+        dragging = (now - self._last_resize_t) * 1000 < self.RESIZE_SETTLE_MS
+        self._last_resize_t = now
+        if dragging and not self._frozen:
+            self._frozen = True
+            self._view.pack_forget()
+        if self._resize_after is not None:
+            self.after_cancel(self._resize_after)
+        self._resize_after = self.after(self.RESIZE_SETTLE_MS, self._thaw)
+
+    def _thaw(self):
+        self._resize_after = None
+        if self._frozen:
+            self._frozen = False
+            self._view.pack(side="right", fill="both", expand=True)
 
     def _nav_btn(self, parent, label, cmd):
         b = ctk.CTkButton(parent, text=label, anchor="w", height=42,
@@ -280,6 +322,9 @@ class NoDiceApp(ctk.CTk):
         rd = tabs.tab("Read")
         self.read_out = self._file_row(rd, "Save to (.bin):", save=True, types=[("Binary", "*.bin")])
         self.read_sbl = self._file_row(rd, "Bootloader SBL (.vbf, optional):")
+        ctk.CTkLabel(rd, text="Leave the SBL empty for the engine ECU: NoDiCE uses its built-in "
+                     "P1 ME9.0 bootloader. The CAN buses are always woken up afterwards.",
+                     text_color="gray60").pack(anchor="w")
         self.read_addr = self._entry_row(rd, "Start address:", "0x0")
         self.read_size = self._entry_row(rd, "Size (bytes):", "0x80000")
         ctk.CTkButton(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=8)
@@ -464,9 +509,48 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected (Connection tab → Refresh)."); return False
         self.busy = True
         self.stop_flag.clear()
-        self.progress.set(0)
+        self._job_start = time.time()
+        self._job_log = log
+        self._job_status = "Working..."
+        self._progress_max = 0
+        self._job_done_n = 0
+        # Moving "busy" bar until real progress numbers arrive.
+        self.progress.configure(mode="indeterminate")
+        self.progress.start()
+        self._tick_job()
         threading.Thread(target=self._wrap(fn, log), daemon=True).start()
         return True
+
+    @staticmethod
+    def _fmt_elapsed(seconds):
+        seconds = int(seconds)
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    def _job_text(self):
+        elapsed = self._fmt_elapsed(time.time() - self._job_start)
+        extra = ""
+        if self._progress_max and self._job_done_n:
+            pct = min(100.0, 100.0 * self._job_done_n / self._progress_max)
+            extra = f"  -  {pct:.1f}%"
+        return f"\u23f3 {self._job_status}   (working {elapsed}{extra})"
+
+    def _tick_job(self):
+        """Once a second while a job runs: show what it's doing + elapsed time."""
+        if not self.busy:
+            return
+        self.status_var.set(self._job_text())
+        self.after(1000, self._tick_job)
+
+    def _job_finished(self):
+        self.busy = False
+        self.progress.stop()
+        self.progress.configure(mode="determinate")
+        took = self._fmt_elapsed(time.time() - self._job_start)
+        if self._job_log == "flasher":
+            self._log(self.flasher_log, f"  (finished after {took})")
+        done = bool(self._progress_max) and self._job_done_n >= self._progress_max
+        self.progress.set(1.0 if done else 0)
+        self.status_var.set(f"{self._job_status}   (took {took})")
 
     def _wrap(self, fn, log="flasher"):
         def runner():
@@ -1007,7 +1091,14 @@ class NoDiceApp(ctk.CTk):
             while True:
                 kind, payload = self.events.get_nowait()
                 if kind == "status":
-                    self._status(payload)
+                    if self.busy:
+                        self._job_status = payload
+                        if self._job_log == "flasher":
+                            t = self._fmt_elapsed(time.time() - self._job_start)
+                            self._log(self.flasher_log, f"  [{t}] {payload}")
+                        self.status_var.set(self._job_text())
+                    else:
+                        self._status(payload)
                 elif kind == "loggerstatus":
                     self._status(payload); self._log(self.live_log, payload)
                 elif kind == "log":
@@ -1018,7 +1109,12 @@ class NoDiceApp(ctk.CTk):
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
                 elif kind == "progress":
-                    self.progress.set(min(1.0, payload / self._progress_max) if self._progress_max else 0)
+                    self._job_done_n = payload
+                    if self._progress_max:
+                        if self.progress.cget("mode") == "indeterminate":
+                            self.progress.stop()
+                            self.progress.configure(mode="determinate")
+                        self.progress.set(min(1.0, payload / self._progress_max))
                 elif kind == "values":
                     self._apply_values(payload)
                 elif kind == "logger_ended":
@@ -1029,7 +1125,7 @@ class NoDiceApp(ctk.CTk):
                 elif kind == "update_applied":
                     self._handle_update_applied(payload)
                 elif kind == "done":
-                    self.busy = False
+                    self._job_finished()
         except queue.Empty:
             pass
         self.after(120, self._drain)

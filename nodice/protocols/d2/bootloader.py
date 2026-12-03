@@ -34,28 +34,34 @@ def _u32(value):
     return [(value >> 24) & 0xFF, (value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF]
 
 
+def _replies(channel, count, timeout_ms):
+    """Yield up to `count` frames, but never wait longer than `timeout_ms` in total.
+
+    The old tool waited up to 3 s for *each* of 10 frames, so a silent bus
+    cost 30 s per try (and set_address tried 10 times = 5 minutes). An ECU
+    answers in milliseconds, so one 3 s window per try is plenty.
+    """
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    for _ in range(count):
+        left_ms = int((deadline - time.monotonic()) * 1000)
+        if left_ms <= 0:
+            return
+        resp = channel.receive_one(left_ms)
+        if resp is not None:
+            yield resp
+
+
 def write_and_check(channel, frame, to_check, count=10, timeout_ms=3000):
     """Send `frame`, then look for a reply whose data[1:] starts with to_check."""
-    channel.send(frame, timeout_ms)
-    to_check = list(to_check)
-    for _ in range(count):
-        resp = channel.receive_one(timeout_ms)
-        if resp is None or len(resp.data) < 1 + len(to_check):
-            continue
-        if list(resp.data[1 : 1 + len(to_check)]) == to_check:
-            return True
-    return False
+    return write_and_check_any(channel, frame, [to_check], count, timeout_ms)
 
 
 def write_and_check_any(channel, frame, to_checks, count=10, timeout_ms=3000):
     """Like write_and_check but succeeds if any of `to_checks` matches."""
     channel.send(frame, timeout_ms)
-    for _ in range(count):
-        resp = channel.receive_one(timeout_ms)
-        if resp is None:
-            continue
-        for to_check in to_checks:
-            to_check = list(to_check)
+    checks = [list(t) for t in to_checks]
+    for resp in _replies(channel, count, timeout_ms):
+        for to_check in checks:
             if len(resp.data) >= 1 + len(to_check) and list(
                 resp.data[1 : 1 + len(to_check)]
             ) == to_check:
@@ -63,14 +69,22 @@ def write_and_check_any(channel, frame, to_checks, count=10, timeout_ms=3000):
     return False
 
 
-def set_address(channel, ecu_id, offset):
+SET_ADDRESS_TRIES = 5
+
+
+def set_address(channel, ecu_id, offset, on_retry=None):
     """Set the current memory address (0x9C). Ported from writeDataOffset...()."""
     frame = _frame(ecu_id, [0x9C] + _u32(offset))
-    for _ in range(10):
+    for attempt in range(1, SET_ADDRESS_TRIES + 1):
         if write_and_check(channel, frame, [0x9C]):
             return
-        time.sleep(1.0)
-    raise RuntimeError("ECU did not acknowledge address set (0x9C)")
+        if on_retry:
+            on_retry(f"No answer to 'set address 0x{offset:X}' (try {attempt}/{SET_ADDRESS_TRIES})")
+        if attempt < SET_ADDRESS_TRIES:
+            time.sleep(1.0)
+    raise RuntimeError(
+        f"ECU didn't accept memory address 0x{offset:X} (command 0x9C) after "
+        f"{SET_ADDRESS_TRIES} tries")
 
 
 def checksum8(data, begin=0, end=None):
@@ -87,22 +101,27 @@ def checksum8(data, begin=0, end=None):
     return total & 0xFF
 
 
-def fall_asleep(channel, seconds=2.0, interval_ms=5):
-    """Put the bus to sleep by repeating 0xFF 0x86 (software periodic).
+def fall_asleep(channels, seconds=2.0, interval_ms=5):
+    """Put the bus(es) to sleep by repeating 0xFF 0x86 (software periodic).
 
+    `channels` is one CanChannel or a list (P1: HS + MS, like the old tool).
     The old tool used a hardware periodic message; we emulate it by resending
     at a short interval, which is functionally the same for this purpose.
     """
+    channels = channels if isinstance(channels, (list, tuple)) else [channels]
     frame = CanFrame(D2_CAN_ID, bytes([0xFF, 0x86, 0, 0, 0, 0, 0, 0]), extended=True)
     end = time.time() + seconds
     while time.time() < end:
-        channel.send(frame, 100)
+        for ch in channels:
+            ch.send(frame, 100)
         time.sleep(interval_ms / 1000.0)
 
 
-def wake_up(channel):
-    """Wake the CAN network: send 0xFF 0xC8."""
-    channel.send(CanFrame(D2_CAN_ID, bytes([0xFF, 0xC8, 0, 0, 0, 0, 0, 0]), extended=True), 200)
+def wake_up(channels):
+    """Wake the CAN network: send 0xFF 0xC8 on every bus given."""
+    channels = channels if isinstance(channels, (list, tuple)) else [channels]
+    for ch in channels:
+        ch.send(CanFrame(D2_CAN_ID, bytes([0xFF, 0xC8, 0, 0, 0, 0, 0, 0]), extended=True), 200)
 
 
 def start_pbl(channel, ecu_id):
@@ -111,9 +130,9 @@ def start_pbl(channel, ecu_id):
         raise RuntimeError("ECU did not enter primary bootloader (0xC0/0xC6)")
 
 
-def start_routine(channel, ecu_id, addr):
+def start_routine(channel, ecu_id, addr, on_retry=None):
     """Set address then run routine (0xA0 -> expect 0xA0)."""
-    set_address(channel, ecu_id, addr)
+    set_address(channel, ecu_id, addr, on_retry)
     if not write_and_check(channel, _frame(ecu_id, [0xA0]), [0xA0]):
         raise RuntimeError("ECU did not start routine (0xA0)")
 
@@ -134,7 +153,7 @@ def _write_data_batches(ecu_id, data, begin, end, chunk=6, max_per_batch=10):
     return batches
 
 
-def transfer_data(channel, ecu_id, chunks, progress_cb=None):
+def transfer_data(channel, ecu_id, chunks, progress_cb=None, on_retry=None):
     """Write VBF/firmware chunks to the ECU and verify the checksum.
 
     `chunks` is a list of (write_offset, data_bytes). Port of transferData().
@@ -142,12 +161,12 @@ def transfer_data(channel, ecu_id, chunks, progress_cb=None):
     progress_cb = progress_cb or (lambda n: None)
     for write_offset, data in chunks:
         batches = _write_data_batches(ecu_id, data, 0, len(data))
-        set_address(channel, ecu_id, write_offset)
+        set_address(channel, ecu_id, write_offset, on_retry)
         for batch in batches:
             channel.clear_rx()
             channel.send_many(batch, 50000)
             progress_cb(6 * len(batch))
-        set_address(channel, ecu_id, write_offset)
+        set_address(channel, ecu_id, write_offset, on_retry)
         end_offset = write_offset + len(data)
         cs = checksum8(data, 0, len(data))
         frame = _frame(ecu_id, [0xB4] + _u32(end_offset))
@@ -188,14 +207,22 @@ def read_memory_me7(channel, ecu_id, start, size, progress_cb=None, should_stop=
         if should_stop():
             break
         addr = start + i
-        resp = _send_read_one(channel, _frame(ecu_id, [0xBC] + _u32(addr)))
+        try:
+            resp = _send_read_one(channel, _frame(ecu_id, [0xBC] + _u32(addr)))
+        except RuntimeError:
+            # One quiet retry, then give up with the address in the message.
+            try:
+                resp = _send_read_one(channel, _frame(ecu_id, [0xBC] + _u32(addr)))
+            except RuntimeError:
+                raise RuntimeError(f"ECU stopped answering while reading at 0x{addr:X}") from None
         for b in resp.data[2:]:
             out.append(b)
             progress_cb(1)
     return bytes(out)
 
 
-def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_stop=None):
+def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_stop=None,
+                         on_retry=None):
     """Read memory one byte at a time via the checksum trick (no SBL needed).
 
     Port of D2ReaderChecksum: set address, then [ecu, 0xB4, (addr+1)4]; when the
@@ -208,7 +235,7 @@ def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_
         if should_stop():
             break
         addr = start + i
-        set_address(channel, ecu_id, addr)
+        set_address(channel, ecu_id, addr, on_retry)
         resp = _send_read_one(channel, _frame(ecu_id, [0xB4] + _u32(addr + 1)))
         if len(resp.data) >= 3 and resp.data[1] == 0xB1:
             out.append(resp.data[2])

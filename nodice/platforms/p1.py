@@ -16,6 +16,8 @@ need a pin/channel selection. That's the first thing to check on-car, so the
 sniffer prints whatever it sees regardless of identifier.
 """
 
+import os
+
 from .. import j2534
 from ..j2534 import constants as c
 from ..can.channel import J2534CanChannel
@@ -80,3 +82,55 @@ def open_d2_channel(library, pass_all=False, pins=PINS_DEFAULT):
         channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
     channel.clear_rx_buffer()
     return channel, J2534CanChannel(channel)
+
+
+# ---------------------------------------------------------------------------
+# Medium-speed (MS) CAN bus -- 125 kbit/s on OBD pins 3 + 11.
+#
+# P1 ("P1x (D2) - Elsys 1" in the old tool's data.yaml) has two buses: CAN HS
+# (500k, engine ECU) and CAN MS (125k, body modules). For reading/flashing the
+# old tool put BOTH buses to sleep and woke BOTH afterwards. Its low-speed
+# channel (Util.cpp openLowSpeedChannel) tried a vendor protocol first, then
+# fell back to the standard pin-switched CAN on pins 3+11, which is what we use.
+# ---------------------------------------------------------------------------
+
+MS_BAUDRATE = 125000
+MS_BIT_SAMPLE_POINT = 68
+MS_PINS = PINS_3_11
+
+
+def open_ms_channel(library):
+    """Connect the 125k MS bus; returns (channel, CanChannel)."""
+    channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, MS_BAUDRATE)
+    channel.set_config([(c.J1962_PINS, MS_PINS)])
+    channel.set_config([
+        (c.DATA_RATE, MS_BAUDRATE),
+        (c.LOOPBACK, 0),
+        (c.BIT_SAMPLE_POINT, MS_BIT_SAMPLE_POINT),
+    ])
+    channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
+    channel.start_pass_filter([0x00, 0x00, 0x07, 0x00], [0x00, 0x00, 0x07, 0x00])
+    channel.clear_rx_buffer()
+    return channel, J2534CanChannel(channel)
+
+
+def ms_bus_possible(pins):
+    """The MS bus uses pins 3+11, so it can't be opened if HS already does."""
+    return pins != PINS_3_11
+
+
+# Secondary bootloader (SBL) for the P1 Bosch ME9.0 engine ECU.
+#
+# This is the "P1_ME9_SBL" the old tool carried (Volvo part 30641755, loads
+# and starts at 0x7F81D0). The old CLI never actually used it: its read and
+# flash commands asked for the SBL without saying "me9_p1", so it fell back to
+# the P2 ME7 one (part 30653257 at 0x31C000) -- an address that doesn't exist
+# on ME9.0, which is why the ECU never answered the 0x9C "set address" step.
+ME9_SBL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "data", "p1_me9_sbl.vbf")
+ME9_SBL_ADDRESS = 0x7F81D0
+
+
+def default_sbl_path(ecu_addr):
+    """The built-in SBL for this ECU, or None if we don't have one."""
+    return ME9_SBL_PATH if ecu_addr == ECM_ADDRESS else None
