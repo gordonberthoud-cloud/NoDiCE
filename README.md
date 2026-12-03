@@ -10,16 +10,23 @@ definitions) right. None of its code is reused here.
 
 ---
 
-## Easiest: the NoDiCE.exe (no Python needed)
+## Easiest: install NoDiCE (no Python needed)
 
-1. Open the project's **Releases** page on GitHub and download **`NoDiCE.exe`**
-   from the newest release.
-2. Put it wherever you like (e.g. its own folder on your Desktop) and
-   **double-click it**. That's it — no Python, no `.bat`, no installs.
+1. Open the project's **Releases** page on GitHub and download
+   **`NoDiCE-Setup.exe`** from the newest release.
+2. Double-click it. Windows asks for permission (it installs into
+   `Program Files\NoDiCE`), then you get a **Start Menu** entry, an optional
+   **desktop shortcut**, and a normal uninstall entry in
+   *Settings → Apps*.
 
-To update, click **Check for Updates** in the app. The exe asks GitHub Releases
-for a newer version, downloads it, swaps itself out and restarts. Your saved
-logs, CSVs and `.ecu` files are never touched.
+To update, click **Check for Updates** in the app. It downloads the newer
+`NoDiCE-Setup.exe`, Windows asks for permission once, and the installer
+replaces NoDiCE and starts it again. Your logs, CSVs and `.ecu` files are never
+touched.
+
+The installed copy is a "one-folder" build, so it opens quickly. A portable
+single-file **`NoDiCE.exe`** is also attached to each release if you'd rather
+not install anything; it updates itself in place.
 
 > **Private repo, one-time key:** because the GitHub project is private, the
 > first time you click **Check for Updates** NoDiCE asks you to paste a GitHub
@@ -39,12 +46,31 @@ The exe is **32-bit on purpose**: J2534 adapter drivers (including the
 MongoosePro's) are 32-bit, and a 64-bit program can't load them. It's built
 automatically on a Windows machine by GitHub Actions
 (`.github/workflows/build-exe.yml`). Publishing a Release on GitHub (for example
-`v0.3.1`, matching the version in `nodice/__init__.py`) builds the exe and
-attaches `NoDiCE.exe` to that Release a few minutes later.
+`v0.3.2`, matching the version in `nodice/__init__.py`) builds the installer
+and the exe and attaches `NoDiCE-Setup.exe` and `NoDiCE.exe` to that Release a
+few minutes later (`NoDiCE.iss` is the Inno Setup installer script).
 
 If something goes wrong, the error appears in the **Output** box of the tab you
-were on, and a copy (with technical detail) is saved to `NoDiCE-errors.log` in
-your user folder (`C:\Users\<you>`) to send over.
+were on, and a copy (with technical detail) is saved to
+`%LOCALAPPDATA%\NoDiCE\logs\NoDiCE-errors.log`. Click **Error Log** in the
+sidebar to read it, copy it, clear it, or open its folder in Explorer.
+
+## Logger, like v1.5.0
+
+- **Connect** shows live values and keeps min/max in memory only. Nothing is
+  written to disk.
+- **Start Logging** (connects first if needed) records to a temporary
+  `tempLog_NNN.csv` in the output folder (default `Documents\NoDiCE\Logs`).
+  **Stop** pauses; Start again adds another session.
+- **Save Log** joins all sessions into one `Datalog_NNN.csv` (you pick the
+  name) and removes the temp files.
+- Parameters can't be changed while recording.
+
+## Read VIN
+
+**Read VIN** asks the central module (CEM, address 0x50) for the VIN (D2
+request `B9 FB`) and the vehicle configuration (`B9 FC`). Both requests come
+from the old tool's message list. Nothing is written to the car.
 
 ---
 
@@ -93,7 +119,7 @@ Three tabs across the top:
 **Connection** — pick your adapter, choose the **CAN pins** (your MongoosePro
 has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 (defaults to the engine ECM 0x7A). *Detect Adapter* confirms the adapter works;
-*Identify ECU* asks the car for its VIN / configuration.
+*Read VIN* asks the CEM for the VIN and vehicle configuration (read-only).
 
 **Flasher** — five sub-tabs, matching your old tool:
 - **Flash** — write a firmware `.bin`/`.vbf` (with an optional bootloader SBL).

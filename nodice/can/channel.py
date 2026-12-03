@@ -34,6 +34,10 @@ class CanChannel(ABC):
         """Discard any buffered incoming frames. Default: best-effort no-op."""
         pass
 
+    def clear_tx(self):
+        """Discard any frames still queued to send. Default: best-effort no-op."""
+        pass
+
 
 class J2534CanChannel(CanChannel):
     """A CanChannel backed by a connected J2534 channel."""
@@ -55,3 +59,6 @@ class J2534CanChannel(CanChannel):
 
     def clear_rx(self):
         self._ch.clear_rx_buffer()
+
+    def clear_tx(self):
+        self._ch.clear_tx_buffer()

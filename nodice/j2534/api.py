@@ -197,6 +197,9 @@ class J2534Channel:
     def clear_rx_buffer(self):
         self._dll.PassThruIoctl(self.channel_id, c.CLEAR_RX_BUFFER, None, None)
 
+    def clear_tx_buffer(self):
+        self._dll.PassThruIoctl(self.channel_id, c.CLEAR_TX_BUFFER, None, None)
+
     def write(self, can_id, payload, extended=True, timeout=200):
         """Send one raw CAN frame."""
         msg = PASSTHRU_MSG()

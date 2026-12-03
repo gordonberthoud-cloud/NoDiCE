@@ -57,15 +57,22 @@ def open_d2_channel(library, pass_all=False, pins=PINS_DEFAULT):
     `pins` optionally selects which OBD pins the adapter's CAN uses (for the
     dual-CAN adapter); None keeps the adapter default.
     """
-    channel = library.connect(PROTOCOL, c.CAN_29BIT_ID, BAUDRATE)
-    config = [
+    if pins is None:
+        # Exactly what the old tool did for P1 at 500k: plain CAN, adapter's
+        # default pins (6+14 on the OBD port).
+        channel = library.connect(PROTOCOL, c.CAN_29BIT_ID, BAUDRATE)
+    else:
+        # Non-default pins need the pin-switched protocol; J1962_PINS isn't
+        # valid on plain CAN. Same order as the old tool's CAN_PS path: pick
+        # the pins first, then the bus parameters.
+        channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, BAUDRATE)
+        channel.set_config([(c.J1962_PINS, pins)])
+    # Port of setupChannelParameters(): data rate, loopback off, sample point.
+    channel.set_config([
         (c.DATA_RATE, BAUDRATE),
         (c.LOOPBACK, 0),
         (c.BIT_SAMPLE_POINT, BIT_SAMPLE_POINT),
-    ]
-    if pins is not None:
-        config.append((c.J1962_PINS, pins))
-    channel.set_config(config)
+    ])
     if pass_all:
         channel.start_pass_filter([0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00])
     else:

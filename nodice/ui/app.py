@@ -35,16 +35,7 @@ from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 
-def _assets_dir():
-    # Packaged .exe: PyInstaller unpacks bundled data into sys._MEIPASS.
-    base = getattr(sys, "_MEIPASS", None)
-    if base:
-        return os.path.join(base, "assets")
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
-
-
-ASSETS = _assets_dir()
-ICON_PATH = os.path.join(ASSETS, "nodice.ico")
+from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 
 ECU_PRESETS = [
     ("Engine ECM (petrol) 0x7A", 0x7A),
@@ -55,20 +46,39 @@ ECU_PRESETS = [
 ]
 
 
-ERROR_LOG = os.path.join(os.path.expanduser("~"), "NoDiCE-errors.log")
+from ..paths import error_log_path, log_dir, default_datalog_folder  # noqa: E402
+
+DEFAULT_LOG_FOLDER = default_datalog_folder()
+
+
+def merge_csv_files(sources, dest):
+    """Join session CSVs into one file, keeping only the first header (old UI)."""
+    with open(dest, "w", newline="", encoding="utf-8") as out:
+        first = True
+        for src in sources:
+            if not os.path.exists(src):
+                continue
+            with open(src, newline="", encoding="utf-8") as inp:
+                for j, line in enumerate(inp):
+                    if j == 0 and not first:
+                        continue
+                    out.write(line)
+            first = False
 
 
 def _write_error_log(exc):
-    """Append the error + traceback to ~/NoDiCE-errors.log; return its path."""
+    """Append the error + traceback to the error log; return its path."""
+    path = error_log_path()
     try:
-        with open(ERROR_LOG, "a", encoding="utf-8", errors="replace") as fh:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8", errors="replace") as fh:
             fh.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  NoDiCE v{__version__} "
                      f"({process_bits()}-bit) ===\n")
             fh.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
             cause = exc.__cause__
             if cause is not None:
                 fh.write(f"caused by: {type(cause).__name__}: {cause}\n")
-        return ERROR_LOG
+        return path
     except Exception:
         return None
 
@@ -108,7 +118,10 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = None
         self._connected = False
         self._recording = False
-        self._csv_active = None          # path while recording
+        self._csv_active = None          # temp session file while recording
+        self._log_temp_files = []        # recorded sessions not yet saved
+        self._log_session_n = 0
+        self._log_save_counter = 1
         self._live = {}                  # name -> latest value
         self._minmax = {}                # name -> (min, max)
         self._plot_history = {}          # name -> deque[(t, value)]
@@ -127,11 +140,8 @@ class NoDiceApp(ctk.CTk):
 
     # -- icon -----------------------------------------------------------------
     def _apply_icon(self):
-        try:
-            if os.path.exists(ICON_PATH):
-                self.iconbitmap(ICON_PATH)
-        except Exception:
-            pass
+        # Also the default for every popup/messagebox, so they all show NoDiCE's icon.
+        apply_main_icon(self)
 
     # -- selection helpers ----------------------------------------------------
     def selected_device(self):
@@ -169,12 +179,17 @@ class NoDiceApp(ctk.CTk):
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
 
-        # One-click updater lives at the bottom of the sidebar.
+        # One-click updater lives at the bottom of the sidebar, error log above it.
+        self._errlog_btn = ctk.CTkButton(
+            sb, text="\U0001f4c4  Error Log", height=34,
+            fg_color="gray30", hover_color="gray40",
+            command=self._on_error_log, font=ctk.CTkFont(size=13))
         self._update_btn = ctk.CTkButton(
             sb, text="⭳  Check for Updates", height=38,
             fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER,
             command=self._on_check_updates, font=ctk.CTkFont(size=13))
         self._update_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 16))
+        self._errlog_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 4))
 
         self._view = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
         self._view.pack(side="right", fill="both", expand=True)
@@ -232,7 +247,7 @@ class NoDiceApp(ctk.CTk):
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=18)
         ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
-        ctk.CTkButton(brow, text="Identify ECU", command=self._on_identify).pack(side="left", padx=8)
+        ctk.CTkButton(brow, text="Read VIN", command=self._on_identify).pack(side="left", padx=8)
 
         self.conn_log = self._log_box(f)
 
@@ -316,14 +331,16 @@ class NoDiceApp(ctk.CTk):
         folder = ctk.CTkFrame(bottom, fg_color="transparent"); folder.pack(fill="x", pady=(0, 4))
         ctk.CTkLabel(folder, text="Output folder:", width=100, anchor="w").pack(side="left")
         self._log_folder = ctk.CTkEntry(folder, width=320); self._log_folder.pack(side="left", padx=4)
+        self._log_folder.insert(0, DEFAULT_LOG_FOLDER)
         ctk.CTkButton(folder, text="Browse…", width=80, command=self._browse_log_folder).pack(side="left", padx=4)
+        ctk.CTkButton(folder, text="\U0001f4be  Save Log", width=110, command=self._save_log).pack(side="left", padx=4)
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
         self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
                                             hover_color=theme.GREEN_HOVER, command=self._start_logging)
         self._start_log_btn.pack(side="left")
         ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
                       command=self._stop_logging).pack(side="left", padx=8)
-        self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • not recording", text_color="gray55")
+        self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • No log started", text_color="gray55")
         self._log_status.pack(side="right", padx=6)
 
     def _build_params_tab(self, tab):
@@ -397,8 +414,8 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
         entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
         def browse():
-            path = (filedialog.asksaveasfilename(filetypes=types) if save
-                    else filedialog.askopenfilename(filetypes=types))
+            path = (filedialog.asksaveasfilename(parent=self, filetypes=types) if save
+                    else filedialog.askopenfilename(parent=self, filetypes=types))
             if path:
                 entry.delete(0, "end"); entry.insert(0, path)
         ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
@@ -513,19 +530,28 @@ class NoDiceApp(ctk.CTk):
         self._log(self.conn_log, f"  NoDiCE: v{__version__}, {process_bits()}-bit")
 
     def _on_identify(self):
+        """Read VIN (read-only): asks the CEM for the VIN + vehicle config."""
         device = self.selected_device(); pins = self.selected_pins()
         if device is None:
             self._status("No adapter selected."); return
+        hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         def work():
             res = operations.read_identity(device, pins, self._cb_status())
-            for k in ("vin_raw", "config_raw"):
-                if k in res:
-                    self._post("log", ("conn", f"  {k}: " + " ".join(f"{b:02X}" for b in res[k])))
-            for k in ("vin_error", "config_error"):
-                if k in res:
-                    self._post("log", ("conn", f"  {k}: {res[k]}"))
+            if res.get("vin"):
+                plat = res.get("platform")
+                self._post("log", ("conn", f"  VIN: {res['vin']}" + (f"   (platform {plat})" if plat else "")))
+            elif "vin_raw" in res:
+                self._post("log", ("conn", "  VIN reply (couldn't find a VIN in it): " + hexs(res["vin_raw"])))
+            if "vin_error" in res:
+                self._post("log", ("conn", f"  VIN: no answer -- {res['vin_error']}"))
+            if "config_raw" in res:
+                self._post("log", ("conn", "  vehicle config (raw): " + hexs(res["config_raw"])))
+            if "config_error" in res:
+                self._post("log", ("conn", f"  vehicle config: no answer -- {res['config_error']}"))
+            if "vin_error" in res and "config_error" in res:
+                self._post("log", ("conn", "  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)"))
         if self._run(work, log="conn"):
-            self._log(self.conn_log, f"Identifying ECU via {device.name} ...")
+            self._log(self.conn_log, f"Read VIN via {device.name} (asks the central module, read-only) ...")
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
@@ -574,13 +600,12 @@ class NoDiceApp(ctk.CTk):
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
-        backup = filedialog.asksaveasfilename(title="Where to save the automatic backup",
+        backup = filedialog.asksaveasfilename(parent=self, title="Where to save the automatic backup",
                                               defaultextension=".bin", initialfile="ecu-backup.bin",
                                               filetypes=[("Binary", "*.bin")])
         if not backup:
             self._status("Flash cancelled (no backup location)."); return
-        if not messagebox.askyesno("Confirm flash",
-                                   f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
+        if not messagebox.askyesno("Confirm flash", parent=self, message=f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
                                    f"Firmware: {os.path.basename(fw)}\n"
                                    f"Backup of overwritten regions -> {backup}\n\n"
                                    "Sequence is ported from the old tool and UNVERIFIED on your car.\nProceed?"):
@@ -598,7 +623,9 @@ class NoDiceApp(ctk.CTk):
 
     # -- Logger: parameters ---------------------------------------------------
     def _load_params(self):
-        path = filedialog.askopenfilename(filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        if self._params_locked():
+            return
+        path = filedialog.askopenfilename(parent=self, filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -616,13 +643,15 @@ class NoDiceApp(ctk.CTk):
         save_parameters(self.ecu_path, self.params); self._status("Saved.")
 
     def _save_params_as(self):
-        path = filedialog.asksaveasfilename(defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
 
     def _clear_params(self):
+        if self._params_locked():
+            return
         self.params = []; self._refill_tree(); self._status("Cleared.")
 
     def _refill_tree(self):
@@ -658,6 +687,8 @@ class NoDiceApp(ctk.CTk):
                 iid = self.tree.identify_row(event.y)
                 idx = self._param_index_from_iid(iid)
                 if idx is not None and 0 <= idx < len(self.params):
+                    if self._params_locked():
+                        return "break"
                     self.params[idx].enabled = not self.params[idx].enabled
                     self._refill_tree()
                     return "break"
@@ -667,6 +698,8 @@ class NoDiceApp(ctk.CTk):
             self._edit_param()
 
     def _add_param(self):
+        if self._params_locked():
+            return
         prm = ParamDialog(self, title="Add Parameter").show()
         if prm:
             self.params.append(prm); self._refill_tree()
@@ -675,6 +708,8 @@ class NoDiceApp(ctk.CTk):
         sel = self.tree.selection()
         if not sel:
             self._status("Select a row to edit."); return
+        if self._params_locked():
+            return
         idx = self._param_index_from_iid(sel[0])
         if idx is None:
             return
@@ -684,13 +719,15 @@ class NoDiceApp(ctk.CTk):
 
     def _remove_param(self):
         sel = self.tree.selection()
-        if not sel:
+        if not sel or self._params_locked():
             return
         idx = self._param_index_from_iid(sel[0])
         if idx is not None:
             del self.params[idx]; self._refill_tree()
 
     def _set_all(self, value):
+        if self._params_locked():
+            return
         for prm in self.params:
             prm.enabled = value
         self._refill_tree()
@@ -773,23 +810,104 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread.start()
         self._update_log_status()
 
+    # Works like the v1.5.0 wrapper: Connect shows live values only (min/max in
+    # memory). Start Logging records a session to tempLog_NNN.csv (connecting
+    # first if needed), Stop pauses, and Save Log merges every session into one
+    # Datalog_NNN.csv and removes the temp files.
+    def _current_log_folder(self):
+        return self._log_folder.get().strip() or DEFAULT_LOG_FOLDER
+
+    def _next_temp_path(self):
+        self._log_session_n += 1
+        folder = self._current_log_folder()
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, f"tempLog_{self._log_session_n:03d}.csv")
+
+    def _next_datalog_name(self):
+        folder = self._current_log_folder()
+        highest = 0
+        try:
+            for name in os.listdir(folder):
+                if name.startswith("Datalog_") and name.lower().endswith(".csv"):
+                    try:
+                        highest = max(highest, int(name[len("Datalog_"):-4]))
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+        return f"Datalog_{max(highest + 1, self._log_save_counter):03d}"
+
     def _start_logging(self):
+        if self._recording:
+            messagebox.showinfo("Already recording", parent=self, message="Logging is already running.")
+            return
         if not self._connected:
-            self._status("Connect the ECU first."); return
-        folder = self._log_folder.get().strip() or os.getcwd()
-        path = os.path.join(folder, time.strftime("nodice-log-%Y%m%d-%H%M%S.csv"))
+            self._toggle_connection()
+            if not self._connected:
+                return
+        try:
+            path = self._next_temp_path()
+        except OSError as exc:
+            messagebox.showerror("File error", parent=self, message=f"Could not use the output folder:\n{exc}")
+            return
+        self._log_temp_files.append(path)
         self._csv_active = path
         self._recording = True
         self._update_log_status()
-        self._status(f"Recording to {path}")
 
     def _stop_logging(self):
+        if not self._recording:
+            return
         self._csv_active = None
         self._recording = False
         self._update_log_status()
 
+    def _save_log(self):
+        if self._recording:
+            messagebox.showwarning("Still recording", parent=self, message="Stop logging before saving the log file.")
+            return
+        sessions = [f for f in self._log_temp_files if os.path.exists(f)]
+        if not sessions:
+            messagebox.showinfo("No data", parent=self, message="No log data to save yet.")
+            return
+        path = filedialog.asksaveasfilename(parent=self, title="Save log as…",
+                                            initialdir=self._current_log_folder(),
+                                            initialfile=self._next_datalog_name(),
+                                            defaultextension=".csv",
+                                            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            merge_csv_files(sessions, path)
+        except Exception as exc:
+            messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{exc}")
+            return
+        for f in sessions:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        self._log_temp_files = []
+        self._log_session_n = 0
+        self._log_save_counter += 1
+        self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color="#4CAF50")
+
+    def _on_error_log(self):
+        from .errorlog_dialog import ErrorLogDialog
+        ErrorLogDialog(self, error_log_path(), log_dir())
+
+    def _params_locked(self):
+        """Old UI rule: no parameter changes while a log is recording."""
+        if self._recording:
+            messagebox.showwarning("Recording active", parent=self,
+                                   message="Stop logging before modifying or toggling parameters.")
+            return True
+        if self._connected:
+            self._status("Parameter changes apply the next time you Connect.")
+        return False
+
     def _browse_log_folder(self):
-        folder = filedialog.askdirectory()
+        folder = filedialog.askdirectory(parent=self)
         if folder:
             self._log_folder.delete(0, "end"); self._log_folder.insert(0, folder)
 
@@ -799,8 +917,20 @@ class NoDiceApp(ctk.CTk):
 
     def _update_log_status(self):
         conn = "Connected" if self._connected else "Disconnected"
-        rec = "recording" if self._recording else "not recording"
-        self._log_status.configure(text=f"{conn} • {rec}")
+        color = "#4CAF50" if self._connected else "gray55"
+        sessions = len(self._log_temp_files)
+        if self._recording and sessions:
+            name = os.path.basename(self._log_temp_files[-1])
+            rec = f"● Recording → {name} ({sessions} session{'s' if sessions > 1 else ''})"
+            color = "#4CAF50"
+        elif sessions:
+            last = os.path.basename(self._log_temp_files[-1])
+            rec = f"■ Paused — {sessions} session{'s' if sessions > 1 else ''} ({last}) — not saved"
+            if not self._connected:
+                color = "#e67e22"
+        else:
+            rec = "No log started"
+        self._log_status.configure(text=f"{conn} • {rec}", text_color=color)
 
     # -- updater --------------------------------------------------------------
     def _on_check_updates(self):
@@ -832,7 +962,7 @@ class NoDiceApp(ctk.CTk):
         self._update_btn.configure(state="normal", text="⭳  Check for Updates")
         if status == "up_to_date":
             self._status("You're up to date.")
-            messagebox.showinfo("NoDiCE", "You're up to date. \U0001f389")
+            messagebox.showinfo("NoDiCE", parent=self, message="You're up to date. \U0001f389")
         elif status in ("no_auth", "bad_key"):
             # Private repo: ask for the GitHub key once, save it, check again.
             self._status("Updates need your GitHub key (one-time).")
@@ -844,25 +974,29 @@ class NoDiceApp(ctk.CTk):
                 self._status("Update check cancelled.")
         elif status == "no_git":
             self._status("Auto-update isn't available.")
-            messagebox.showwarning("NoDiCE", res.get("message", ""))
+            messagebox.showwarning("NoDiCE", parent=self, message=res.get("message", ""))
         else:  # error
             self._status("Update check failed.")
-            messagebox.showwarning("NoDiCE", "Couldn't check for updates.\n\n"
+            messagebox.showwarning("NoDiCE", parent=self, message="Couldn't check for updates.\n\n"
                                    + res.get("message", ""))
 
     def _handle_update_applied(self, res):
+        if res.get("status") == "installer_started":
+            # The installer closes us, installs, and starts the new version.
+            self._status("Installing the update…")
+            self.after(300, self.destroy)
+            return
         if res.get("status") == "ok":
             self._status("Updated, restarting.")
-            messagebox.showinfo("NoDiCE", "Update installed. NoDiCE will now restart.")
+            messagebox.showinfo("NoDiCE", parent=self, message="Update installed. NoDiCE will now restart.")
             updater.relaunch()
             self.destroy()
         else:
             self._update_btn.configure(state="normal", text="⭳  Check for Updates")
             self._status("Update failed.")
-            messagebox.showwarning("NoDiCE",
-                                   "Couldn't install the update automatically.\n\n"
+            messagebox.showwarning("NoDiCE", parent=self, message="Couldn't install the update automatically.\n\n"
                                    + res.get("message", "")
-                                   + ("\n\nYou can download the newest NoDiCE.exe from the "
+                                   + ("\n\nYou can download the newest NoDiCE-Setup.exe from the "
                                       "project's Releases page on GitHub instead."
                                       if updater.is_frozen() else
                                       "\n\nYou can still update with GitHub Desktop."))

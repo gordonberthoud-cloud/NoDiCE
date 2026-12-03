@@ -1,0 +1,97 @@
+"""LoggerSession loop behaves like the old Logger::logFunction() -- no adapter."""
+
+import csv
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from nodice import operations
+from nodice.logging_params import LogParameter
+
+
+class _FakeCan:
+    def __init__(self):
+        self.calls = []
+
+    def clear_rx(self):
+        self.calls.append("clear_rx")
+
+    def clear_tx(self):
+        self.calls.append("clear_tx")
+
+
+class _FakeConn:
+    def __init__(self, *a, **k):
+        self.can = _FakeCan()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _session():
+    params = [LogParameter(name="RPM", addr=0x1234, size=2, unit="rpm", description="Engine speed"),
+              LogParameter(name="ECT", addr=0x1236, size=1, unit="C", description="Coolant",
+                           factor=0.75, offset=-48)]
+    s = operations.LoggerSession(device=None, parameters=params)
+    s.POLL_PERIOD_S = 0  # don't actually wait in tests
+    return s
+
+
+class LoggerLoop(unittest.TestCase):
+    def setUp(self):
+        self.p_conn = mock.patch.object(operations, "D2Connection", _FakeConn)
+        self.p_conn.start()
+
+    def tearDown(self):
+        self.p_conn.stop()
+
+    def test_csv_matches_old_format_and_clears_buffers(self):
+        s = _session()
+        out = os.path.join(tempfile.mkdtemp(), "log.csv")
+        polls = {"n": 0}
+        seen_can = {}
+
+        def poll(can):
+            seen_can["can"] = can
+            polls["n"] += 1
+            return [800, 120]
+
+        with mock.patch.object(s, "_register"), mock.patch.object(s, "_poll", side_effect=poll):
+            s.run(csv_control=lambda: out, should_stop=lambda: polls["n"] >= 3)
+
+        rows = list(csv.reader(open(out, newline="")))
+        self.assertEqual(rows[0], ["Time (sec)", "Engine speed(rpm) RPM", "Coolant(C) ECT", ""])
+        self.assertEqual(rows[1][1:], ["800", "42", ""])       # 120*0.75-48 = 42
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(seen_can["can"].calls[:2], ["clear_rx", "clear_tx"])
+
+    def test_rides_out_a_few_failures(self):
+        s = _session()
+        results = iter([RuntimeError("t/o"), RuntimeError("t/o"), [1, 2], [3, 4]])
+        got = []
+
+        def poll(can):
+            r = next(results)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        with mock.patch.object(s, "_register"), mock.patch.object(s, "_poll", side_effect=poll):
+            s.run(on_values=got.append, should_stop=lambda: len(got) >= 2)
+        self.assertEqual(len(got), 2)
+
+    def test_gives_up_after_ten_failures_in_a_row(self):
+        s = _session()
+        with mock.patch.object(s, "_register"), \
+             mock.patch.object(s, "_poll", side_effect=RuntimeError("no reply")):
+            with self.assertRaises(RuntimeError) as cm:
+                s.run()
+        self.assertIn("10 reads failed in a row", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
