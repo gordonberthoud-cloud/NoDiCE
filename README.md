@@ -29,8 +29,9 @@ logs, CSVs and `.ecu` files are never touched.
 > public, no token is needed.
 
 The exe is built automatically on a Windows machine by GitHub Actions
-(`.github/workflows/build-exe.yml`) every time a version tag like `v0.3.0` is
-pushed.
+(`.github/workflows/build-exe.yml`). Publishing a Release on GitHub (for example
+`v0.3.0`, matching the version in `nodice/__init__.py`) builds the exe and
+attaches `NoDiCE.exe` to that Release a few minutes later.
 
 ---
 

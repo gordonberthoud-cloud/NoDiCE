@@ -1,20 +1,20 @@
 name: Build Windows exe
 
 # Builds NoDiCE.exe on a real Windows runner with PyInstaller.
-#   * on a pull request / manual run  -> build and upload the exe as an artifact
+#   * on a pull request / manual run -> build and upload the exe as an artifact
 #     (so we can confirm the build is green before merging / releasing)
-#   * on pushing a version tag v*     -> build and publish it to a GitHub Release
-#     so Gordon gets a downloadable NoDiCE.exe
+#   * when a GitHub Release is published (e.g. "v0.3.0", from the Releases page
+#     or the API) -> build and attach NoDiCE.exe to that Release, which is
+#     where Gordon downloads it and where the in-app updater looks
 
 on:
   pull_request:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
+  release:
+    types: [published]
 
 permissions:
-  contents: write        # needed to create the Release on a tag
+  contents: write        # needed to attach the exe to the Release
 
 jobs:
   build:
@@ -46,12 +46,8 @@ jobs:
           path: dist/NoDiCE.exe
           if-no-files-found: error
 
-      - name: Publish to a GitHub Release (tagged builds only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach the exe to the Release (release builds only)
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${{ github.ref_name }}" "dist/NoDiCE.exe" `
-            --repo "${{ github.repository }}" `
-            --title "NoDiCE ${{ github.ref_name }}" `
-            --notes "Automated build of NoDiCE ${{ github.ref_name }}. Download NoDiCE.exe below and double-click it -- no Python needed. In-app Check for Updates handles future versions."
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"
