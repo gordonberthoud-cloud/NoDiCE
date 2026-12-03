@@ -1,0 +1,13 @@
+[project]
+name = "no-dice"
+version = "0.0.1"
+description = "Ground-up tool for logging and flashing Volvo ECUs (UI-first)."
+requires-python = ">=3.9"
+# No third-party dependencies yet: the hardware layer uses only Python's
+# built-in ctypes and winreg, so there is nothing to install and nothing to
+# build -- you just run the scripts. A desktop UI (customtkinter or PySide6)
+# will be added later as an optional dependency.
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["nodice*"]

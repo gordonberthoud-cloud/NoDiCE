@@ -1,0 +1,80 @@
+"""D2 request catalog — ported from the old tool's D2Messages.cpp.
+
+Each helper returns the CAN frames for one request, ready to send on the D2
+channel. ECU addresses come from the old D2ECUType enum.
+
+Read-only requests (identity, VIN, config, read-by-address) are safe to send:
+the worst case is no reply. Write/erase/bootloader requests are intentionally
+NOT included here yet -- those belong to the later, carefully-guarded flashing
+work.
+"""
+
+from .framing import encode_request
+
+
+class ECU:
+    """D2 ECU addresses (from D2ECUType)."""
+
+    BCM = 0x01
+    CPM = 0x18
+    DEM = 0x1A
+    CEM = 0x50
+    DIM = 0x51
+    ECM_ME = 0x7A   # engine ECU (petrol) -- Gordon's ME9.0 target
+    TCM = 0x6E
+    SRS = 0x58
+
+
+# ---- read-only requests ------------------------------------------------------
+
+def request_vin():
+    """Ask the CEM for the VIN (0xB9 0xFB)."""
+    return encode_request(ECU.CEM, [0xB9, 0xFB])
+
+
+def request_vehicle_configuration():
+    """Ask the CEM for the vehicle configuration (0xB9 0xFC)."""
+    return encode_request(ECU.CEM, [0xB9, 0xFC])
+
+
+def enable_communication():
+    """CEM 'enable communication' (0xD8) -- the old tool's first contact step."""
+    return encode_request(ECU.CEM, [0xD8])
+
+
+def read_data_by_address(ecu_id, addr, size):
+    """Read `size` bytes at `addr` from `ecu_id` (0xB4 21 34 ...).
+
+    Direct port of createReadDataByAddrMsg().
+    """
+    b1 = (addr >> 24) & 0xFF
+    b2 = (addr >> 16) & 0xFF
+    b3 = (addr >> 8) & 0xFF
+    b4 = addr & 0xFF
+    return encode_request(ecu_id, [0xB4, 21, 34], [b1, b2, b3, b4, size & 0xFF])
+
+
+def read_data_by_offset(ecu_id, offset, size):
+    """Read by offset (0xA7 ...). Port of createReadDataByOffsetMsg()."""
+    return encode_request(
+        ecu_id,
+        [0xA7],
+        [(offset >> 16) & 0xFF, (offset >> 8) & 0xFF, offset & 0xFF, 1, size & 0xFF],
+    )
+
+
+def register_memory_request(addr, data_length):
+    """Register a RAM address for live logging (0xAA 0x50 ...).
+
+    Port of makeRegisterAddrRequest(); addressed to the engine ECU. This is
+    the core of how D2 logging subscribes to live values.
+    """
+    b1 = (addr >> 16) & 0xFF
+    b2 = (addr >> 8) & 0xFF
+    b3 = addr & 0xFF
+    return encode_request(ECU.ECM_ME, [0xAA, 0x50], [b1, b2, b3, data_length & 0xFF])
+
+
+def unregister_all_memory():
+    """Clear all registered logging addresses (0xAA 0x00)."""
+    return encode_request(ECU.ECM_ME, [0xAA, 0x00])

@@ -1,0 +1,108 @@
+"""Logging parameter definitions (the .ecu / variables file).
+
+Ported from LogParameter.cpp / LogParameters.cpp. The file is a CSV with these
+columns (extra columns ignored, missing ones defaulted):
+
+    Name, Address, Size, DataType, Bitmask, Unit, Signed, I, Factor, Offset, Comment
+
+`Address` and `Bitmask` are hex. `DataType` is "f" for IEEE float else integer.
+`I` means inverse conversion (factor / (value + offset)). `formatValue` turns a
+raw integer read from the ECU into the real-world number.
+"""
+
+import csv
+import struct
+from dataclasses import dataclass
+
+
+@dataclass
+class LogParameter:
+    name: str
+    addr: int
+    size: int = 1
+    data_type: str = "int"       # "int" or "float"
+    bitmask: int = 0
+    unit: str = ""
+    is_signed: bool = False
+    is_inverse: bool = False
+    factor: float = 1.0
+    offset: float = 0.0
+    description: str = ""
+    enabled: bool = True
+
+    def format_value(self, raw):
+        """Convert a raw integer (as read from the ECU) to the real value."""
+        if self.data_type == "float":
+            value = struct.unpack("<f", struct.pack("<I", raw & 0xFFFFFFFF))[0]
+        else:
+            v = raw
+            if self.bitmask:
+                v &= self.bitmask
+            if self.is_signed:
+                bits = self.size * 8
+                sign = 1 << (bits - 1)
+                if v & sign:
+                    v -= 1 << bits
+            value = float(v)
+        if self.is_inverse:
+            denom = value + self.offset
+            return self.factor / denom if denom != 0 else 0.0
+        return value * self.factor + self.offset
+
+
+def _to_int(text, default=0):
+    text = (text or "").strip()
+    if not text:
+        return default
+    try:
+        return int(text, 16) if text.lower().startswith("0x") else int(text, 16)
+    except ValueError:
+        try:
+            return int(text, 10)
+        except ValueError:
+            return default
+
+
+def _to_float(text, default=0.0):
+    try:
+        return float((text or "").strip())
+    except ValueError:
+        return default
+
+
+def load_parameters(path):
+    """Load a list of LogParameter from a CSV .ecu/variables file.
+
+    `#DISABLED` at the start of a Name marks a parameter the user turned off
+    (the old UI's convention); we keep it, just not enabled.
+    """
+    params = []
+    with open(path, newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            row = { (k or "").strip(): (v or "") for k, v in row.items() }
+            name = row.get("Name", "").strip()
+            if not name:
+                continue
+            enabled = True
+            if name.startswith("#DISABLED"):
+                enabled = False
+                name = name[len("#DISABLED"):].lstrip(" #")
+            data_type = "float" if row.get("DataType", "").strip().lower() == "f" else "int"
+            params.append(
+                LogParameter(
+                    name=name,
+                    addr=_to_int(row.get("Address"), 0),
+                    size=int(_to_float(row.get("Size"), 1)) or 1,
+                    data_type=data_type,
+                    bitmask=_to_int(row.get("Bitmask"), 0),
+                    unit=row.get("Unit", "").strip(),
+                    is_signed=_to_float(row.get("Signed"), 0) > 0,
+                    is_inverse=_to_float(row.get("I"), 0) > 0,
+                    factor=_to_float(row.get("Factor"), 1.0),
+                    offset=_to_float(row.get("Offset"), 0.0),
+                    description=row.get("Comment", "").strip(),
+                    enabled=enabled,
+                )
+            )
+    return params
