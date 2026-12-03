@@ -20,6 +20,10 @@ class _QuietBus:
     def send(self, frame, timeout_ms=200):
         self.sent.append(bytes(frame.data))
 
+    def send_many(self, frames, timeout_ms=200):
+        for f in frames:
+            self.send(f, timeout_ms)
+
     def receive_one(self, timeout_ms=1000):
         time.sleep(min(timeout_ms, 5) / 1000.0)  # pretend to wait, but fast
         return None
@@ -94,6 +98,11 @@ class AlwaysWakes(unittest.TestCase):
                 operations.dump_memory(object(), 0x7A, 0, 16, "/nonexistent/x.bin")
         self.assertIn(WAKE, conns[0].can.sent)
         self.assertIn(WAKE, conns[0].ms.sent)
+        # then the DIM clock, on the MS bus only (old tool: SetDIMTime)
+        ms_after_wake = conns[0].ms.sent[conns[0].ms.sent.index(WAKE) + 1:]
+        self.assertTrue(any(f[0] & 0x0F and f[1] == 0x51 and f[2:6] == bytes([0xB0, 0x07, 0x01, 0xFF])
+                            for f in ms_after_wake), ms_after_wake)
+        self.assertNotIn(0x51, [f[1] for f in conns[0].can.sent])
 
     def test_status_shows_steps(self):
         notes = []

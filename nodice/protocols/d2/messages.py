@@ -78,3 +78,13 @@ def register_memory_request(addr, data_length):
 def unregister_all_memory():
     """Clear all registered logging addresses (0xAA 0x00)."""
     return encode_request(ECU.ECM_ME, [0xAA, 0x00])
+
+
+def set_dim_time(hours, minutes):
+    """Set the instrument-cluster clock (DIM, 0xB0 07 01 FF + minutes-of-day).
+
+    Port of D2Messages::setCurrentTime. The old flasher sends it on the 125k
+    (MS) bus after every read/flash, because sleeping the network resets it.
+    """
+    value = minutes + hours * 60
+    return encode_request(ECU.DIM, [0xB0, 0x07, 0x01, 0xFF], [(value >> 8) & 0xFF, value & 0xFF])

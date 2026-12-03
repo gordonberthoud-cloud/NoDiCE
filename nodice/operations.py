@@ -371,12 +371,23 @@ def _sleep_buses(conn, on_status):
 
 
 def _wake_buses(conn, on_status):
-    """Always runs at the end, success or failure (old tool: WakeUpFinish)."""
+    """Always runs at the end, success or failure.
+
+    Same as the old tool's Finish state: WakeUpFinish (0xFF 0xC8 on every
+    bus), then SetDIMTime (clock message to the DIM on the 125k MS bus).
+    """
     try:
         d2.bootloader.wake_up(conn.buses)
         on_status("Woke the CAN bus" + ("es (HS + MS)." if conn.ms else " (HS)."))
     except Exception as exc:
         on_status(f"Couldn't send the wakeup ({exc}). Use Flasher > Wakeup.")
+    if conn.ms is not None:
+        try:
+            now = time.localtime()
+            conn.ms.send_many(d2.messages.set_dim_time(now.tm_hour, now.tm_min))
+            on_status(f"Set the dashboard clock to {now.tm_hour:02d}:{now.tm_min:02d}.")
+        except Exception as exc:
+            on_status(f"Couldn't set the dashboard clock ({exc}).")
 
 
 def resolve_sbl(ecu_addr, sbl_path):
