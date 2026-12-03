@@ -97,26 +97,32 @@ def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
 
 
 def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
-    """Ask the CEM for VIN and vehicle configuration. Returns a dict of bytes.
+    """Read VIN: ask the CEM (0x50) for the VIN and vehicle configuration.
 
-    Read-only. Values are returned raw (hex) because the exact decoding for
-    Gordon's car is one of the things to confirm on-car.
+    Read-only. Both requests are from the old tool's D2Messages.cpp
+    (requestVIN = B9 FB, requestVehicleConfiguration = B9 FC); it defined them
+    but never used them. The VIN is decoded to text and mapped to a platform
+    with the old getPlatfromFromVIN() rule; raw bytes are kept for debugging.
     """
+    from .vehicle import decode_vin, platform_from_vin
+
     on_status = on_status or (lambda m: None)
     result = {}
     with D2Connection(device, pins) as conn:
-        on_status("Requesting VIN...")
+        on_status("Asking the CEM for the VIN...")
         try:
-            vin = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB])
-            result["vin_raw"] = vin
+            raw = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB])
+            result["vin_raw"] = raw
+            result["vin"] = decode_vin(raw)
+            result["platform"] = platform_from_vin(result["vin"])
         except Exception as exc:
             result["vin_error"] = str(exc)
-        on_status("Requesting vehicle configuration...")
+        on_status("Asking the CEM for the vehicle configuration...")
         try:
-            cfg = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
-            result["config_raw"] = cfg
+            result["config_raw"] = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
         except Exception as exc:
             result["config_error"] = str(exc)
+    on_status("Read VIN finished.")
     return result
 
 
@@ -191,8 +197,23 @@ class LoggerSession:
         self.pins = pins
         self.parameters = [p for p in parameters if p.enabled]
 
+    # Matches the old Logger::logFunction(): a fixed 50 ms schedule, and up to
+    # 10 failed reads in a row are tolerated before giving up.
+    POLL_PERIOD_S = 0.050
+    MAX_ERRORS = 10
+
+    def csv_header(self):
+        """Same header the old logger wrote: Time (sec), then
+        "description(unit) name" for each parameter, with a trailing comma."""
+        return ["Time (sec)"] + [f"{p.description}({p.unit}) {p.name}" for p in self.parameters] + [""]
+
+    @staticmethod
+    def csv_row(t_s, values):
+        # C++ iostream's default (6 significant digits), like the old logger.
+        return [f"{t_s:g}"] + [f"{v:g}" for v in values] + [""]
+
     def run(self, on_values=None, on_status=None, should_stop=None,
-            csv_control=None, poll_interval_s=0.0):
+            csv_control=None):
         """Connect, register parameters, then poll live values until stopped.
 
         `on_values(dict)` is called each poll with {name: real_value}.
@@ -219,29 +240,52 @@ class LoggerSession:
                 writer = None
             current_csv = path
             if path:
-                csv_file = open(path, "w", newline="")
+                csv_file = open(path, "w", newline="", encoding="utf-8")
                 writer = csv.writer(csv_file)
-                writer.writerow(["time_s"] + [p.name for p in self.parameters])
+                writer.writerow(self.csv_header())
 
         try:
             with D2Connection(self.device, self.pins) as conn:
                 on_status("Registering parameters with the ECU...")
                 self._register(conn.can)
                 on_status("Connected. Reading live values.")
-                start = time.time()
+                start = time.monotonic()
+                tick = 0
+                errors = 0
+                last_error = None
                 while not should_stop():
-                    raw_values = self._poll(conn.can)
-                    values = {}
-                    for i, param in enumerate(self.parameters):
-                        raw = raw_values[i] if i < len(raw_values) else 0
-                        values[param.name] = param.format_value(raw)
-                    on_values(values)
-                    switch_csv(csv_control())
-                    if writer:
-                        t = time.time() - start
-                        writer.writerow([f"{t:.3f}"] + [f"{values[p.name]:.4f}" for p in self.parameters])
-                    if poll_interval_s > 0:
-                        time.sleep(poll_interval_s)
+                    try:
+                        # The old loop cleared both buffers before every read.
+                        conn.can.clear_rx()
+                        conn.can.clear_tx()
+                        raw_values = self._poll(conn.can)
+                    except Exception as exc:
+                        errors += 1
+                        last_error = exc
+                        on_status(f"Read failed ({errors}/{self.MAX_ERRORS}): {exc}")
+                        if errors >= self.MAX_ERRORS:
+                            raise RuntimeError(
+                                f"Lost contact with the ECU: {self.MAX_ERRORS} reads failed "
+                                f"in a row (last error: {last_error})") from exc
+                    else:
+                        if errors:
+                            on_status("Connected. Reading live values.")
+                        errors = 0
+                        t = time.monotonic() - start
+                        values = {}
+                        for i, param in enumerate(self.parameters):
+                            raw = raw_values[i] if i < len(raw_values) else 0
+                            values[param.name] = param.format_value(raw)
+                        on_values(values)
+                        switch_csv(csv_control())
+                        if writer:
+                            writer.writerow(self.csv_row(t, [values[p.name] for p in self.parameters]))
+                            csv_file.flush()
+                    # Wait for the next 50 ms slot (no wait if we're behind).
+                    delay = start + tick * self.POLL_PERIOD_S - time.monotonic()
+                    tick += 1
+                    if delay > 0:
+                        time.sleep(delay)
                 on_status("Disconnected.")
         finally:
             if csv_file is not None:

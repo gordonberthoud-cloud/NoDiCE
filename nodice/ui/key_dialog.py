@@ -10,6 +10,8 @@ import webbrowser
 
 import customtkinter as ctk
 
+from .icon import apply_popup_icon
+
 NEW_KEY_URL = "https://github.com/settings/personal-access-tokens/new"
 
 STEPS = (
@@ -27,6 +29,7 @@ class GitHubKeyDialog(ctk.CTkToplevel):
 
     def __init__(self, parent, reason=""):
         super().__init__(parent)
+        apply_popup_icon(self)
         self.title("Connect NoDiCE to GitHub")
         self.geometry("620x470")
         self.resizable(False, False)

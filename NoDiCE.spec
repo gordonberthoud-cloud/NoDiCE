@@ -1,4 +1,5 @@
 # PyInstaller spec for NoDiCE -- a single-file, windowed Windows .exe.
+# (This is the portable copy. The installer uses NoDiCE-folder.spec.)
 #
 # Built on a Windows runner by the GitHub Actions workflow
 # (.github/workflows/build-exe.yml). Produces dist/NoDiCE.exe with Gordon's

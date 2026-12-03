@@ -1,6 +1,7 @@
 name: Build Windows exe
 
-# Builds NoDiCE.exe on a real Windows runner with PyInstaller.
+# Builds NoDiCE.exe on a real Windows runner with PyInstaller, then wraps it
+# in a normal Windows installer (NoDiCE-Setup.exe, Inno Setup).
 #   * on a pull request / manual run -> build and upload the exe as an artifact
 #     (so we can confirm the build is green before merging / releasing)
 #   * when a GitHub Release is published (e.g. "v0.3.0", from the Releases page
@@ -42,11 +43,23 @@ jobs:
       - name: Run the tests on Windows (32-bit)
         run: python -m pytest tests -q
 
-      - name: Build the exe
+      - name: Build the portable exe (single file)
         run: pyinstaller --noconfirm --clean "NoDiCE.spec"
 
-      - name: Check the exe is 32-bit
-        run: python -c "from nodice.j2534.dllinfo import dll_bits; b = dll_bits('dist/NoDiCE.exe'); print('NoDiCE.exe is', b, 'bit'); assert b == 32, b"
+      - name: Build the installed app (one folder, starts faster)
+        run: pyinstaller --noconfirm --clean --distpath dist/folder --workpath build/folder "NoDiCE-folder.spec"
+
+      - name: Check both are 32-bit
+        run: python -c "from nodice.j2534.dllinfo import dll_bits; b = [dll_bits(p) for p in ('dist/NoDiCE.exe', 'dist/folder/NoDiCE/NoDiCE.exe')]; print('bits:', b); assert b == [32, 32], b"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $ver = python -c "import nodice; print(nodice.__version__)"
+          & $iscc "/DMyAppVersion=$ver" NoDiCE.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Show what was built
         run: dir dist
@@ -55,11 +68,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NoDiCE-exe
-          path: dist/NoDiCE.exe
+          path: |
+            dist/NoDiCE-Setup.exe
+            dist/NoDiCE.exe
           if-no-files-found: error
 
-      - name: Attach the exe to the Release (release builds only)
+      # NoDiCE-Setup.exe is what people install; NoDiCE.exe stays attached
+      # so older portable copies (v0.3.1 and earlier) can still self-update.
+      - name: Attach the installer and exe to the Release (release builds only)
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"

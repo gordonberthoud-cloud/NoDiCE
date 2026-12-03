@@ -11,10 +11,12 @@ CAN = 0x05
 ISO15765 = 0x06          # UDS runs on top of this (not used for P1)
 ISO14230 = 0x04          # KWP
 ISO9141 = 0x03
-# "PS" = pin-select variants some adapters expose; kept for completeness.
+# "PS" = pin-switched variants (J2534-2): same protocol, but the OBD pins are
+# chosen with the J1962_PINS config. The old tool used CAN_PS + J1962_PINS when
+# it needed non-default CAN pins.
+ISO14230_PS = 0x00008003
 CAN_PS = 0x00008004
-ISO15765_PS = 0x00008006
-ISO14230_PS = 0x00008004  # placeholder; refine when a KWP car is tested
+ISO15765_PS = 0x00008005
 
 # ---- Connect / TxFlags -------------------------------------------------------
 CAN_29BIT_ID = 0x00000100   # use 29-bit (extended) CAN identifiers
@@ -40,11 +42,16 @@ CLEAR_RX_BUFFER = 0x08
 CLEAR_MSG_FILTERS = 0x0A
 
 # ---- SCONFIG parameter IDs (used with SET_CONFIG) ----------------------------
+# Checked against the J2534 spec. Getting one wrong sends a DIFFERENT setting:
+# 0x13 is TIDLE (a K-line timing value), which is why a CAN channel rejected
+# "Invalid parameter 19:TIDLE" when BIT_SAMPLE_POINT was wrongly 0x13.
 DATA_RATE = 0x01
 LOOPBACK = 0x03
-BIT_SAMPLE_POINT = 0x13
-SYNC_JUMP_WIDTH = 0x14
-J1962_PINS = 0x1B
+TIDLE = 0x13              # K-line only -- never send on CAN
+TINIL = 0x14              # K-line only
+BIT_SAMPLE_POINT = 0x17   # CAN bit sample point, percent (old tool: 80 @ 500k)
+SYNC_JUMP_WIDTH = 0x18
+J1962_PINS = 0x00008001   # J2534-2: pin pair, high byte/low byte (only on *_PS protocols)
 
 # Max payload bytes in a PASSTHRU_MSG (per the spec).
 PASSTHRU_MSG_DATA_SIZE = 4128

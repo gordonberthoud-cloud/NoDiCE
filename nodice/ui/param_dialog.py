@@ -2,6 +2,8 @@
 
 import customtkinter as ctk
 
+from .icon import apply_popup_icon
+
 from ..logging_params import LogParameter
 
 
@@ -22,6 +24,7 @@ class ParamDialog(ctk.CTkToplevel):
 
     def __init__(self, parent, param=None, title="Add Parameter"):
         super().__init__(parent)
+        apply_popup_icon(self)
         self.title(title)
         self.geometry("420x520")
         self.result = None

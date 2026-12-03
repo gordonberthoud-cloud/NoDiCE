@@ -30,6 +30,7 @@ needs no key.
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import urllib.error
 import urllib.request
@@ -37,7 +38,11 @@ import urllib.request
 from . import __version__
 
 REPO = "gordonberthoud-cloud/NoDiCE"
-ASSET_NAME = "NoDiCE.exe"
+ASSET_NAME = "NoDiCE.exe"            # portable copy: swapped in place
+SETUP_ASSET_NAME = "NoDiCE-Setup.exe"  # installed copy: run the new installer
+# Switches for the Inno Setup installer when it runs as an update: no wizard
+# pages (just a progress bar), close the running NoDiCE, then start it again.
+SETUP_ARGS = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1"
 _API = "https://api.github.com"
 
 # Don't flash a console window when we shell out to git on Windows.
@@ -50,6 +55,18 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win3
 def is_frozen():
     """True when running as the packaged PyInstaller .exe."""
     return bool(getattr(sys, "frozen", False))
+
+
+def is_installed(exe=None):
+    """True when this exe was put in place by NoDiCE-Setup.exe.
+
+    Inno Setup always leaves its uninstaller (unins000.exe) next to the app.
+    """
+    if exe is None:
+        if not is_frozen():
+            return False
+        exe = sys.executable
+    return os.path.exists(os.path.join(os.path.dirname(os.path.abspath(exe)), "unins000.exe"))
 
 
 def check_for_updates(root=None):
@@ -164,10 +181,11 @@ def _release_check():
         return {"status": "error", "message": f"Update check failed: {exc}"}
 
     tag = data.get("tag_name") or data.get("name") or ""
-    asset = next((a for a in data.get("assets", []) if a.get("name") == ASSET_NAME), None)
+    want = SETUP_ASSET_NAME if is_installed() else ASSET_NAME
+    asset = next((a for a in data.get("assets", []) if a.get("name") == want), None)
     if not asset:
         return {"status": "error", "message":
-                "The latest release has no NoDiCE.exe attached yet. Try again shortly."}
+                f"The latest release has no {want} attached yet. Try again shortly."}
 
     if not _is_newer(tag, __version__):
         return {"status": "up_to_date", "message": "You're up to date."}
@@ -175,6 +193,7 @@ def _release_check():
     return {"status": "available", "version": tag,
             "api_url": asset.get("url"),
             "browser_url": asset.get("browser_download_url"),
+            "kind": "installer" if want == SETUP_ASSET_NAME else "portable",
             "message": f"Update found ({tag}), installing…"}
 
 
@@ -199,32 +218,40 @@ def _explain_refusal(code):
             "not allowed to read NoDiCE). Paste a new one to continue."}
 
 
-def _release_apply(info):
+def _download(info, dest):
+    """Fetch a release asset to `dest`. Returns an error dict or None."""
     api_url = info.get("api_url")
     browser_url = info.get("browser_url")
-    exe = os.path.abspath(sys.executable)
-    folder = os.path.dirname(exe)
-    new_tmp = os.path.join(folder, "NoDiCE.new.exe")
-
     # Prefer the authenticated asset API (works for private repos with a token);
     # fall back to the public browser URL.
     try:
         if _token() and api_url:
             with _api_request(api_url, accept="application/octet-stream") as resp, \
-                    open(new_tmp, "wb") as out:
+                    open(dest, "wb") as out:
                 _copy(resp, out)
         else:
             req = urllib.request.Request(browser_url, headers={"User-Agent": "NoDiCE-Updater"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(new_tmp, "wb") as out:
+            with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
                 _copy(resp, out)
     except Exception as exc:
-        _quiet_remove(new_tmp)
+        _quiet_remove(dest)
         return {"status": "error", "message":
                 "Couldn't download the update.\n\n(" + str(exc) + ")\n\nYour app is untouched."}
-
-    if os.path.getsize(new_tmp) < 1000:   # sanity: a real exe is much bigger
-        _quiet_remove(new_tmp)
+    if os.path.getsize(dest) < 1000:   # sanity: a real exe is much bigger
+        _quiet_remove(dest)
         return {"status": "error", "message": "The downloaded update looked empty; nothing changed."}
+    return None
+
+
+def _release_apply(info):
+    if info.get("kind") == "installer":
+        return _installer_apply(info)
+    exe = os.path.abspath(sys.executable)
+    folder = os.path.dirname(exe)
+    new_tmp = os.path.join(folder, "NoDiCE.new.exe")
+    err = _download(info, new_tmp)
+    if err:
+        return err
 
     old = exe + ".old"
     try:
@@ -243,6 +270,31 @@ def _release_apply(info):
                 "Couldn't install the update.\n\n(" + str(exc) + ")\n\nYour app is untouched."}
 
     return {"status": "ok", "message": "Updated, restarting."}
+
+
+def _installer_apply(info):
+    """Installed copy: download NoDiCE-Setup.exe to %TEMP% and run it.
+
+    Windows asks for permission (it installs into Program Files). The
+    installer closes this NoDiCE, replaces it, and starts the new one.
+    """
+    folder = tempfile.mkdtemp(prefix="NoDiCE-update-")
+    setup = os.path.join(folder, SETUP_ASSET_NAME)
+    err = _download(info, setup)
+    if err:
+        return err
+    try:
+        _launch_installer(setup)
+    except Exception as exc:
+        return {"status": "error", "message":
+                "The update downloaded but the installer didn't start.\n\n(" + str(exc)
+                + ")\n\nYou can run it yourself from:\n" + setup}
+    return {"status": "installer_started", "message": "Installing the update, NoDiCE will restart."}
+
+
+def _launch_installer(setup):
+    # ShellExecute so Windows shows the normal "allow changes?" prompt.
+    os.startfile(setup, "open", SETUP_ARGS)  # noqa: S606 -- our own downloaded installer
 
 
 def cleanup_old_exe():
