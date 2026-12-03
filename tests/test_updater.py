@@ -2,7 +2,9 @@
 
 import io
 import json
+import os
 import sys
+import tempfile
 import unittest
 import urllib.error
 from unittest import mock
@@ -57,16 +59,67 @@ class ReleaseCheck(unittest.TestCase):
                                return_value=_fake_resp(self._release("v9.9.9", with_asset=False))):
             self.assertEqual(updater._release_check()["status"], "error")
 
-    def test_private_repo_without_token_is_friendly(self):
-        err = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
-        with mock.patch.object(updater, "_api_request", side_effect=err):
+    def _http(self, code):
+        return urllib.error.HTTPError("u", code, "x", {}, None)
+
+    def test_private_repo_without_key_asks_for_one(self):
+        with mock.patch.object(updater, "_token", return_value=""), \
+             mock.patch.object(updater, "_api_request", side_effect=self._http(404)):
             res = updater._release_check()
         self.assertEqual(res["status"], "no_auth")
-        self.assertIn("Releases page", res["message"])
+        self.assertIn("GitHub key", res["message"])
+
+    def test_rejected_key(self):
+        with mock.patch.object(updater, "_token", return_value="github_pat_bad"), \
+             mock.patch.object(updater, "_api_request", side_effect=self._http(401)):
+            self.assertEqual(updater._release_check()["status"], "bad_key")
+
+    def test_key_ok_but_no_release_yet(self):
+        # releases/latest -> 404, but the repo itself is readable with the key.
+        def fake(url, accept=None):
+            if url.endswith("/releases/latest"):
+                raise self._http(404)
+            return _fake_resp({"full_name": "x"})
+        with mock.patch.object(updater, "_token", return_value="github_pat_ok"), \
+             mock.patch.object(updater, "_api_request", side_effect=fake):
+            res = updater._release_check()
+        self.assertEqual(res["status"], "error")
+        self.assertIn("No NoDiCE release", res["message"])
+
+    def test_key_cannot_see_repo(self):
+        with mock.patch.object(updater, "_token", return_value="github_pat_wrongrepo"), \
+             mock.patch.object(updater, "_api_request", side_effect=self._http(404)):
+            self.assertEqual(updater._release_check()["status"], "bad_key")
 
     def test_no_internet(self):
         with mock.patch.object(updater, "_api_request", side_effect=urllib.error.URLError("down")):
             self.assertEqual(updater._release_check()["status"], "error")
+
+
+class KeyStorage(unittest.TestCase):
+    def test_save_read_forget(self):
+        tmp = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"APPDATA": tmp, "NODICE_GITHUB_TOKEN": ""}):
+            self.assertEqual(updater._token(), "")
+            updater.save_token("  github_pat_abc123  ")
+            self.assertTrue(updater.token_file().startswith(tmp))
+            self.assertEqual(updater._token(), "github_pat_abc123")
+            updater.save_token("")
+            self.assertEqual(updater._token(), "")
+
+    def test_key_not_forwarded_on_redirect(self):
+        # The Authorization header must be "unredirected" so GitHub's file host
+        # never receives it when an asset download redirects there.
+        captured = {}
+        def fake_urlopen(req, timeout=None):
+            captured["req"] = req
+            return _fake_resp({})
+        with mock.patch.object(updater, "_token", return_value="github_pat_x"), \
+             mock.patch.object(updater.urllib.request, "urlopen", side_effect=fake_urlopen):
+            updater._api_request("https://api.github.com/x")
+        req = captured["req"]
+        self.assertIn("Authorization", req.unredirected_hdrs)
+        self.assertNotIn("Authorization", req.headers)
 
 
 class ModeDispatch(unittest.TestCase):

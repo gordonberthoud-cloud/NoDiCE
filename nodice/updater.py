@@ -19,10 +19,12 @@ or `.ecu` parameter files -- and we degrade to a plain, clear message on any
 error (no internet, no git, a private release we can't authenticate to, etc.).
 
 Private-repo note: downloading a Release asset from a *private* repo needs a
-GitHub token. The exe looks for one in the ``NODICE_GITHUB_TOKEN`` environment
-variable or a ``NoDiCE.token`` file sitting next to the exe (first line). If
-the repo is public, no token is needed. When neither applies, Check for Updates
-says so plainly instead of failing cryptically.
+GitHub key (a read-only fine-grained token). The first time the check is
+refused, the app asks Gordon to paste one and saves it with save_token() to
+%APPDATA%\\NoDiCE\\github-key.txt (per Windows user, outside the app folder, so
+updates never touch it). It's also read from the ``NODICE_GITHUB_TOKEN``
+environment variable or a ``NoDiCE.token`` file next to the exe. A public repo
+needs no key.
 """
 
 import json
@@ -88,18 +90,49 @@ def _is_newer(remote, local):
 # ---------------------------------------------------------------------------
 # packaged .exe: GitHub Releases
 # ---------------------------------------------------------------------------
-def _token():
-    tok = os.environ.get("NODICE_GITHUB_TOKEN", "").strip()
-    if tok:
-        return tok
+def token_file():
+    """Where the pasted GitHub key is kept: %APPDATA%\\NoDiCE\\github-key.txt."""
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "NoDiCE", "github-key.txt")
+
+
+def save_token(token):
+    """Remember the GitHub key the user pasted (or forget it if empty)."""
+    path = token_file()
+    token = (token or "").strip()
+    if not token:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(token + "\n")
+
+
+def have_token():
+    return bool(_token())
+
+
+def _read_first_line(path):
     try:
-        sidecar = os.path.join(os.path.dirname(sys.executable), "NoDiCE.token")
-        if os.path.exists(sidecar):
-            with open(sidecar, encoding="utf-8") as fh:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
                 return fh.readline().strip()
     except Exception:
         pass
     return ""
+
+
+def _token():
+    tok = os.environ.get("NODICE_GITHUB_TOKEN", "").strip()
+    if tok:
+        return tok
+    tok = _read_first_line(token_file())
+    if tok:
+        return tok
+    return _read_first_line(os.path.join(os.path.dirname(sys.executable), "NoDiCE.token"))
 
 
 def _api_request(url, accept="application/vnd.github+json"):
@@ -108,8 +141,11 @@ def _api_request(url, accept="application/vnd.github+json"):
     req.add_header("User-Agent", "NoDiCE-Updater")
     tok = _token()
     if tok:
-        req.add_header("Authorization", f"Bearer {tok}")
-    return urllib.request.urlopen(req, timeout=30)
+        # "Unredirected" so the key is NOT forwarded when GitHub redirects an
+        # asset download to its file-storage host (which rejects a second auth
+        # and must never see the key anyway).
+        req.add_unredirected_header("Authorization", f"Bearer {tok}")
+    return urllib.request.urlopen(req, timeout=60)
 
 
 def _release_check():
@@ -119,11 +155,7 @@ def _release_check():
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404):
-            return {"status": "no_auth", "message":
-                    "NoDiCE couldn't read its updates from GitHub. The project "
-                    "is private, so in-app updates need a GitHub access token "
-                    "(or the project made public). Until then you can download "
-                    "the latest NoDiCE.exe from the project's Releases page."}
+            return _explain_refusal(exc.code)
         return {"status": "error", "message": f"GitHub returned an error ({exc.code})."}
     except urllib.error.URLError:
         return {"status": "error", "message":
@@ -144,6 +176,27 @@ def _release_check():
             "api_url": asset.get("url"),
             "browser_url": asset.get("browser_download_url"),
             "message": f"Update found ({tag}), installing…"}
+
+
+def _explain_refusal(code):
+    """Turn a 401/403/404 from the releases call into the right next step."""
+    if not _token():
+        return {"status": "no_auth", "message":
+                "NoDiCE is kept private on GitHub, so it needs your GitHub key "
+                "(a read-only access token) once to download updates."}
+    if code == 404:
+        # A 404 with a key means either "no release yet" or "key can't see the
+        # repo". Ask about the repo itself to tell them apart.
+        try:
+            with _api_request(f"{_API}/repos/{REPO}"):
+                pass
+            return {"status": "error", "message":
+                    "No NoDiCE release has been published yet. Try again later."}
+        except Exception:
+            pass
+    return {"status": "bad_key", "message":
+            "GitHub didn't accept the saved key (it may be mistyped, expired, or "
+            "not allowed to read NoDiCE). Paste a new one to continue."}
 
 
 def _release_apply(info):

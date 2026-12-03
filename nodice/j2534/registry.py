@@ -5,15 +5,17 @@ key defined by the standard:
 
     HKEY_LOCAL_MACHINE\\SOFTWARE\\PassThruSupport.04.04\\<device name>
 
-On 64-bit Windows a 32-bit Python also sees them under the WOW6432Node mirror.
-Each device key stores its display name, vendor, and -- most importantly --
+On 64-bit Windows, 32-bit drivers live under the WOW6432Node mirror. Each
+device key stores its display name, vendor, and -- most importantly --
 `FunctionLibrary`, the full path to the driver .dll we need to load.
 
-This is the same information the old tool read; we read it directly rather
-than guessing a path.
+We also read each driver .dll's bitness (32/64) from its file header, so the
+UI can show it and prefer the driver this NoDiCE build can actually load.
 """
 
 from dataclasses import dataclass
+
+from .dllinfo import dll_bits, process_bits
 
 try:
     import winreg  # Windows only
@@ -35,9 +37,23 @@ class InstalledDevice:
     vendor: str            # e.g. "Drew Technologies, Inc."
     function_library: str  # full path to the driver .dll
     registry_key: str      # where this was found (for debugging)
+    bits: int = None       # 32 / 64 from the .dll header, None if unknown
+
+    @property
+    def label(self):
+        """What the adapter dropdown shows."""
+        text = f"{self.name}  [{self.vendor}]"
+        if self.bits:
+            text += f"  ({self.bits}-bit driver)"
+        return text
+
+    @property
+    def loadable(self):
+        """False when the driver's bitness doesn't match this NoDiCE build."""
+        return self.bits is None or self.bits == process_bits()
 
     def __str__(self):
-        return f"{self.name}  [{self.vendor}]  -> {self.function_library}"
+        return f"{self.label}  -> {self.function_library}"
 
 
 def _read_devices_under(root_path):
@@ -70,6 +86,7 @@ def _read_devices_under(root_path):
                             vendor=vendor,
                             function_library=lib,
                             registry_key=full,
+                            bits=dll_bits(lib),
                         )
                     )
             finally:
@@ -90,7 +107,8 @@ def _value(key, value_name, default):
 def list_installed_devices():
     """Return every installed J2534 adapter (both native and WOW6432Node).
 
-    Returns an empty list on non-Windows systems or when none are installed.
+    Drivers this build can load come first. Returns an empty list on
+    non-Windows systems or when none are installed.
     """
     if not _HAVE_WINREG:
         return []
@@ -99,4 +117,4 @@ def list_installed_devices():
         for dev in _read_devices_under(root_path):
             # De-duplicate on the driver path.
             seen.setdefault(dev.function_library.lower(), dev)
-    return list(seen.values())
+    return sorted(seen.values(), key=lambda d: not d.loadable)

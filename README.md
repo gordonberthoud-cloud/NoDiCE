@@ -21,17 +21,30 @@ To update, click **Check for Updates** in the app. The exe asks GitHub Releases
 for a newer version, downloads it, swaps itself out and restarts. Your saved
 logs, CSVs and `.ecu` files are never touched.
 
-> **Private repo note:** while the GitHub project is private, the exe needs a
-> GitHub access token to download its own updates (put it in a file called
-> `NoDiCE.token` next to the exe, or the `NODICE_GITHUB_TOKEN` environment
-> variable). Without one, Check for Updates tells you so, and you can grab the
-> newest exe from the Releases page by hand. If the project is ever made
-> public, no token is needed.
+> **Private repo, one-time key:** because the GitHub project is private, the
+> first time you click **Check for Updates** NoDiCE asks you to paste a GitHub
+> key. The dialog walks you through it and has a button that opens the right
+> GitHub page:
+> 1. **Token name:** `NoDiCE updates`. **Expiration:** the longest option.
+> 2. **Repository access:** *Only select repositories* → **NoDiCE**.
+> 3. **Permissions:** **Contents** → **Read-only**.
+> 4. **Generate token**, copy it (starts with `github_pat_`), paste it into
+>    NoDiCE, and click **Save**.
+>
+> The key is read-only, limited to NoDiCE, and saved only on your PC
+> (`%APPDATA%\NoDiCE\github-key.txt`). If the project is ever made public, no
+> key is needed.
 
-The exe is built automatically on a Windows machine by GitHub Actions
+The exe is **32-bit on purpose**: J2534 adapter drivers (including the
+MongoosePro's) are 32-bit, and a 64-bit program can't load them. It's built
+automatically on a Windows machine by GitHub Actions
 (`.github/workflows/build-exe.yml`). Publishing a Release on GitHub (for example
-`v0.3.0`, matching the version in `nodice/__init__.py`) builds the exe and
+`v0.3.1`, matching the version in `nodice/__init__.py`) builds the exe and
 attaches `NoDiCE.exe` to that Release a few minutes later.
+
+If something goes wrong, the error appears in the **Output** box of the tab you
+were on, and a copy (with technical detail) is saved to `NoDiCE-errors.log` in
+your user folder (`C:\Users\<you>`) to send over.
 
 ---
 
