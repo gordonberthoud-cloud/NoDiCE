@@ -1,35 +1,40 @@
-"""No-DiCE desktop app -- the complete program window.
+"""No-DiCE desktop app -- styled to match the v1.5.0 wrapper UI.
 
-Tabs mirror the old wrapper UI:
-  * Connection : adapter, CAN pins (dual-CAN), ECU address, Detect, Identify
-  * Flasher    : Flash, Read, PIN, Wakeup, Test
-  * Logger     : load parameters, live values, log to CSV
+Dark theme, left sidebar (Connection / Flasher / Logger), colored action
+buttons, and the full Logger (parameters table with live values + min/max,
+Live Plot, Live Log). Built with customtkinter + matplotlib, which the launcher
+installs automatically on first run.
 
-Uses tkinter (built into Python on Windows), so there is nothing to install.
 All adapter work runs on background threads and reports back through a
-thread-safe queue the UI drains on a timer (tkinter isn't thread-safe).
-
-Everything that reads is safe. Flashing WRITES -- it asks for confirmation and
-auto-backs-up the target regions first.
+thread-safe queue drained on a timer. Everything reads safely; Flash writes and
+asks for confirmation + auto-backup first.
 """
 
 import os
 import queue
 import sys
 import threading
+import time
+from collections import deque
+
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import customtkinter as ctk
+
 from .. import __version__
 from .. import operations
+from .. import updater
 from ..platforms import p1
-from ..protocols import d2
 from ..j2534 import J2534Error
+from ..logging_params import save_parameters
+from . import theme
+from .liveplot import LivePlotSlot
+from .param_dialog import ParamDialog
 
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
 ICON_PATH = os.path.join(ASSETS, "no-dice.ico")
 
-# ECU address presets (D2 addresses).
 ECU_PRESETS = [
     ("Engine ECM (petrol) 0x7A", 0x7A),
     ("TCM 0x6E", 0x6E),
@@ -40,7 +45,6 @@ ECU_PRESETS = [
 
 
 def _set_windows_app_id():
-    """Make Windows show our taskbar icon instead of the generic Python one."""
     if sys.platform != "win32":
         return
     try:
@@ -50,207 +54,352 @@ def _set_windows_app_id():
         pass
 
 
-class NoDiceApp:
-    def __init__(self, root):
-        self.root = root
-        self.root.title(f"No-DiCE  v{__version__}")
-        self.root.geometry("860x640")
-        self.root.minsize(720, 560)
+class NoDiceApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        ctk.set_appearance_mode(theme.APPEARANCE)
+        ctk.set_default_color_theme(theme.COLOR_THEME)
+        self.title(f"No-DiCE  v{__version__}")
+        self.geometry(theme.WINDOW_SIZE)
+        self.minsize(*theme.WINDOW_MIN)
         self._apply_icon()
 
         self.devices = []
         self.events = queue.Queue()
-        self.stop_flag = threading.Event()
         self.busy = False
-        self.logger_params = []
+        self._progress_max = 0
 
-        # Shared connection settings.
+        # Flasher / general stop flag.
+        self.stop_flag = threading.Event()
+
+        # Logger state.
+        self.params = []                 # list[LogParameter]
+        self.ecu_path = ""
+        self._logger_stop = threading.Event()
+        self._logger_thread = None
+        self._connected = False
+        self._recording = False
+        self._csv_active = None          # path while recording
+        self._live = {}                  # name -> latest value
+        self._minmax = {}                # name -> (min, max)
+        self._plot_history = {}          # name -> deque[(t, value)]
+        self._plot_start = None
+        self._plot_count = 1
+        self._show_selected_only = False
+        self._row_by_name = {}
+
         self.device_var = tk.StringVar()
         self.pins_var = tk.StringVar(value=p1.PIN_CHOICES[0][0])
         self.ecu_var = tk.StringVar(value=ECU_PRESETS[0][0])
 
         self._build()
         self._refresh_devices()
-        self.root.after(100, self._drain)
+        self.after(120, self._drain)
 
     # -- icon -----------------------------------------------------------------
     def _apply_icon(self):
         try:
             if os.path.exists(ICON_PATH):
-                self.root.iconbitmap(ICON_PATH)
+                self.iconbitmap(ICON_PATH)
         except Exception:
-            pass  # non-Windows or unsupported; harmless
+            pass
 
     # -- selection helpers ----------------------------------------------------
     def selected_device(self):
-        i = self._device_combo.current()
-        return self.devices[i] if 0 <= i < len(self.devices) else None
+        label = self.device_var.get()
+        for i, d in enumerate(self.devices):
+            if f"{d.name}  [{d.vendor}]" == label:
+                return d
+        return self.devices[0] if self.devices else None
 
     def selected_pins(self):
-        label = self.pins_var.get()
         for text, value in p1.PIN_CHOICES:
-            if text == label:
+            if text == self.pins_var.get():
                 return value
         return p1.PINS_DEFAULT
 
     def selected_ecu(self):
-        label = self.ecu_var.get()
         for text, value in ECU_PRESETS:
-            if text == label:
+            if text == self.ecu_var.get():
                 return value
         return 0x7A
 
     # -- layout ---------------------------------------------------------------
     def _build(self):
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
-        self._build_connection_tab(nb)
-        self._build_flasher_tab(nb)
-        self._build_logger_tab(nb)
+        sb = ctk.CTkFrame(self, width=theme.SIDEBAR_WIDTH, corner_radius=0)
+        sb.pack(side="left", fill="y")
+        sb.pack_propagate(False)
+        ctk.CTkLabel(sb, text="\U0001f527 No-DiCE",
+                     font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(22, 2))
+        ctk.CTkLabel(sb, text=f"v{__version__}", font=ctk.CTkFont(size=11),
+                     text_color="gray55").pack()
+        ctk.CTkLabel(sb, text="").pack(pady=6)
 
-        # Shared bottom bar: progress + status.
-        bar = ttk.Frame(self.root)
-        bar.pack(fill="x", side="bottom")
-        self.progress = ttk.Progressbar(bar, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", padx=8, pady=4)
+        self._nav = {}
+        self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
+        self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
+        self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
+
+        # One-click updater lives at the bottom of the sidebar.
+        self._update_btn = ctk.CTkButton(
+            sb, text="⭳  Check for Updates", height=38,
+            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER,
+            command=self._on_check_updates, font=ctk.CTkFont(size=13))
+        self._update_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 16))
+
+        self._view = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
+        self._view.pack(side="right", fill="both", expand=True)
+
+        self.frames = {}
+        self._build_connection()
+        self._build_flasher()
+        self._build_logger()
+
+        # Shared progress + status at the very bottom.
+        bar = ctk.CTkFrame(self._view, fg_color="transparent")
+        bar.pack(fill="x", side="bottom", padx=16, pady=(0, 8))
+        self.progress = ctk.CTkProgressBar(bar)
+        self.progress.set(0)
+        self.progress.pack(fill="x", pady=4)
         self.status_var = tk.StringVar(value="Ready.")
-        ttk.Label(bar, textvariable=self.status_var, relief="sunken", anchor="w").pack(fill="x")
+        ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
+                     text_color="gray60").pack(fill="x")
 
-    def _connection_row(self, parent):
-        """A compact adapter+pins+ecu row reused at the top of action tabs."""
-        row = ttk.LabelFrame(parent, text="Connection")
-        ttk.Label(row, text="Adapter:").grid(row=0, column=0, sticky="w", padx=6, pady=4)
-        combo = ttk.Combobox(row, textvariable=self.device_var, state="readonly", width=36)
-        combo.grid(row=0, column=1, sticky="we", padx=4)
-        ttk.Label(row, text="CAN pins:").grid(row=1, column=0, sticky="w", padx=6, pady=4)
-        ttk.Combobox(row, textvariable=self.pins_var, state="readonly",
-                     values=[t for t, _ in p1.PIN_CHOICES], width=34).grid(row=1, column=1, sticky="we", padx=4)
-        ttk.Label(row, text="ECU:").grid(row=2, column=0, sticky="w", padx=6, pady=4)
-        ttk.Combobox(row, textvariable=self.ecu_var, state="readonly",
-                     values=[t for t, _ in ECU_PRESETS], width=34).grid(row=2, column=1, sticky="we", padx=4)
-        row.columnconfigure(1, weight=1)
-        return row, combo
+        self._show("connection")
 
-    # ---- Connection tab -----------------------------------------------------
-    def _build_connection_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text="Connection")
+    def _nav_btn(self, parent, label, cmd):
+        b = ctk.CTkButton(parent, text=label, anchor="w", height=42,
+                          fg_color="transparent", hover_color=("gray70", "gray30"),
+                          text_color=("gray10", "gray90"), command=cmd,
+                          font=ctk.CTkFont(size=14))
+        b.pack(fill="x", padx=10, pady=2)
+        return b
 
-        row, self._device_combo = self._connection_row(tab)
-        row.pack(fill="x", padx=8, pady=8)
+    def _show(self, name):
+        for f in self.frames.values():
+            f.pack_forget()
+        for key, btn in self._nav.items():
+            btn.configure(fg_color=("gray75", "gray28") if key == name else "transparent")
+        self.frames[name].pack(fill="both", expand=True, padx=16, pady=16)
 
-        btns = ttk.Frame(tab)
-        btns.pack(fill="x", padx=8)
-        ttk.Button(btns, text="Refresh list", command=self._refresh_devices).pack(side="left")
-        ttk.Button(btns, text="Detect Adapter", command=self._on_detect).pack(side="left", padx=6)
-        ttk.Button(btns, text="Identify ECU", command=self._on_identify).pack(side="left", padx=6)
+    # ---- Connection ---------------------------------------------------------
+    def _build_connection(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["connection"] = f
+        ctk.CTkLabel(f, text="Connection Settings",
+                     font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        ctk.CTkLabel(f, text="Adapter, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
+                     text_color="gray60").pack(anchor="w", padx=18)
 
-        self.conn_log = self._log_box(tab)
+        grid = ctk.CTkFrame(f, fg_color="transparent")
+        grid.pack(fill="x", padx=18, pady=10)
+        self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
+        ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
+                      command=self._refresh_devices).grid(row=0, column=2, padx=6)
+        self._labeled_option(grid, 1, "CAN pins:", self.pins_var, [t for t, _ in p1.PIN_CHOICES])
+        self._labeled_option(grid, 2, "Target ECU:", self.ecu_var, [t for t, _ in ECU_PRESETS])
+        grid.columnconfigure(1, weight=1)
 
-    # ---- Flasher tab --------------------------------------------------------
-    def _build_flasher_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text="Flasher")
+        brow = ctk.CTkFrame(f, fg_color="transparent")
+        brow.pack(fill="x", padx=18)
+        ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
+        ctk.CTkButton(brow, text="Identify ECU", command=self._on_identify).pack(side="left", padx=8)
 
-        inner = ttk.Notebook(tab)
-        inner.pack(fill="both", expand=True, padx=6, pady=6)
+        self.conn_log = self._log_box(f)
 
-        # Flash
-        fl = ttk.Frame(inner); inner.add(fl, text="Flash")
-        self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):", save=False)
-        self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):", save=False)
-        base_row = ttk.Frame(fl); base_row.pack(fill="x", pady=3)
-        ttk.Label(base_row, text="Base address (for .bin):", width=26).pack(side="left")
-        self.flash_base = ttk.Entry(base_row, width=16); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
-        ttk.Button(fl, text="⚡  Flash ECU (writes! backs up first)",
-                   command=self._on_flash).pack(anchor="w", pady=6)
+    def _labeled_option(self, parent, row, label, var, values):
+        ctk.CTkLabel(parent, text=label, width=120, anchor="w").grid(row=row, column=0, sticky="w", padx=4, pady=6)
+        om = ctk.CTkOptionMenu(parent, variable=var, values=values or [""], width=320)
+        om.grid(row=row, column=1, sticky="we", padx=4, pady=6)
+        return om
 
-        # Read
-        rd = ttk.Frame(inner); inner.add(rd, text="Read")
+    # ---- Flasher ------------------------------------------------------------
+    def _build_flasher(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["flasher"] = f
+        ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        ctk.CTkLabel(f, text="Flash, read, PIN extraction, and bus utilities.", text_color="gray60").pack(anchor="w", padx=18)
+
+        tabs = ctk.CTkTabview(f, anchor="nw")
+        tabs.pack(fill="x", padx=14, pady=8)
+        for t in ("Flash", "Read", "PIN", "Wakeup", "Test"):
+            tabs.add(t)
+
+        fl = tabs.tab("Flash")
+        self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):")
+        self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):")
+        self.flash_base = self._entry_row(fl, "Base address (for .bin):", "0x0")
+        ctk.CTkButton(fl, text="⚡  Flash ECU  (writes — backs up first)",
+                      fg_color=theme.RED, hover_color=theme.RED_HOVER,
+                      command=self._on_flash).pack(anchor="w", pady=8)
+
+        rd = tabs.tab("Read")
         self.read_out = self._file_row(rd, "Save to (.bin):", save=True, types=[("Binary", "*.bin")])
-        self.read_sbl = self._file_row(rd, "Bootloader SBL (.vbf, optional):", save=False)
-        ar = ttk.Frame(rd); ar.pack(fill="x", pady=3)
-        ttk.Label(ar, text="Start address:", width=26).pack(side="left")
-        self.read_addr = ttk.Entry(ar, width=16); self.read_addr.insert(0, "0x0"); self.read_addr.pack(side="left")
-        sr = ttk.Frame(rd); sr.pack(fill="x", pady=3)
-        ttk.Label(sr, text="Size (bytes):", width=26).pack(side="left")
-        self.read_size = ttk.Entry(sr, width=16); self.read_size.insert(0, "0x80000"); self.read_size.pack(side="left")
-        ttk.Button(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=6)
+        self.read_sbl = self._file_row(rd, "Bootloader SBL (.vbf, optional):")
+        self.read_addr = self._entry_row(rd, "Start address:", "0x0")
+        self.read_size = self._entry_row(rd, "Size (bytes):", "0x80000")
+        ctk.CTkButton(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=8)
 
-        # PIN
-        pn = ttk.Frame(inner); inner.add(pn, text="PIN")
-        ttk.Label(pn, text="Brute-force PIN extraction.", justify="left").pack(anchor="w", pady=4)
+        pn = tabs.tab("PIN")
+        ctk.CTkLabel(pn, text="Brute-force PIN extraction.", text_color="gray60").pack(anchor="w", pady=6)
         self.pin_down = tk.BooleanVar(value=False)
-        ttk.Checkbutton(pn, text="Search downward", variable=self.pin_down).pack(anchor="w")
-        ttk.Button(pn, text="\U0001f511  Run PIN Extraction", command=self._on_pin).pack(anchor="w", pady=6)
+        ctk.CTkCheckBox(pn, text="Search downward", variable=self.pin_down).pack(anchor="w")
+        ctk.CTkButton(pn, text="\U0001f511  Run PIN Extraction", fg_color=theme.PURPLE,
+                      hover_color=theme.PURPLE_HOVER, command=self._on_pin).pack(anchor="w", pady=8)
 
-        # Wakeup
-        wk = ttk.Frame(inner); inner.add(wk, text="Wakeup")
-        ttk.Label(wk, text="Send CAN wakeup frames to restore bus activity.").pack(anchor="w", pady=4)
-        ttk.Button(wk, text="▶  Send Wakeup", command=self._on_wakeup).pack(anchor="w", pady=6)
+        wk = tabs.tab("Wakeup")
+        ctk.CTkLabel(wk, text="Send CAN wakeup frames to restore bus activity.", text_color="gray60").pack(anchor="w", pady=6)
+        ctk.CTkButton(wk, text="▶  Send Wakeup", command=self._on_wakeup).pack(anchor="w", pady=8)
 
-        # Test
-        ts = ttk.Frame(inner); inner.add(ts, text="Test")
-        ttk.Label(ts, text="Connectivity check: wake the bus and try an identity request.").pack(anchor="w", pady=4)
-        ttk.Button(ts, text="▶  Run Test", command=self._on_test).pack(anchor="w", pady=6)
+        ts = tabs.tab("Test")
+        ctk.CTkLabel(ts, text="Connectivity check: wake the bus and try an identity request.", text_color="gray60").pack(anchor="w", pady=6)
+        ctk.CTkButton(ts, text="▶  Run Test", command=self._on_test).pack(anchor="w", pady=8)
 
-        brow = ttk.Frame(tab); brow.pack(fill="x", padx=6)
-        ttk.Button(brow, text="Stop", command=self._on_stop).pack(side="left")
-        self.flasher_log = self._log_box(tab)
+        ctrl = ctk.CTkFrame(f, fg_color="transparent")
+        ctrl.pack(fill="x", padx=18)
+        ctk.CTkButton(ctrl, text="⏹  Stop", fg_color=theme.GREY, command=self._on_stop).pack(side="left")
+        self.flasher_log = self._log_box(f)
 
-    # ---- Logger tab ---------------------------------------------------------
-    def _build_logger_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text="Logger")
+    # ---- Logger -------------------------------------------------------------
+    def _build_logger(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["logger"] = f
 
-        top = ttk.Frame(tab); top.pack(fill="x", padx=8, pady=6)
-        ttk.Button(top, text="Load parameters (.ecu/.csv)...", command=self._on_load_params).pack(side="left")
-        self.params_lbl = ttk.Label(top, text="No parameters loaded.")
-        self.params_lbl.pack(side="left", padx=10)
+        hdr = ctk.CTkFrame(f, fg_color="transparent")
+        hdr.pack(fill="x", padx=18, pady=(14, 2))
+        ctk.CTkLabel(hdr, text="ECU Logger", font=ctk.CTkFont(size=19, weight="bold")).pack(side="left")
+        self._connect_btn = ctk.CTkButton(hdr, text="\U0001f50c  Connect ECU", width=155,
+                                           fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
+                                           command=self._toggle_connection)
+        self._connect_btn.pack(side="right")
+        ctk.CTkButton(hdr, text="↺  Reset Min/Max", width=130, fg_color="gray35",
+                      hover_color="gray25", command=self._reset_minmax).pack(side="right", padx=8)
 
-        cols = ("name", "addr", "value", "unit")
-        self.param_tree = ttk.Treeview(tab, columns=cols, show="headings", height=12)
-        for c, w in zip(cols, (260, 90, 120, 80)):
-            self.param_tree.heading(c, text=c.capitalize())
-            self.param_tree.column(c, width=w, anchor="w")
-        self.param_tree.pack(fill="both", expand=True, padx=8, pady=4)
+        tabs = ctk.CTkTabview(f, anchor="nw")
+        tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
+        tabs.add("Parameters"); tabs.add("Live Plot"); tabs.add("Live Log")
+        self._build_params_tab(tabs.tab("Parameters"))
+        self._build_plot_tab(tabs.tab("Live Plot"))
+        self._build_livelog_tab(tabs.tab("Live Log"))
 
-        lrow = ttk.Frame(tab); lrow.pack(fill="x", padx=8, pady=4)
-        ttk.Button(lrow, text="▶  Start Logging", command=self._on_log_start).pack(side="left")
-        ttk.Button(lrow, text="⏹  Stop", command=self._on_stop).pack(side="left", padx=6)
-        self.log_to_csv = tk.BooleanVar(value=True)
-        ttk.Checkbutton(lrow, text="Save to CSV", variable=self.log_to_csv).pack(side="left", padx=12)
+        bottom = ctk.CTkFrame(f, fg_color="transparent")
+        bottom.pack(fill="x", padx=18, pady=(0, 10))
+        folder = ctk.CTkFrame(bottom, fg_color="transparent"); folder.pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(folder, text="Output folder:", width=100, anchor="w").pack(side="left")
+        self._log_folder = ctk.CTkEntry(folder, width=320); self._log_folder.pack(side="left", padx=4)
+        ctk.CTkButton(folder, text="Browse…", width=80, command=self._browse_log_folder).pack(side="left", padx=4)
+        ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
+        self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
+                                            hover_color=theme.GREEN_HOVER, command=self._start_logging)
+        self._start_log_btn.pack(side="left")
+        ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
+                      command=self._stop_logging).pack(side="left", padx=8)
+        self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • not recording", text_color="gray55")
+        self._log_status.pack(side="right", padx=6)
+
+    def _build_params_tab(self, tab):
+        file_row = ctk.CTkFrame(tab, fg_color="transparent"); file_row.pack(fill="x", pady=(4, 6))
+        ctk.CTkButton(file_row, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left")
+        ctk.CTkButton(file_row, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
+        ctk.CTkButton(file_row, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
+        ctk.CTkButton(file_row, text="\U0001f5d1  Clear All", width=100, fg_color="gray40", command=self._clear_params).pack(side="left", padx=6)
+        self._params_status = ctk.CTkLabel(file_row, text="No file loaded", text_color="gray55")
+        self._params_status.pack(side="right", padx=6)
+
+        tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
+        self._style_tree()
+        self.tree = ttk.Treeview(tree_frame, columns=theme.TREE_COLS, show="headings",
+                                 selectmode="browse", style="Volvo.Treeview")
+        for col, hdr, w in zip(theme.TREE_COLS, theme.TREE_HDRS, theme.TREE_WIDTHS):
+            anchor = "center" if col == "enabled" else "w"
+            self.tree.heading(col, text=hdr, command=lambda c=col: self._sort_by(c))
+            self.tree.column(col, width=w, minwidth=30, anchor=anchor, stretch=False)
+        self.tree.tag_configure("disabled", foreground=theme.TREE_DISABLED_FG)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew"); vsb.grid(row=0, column=1, sticky="ns"); hsb.grid(row=1, column=0, sticky="ew")
+        tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<Double-Button-1>", self._on_tree_double)
+
+        act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
+        ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
+        ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
+        ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
+        ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
+        ctk.CTkButton(act, text="Disable All", width=90, fg_color="gray35", command=lambda: self._set_all(False)).pack(side="left")
+        ctk.CTkLabel(act, text="Click On to toggle  •  double-click row to edit",
+                     text_color="gray55").pack(side="right", padx=6)
+
+    def _build_plot_tab(self, tab):
+        toolbar = ctk.CTkFrame(tab, fg_color="transparent"); toolbar.pack(fill="x", pady=(4, 6))
+        ctk.CTkLabel(toolbar, text="Plots:", text_color="gray70").pack(side="left", padx=(2, 6))
+        ctk.CTkButton(toolbar, text="−", width=28, height=26, fg_color="gray35",
+                      command=lambda: self._set_plot_count(self._plot_count - 1)).pack(side="left")
+        self._plot_count_lbl = ctk.CTkLabel(toolbar, text="1", width=24, font=ctk.CTkFont(size=13, weight="bold"))
+        self._plot_count_lbl.pack(side="left", padx=2)
+        ctk.CTkButton(toolbar, text="+", width=28, height=26, fg_color="gray35",
+                      command=lambda: self._set_plot_count(self._plot_count + 1)).pack(side="left")
+        ctk.CTkLabel(toolbar, text="Window:", text_color="gray70").pack(side="left", padx=(16, 4))
+        self._plot_win = ctk.CTkOptionMenu(toolbar, values=theme.WINDOW_CHOICES, width=78, height=26,
+                                           command=self._on_window_change)
+        self._plot_win.set("30s"); self._plot_win.pack(side="left")
+        self._pause_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(toolbar, text="Pause", variable=self._pause_var, width=70).pack(side="left", padx=(16, 4))
+        ctk.CTkButton(toolbar, text="Clear Traces", width=95, height=26, fg_color="gray35",
+                      command=self._clear_traces).pack(side="left", padx=(8, 0))
+
+        self._plots_container = ctk.CTkFrame(tab, fg_color="transparent")
+        self._plots_container.pack(fill="both", expand=True)
+        self._plot_slots = [
+            LivePlotSlot(self._plots_container, i, lambda: self._plot_history)
+            for i in range(theme.MAX_PLOTS)
+        ]
+        self._apply_plot_layout()
+
+    def _build_livelog_tab(self, tab):
+        self.live_log = self._log_box(tab)
 
     # -- generic widgets ------------------------------------------------------
     def _file_row(self, parent, label, save=False, types=None):
         types = types or [("All files", "*.*")]
-        row = ttk.Frame(parent); row.pack(fill="x", pady=3)
-        ttk.Label(row, text=label, width=26).pack(side="left")
-        entry = ttk.Entry(row, width=44); entry.pack(side="left", padx=4, fill="x", expand=True)
-
+        row = ctk.CTkFrame(parent, fg_color="transparent"); row.pack(fill="x", pady=3)
+        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
+        entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
         def browse():
-            if save:
-                path = filedialog.asksaveasfilename(filetypes=types, defaultextension=types[0][1].lstrip("*"))
-            else:
-                path = filedialog.askopenfilename(filetypes=types)
+            path = (filedialog.asksaveasfilename(filetypes=types) if save
+                    else filedialog.askopenfilename(filetypes=types))
             if path:
                 entry.delete(0, "end"); entry.insert(0, path)
+        ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
+        return entry
 
-        ttk.Button(row, text="Browse...", command=browse).pack(side="left")
+    def _entry_row(self, parent, label, default=""):
+        row = ctk.CTkFrame(parent, fg_color="transparent"); row.pack(fill="x", pady=3)
+        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
+        entry = ctk.CTkEntry(row, width=160); entry.insert(0, default); entry.pack(side="left", padx=4)
         return entry
 
     def _log_box(self, parent):
-        frame = ttk.LabelFrame(parent, text="Output")
-        frame.pack(fill="both", expand=True, padx=8, pady=6)
-        txt = tk.Text(frame, height=10, wrap="none", font=("Consolas", 9))
-        ys = ttk.Scrollbar(frame, orient="vertical", command=txt.yview)
-        txt.configure(yscrollcommand=ys.set, state="disabled")
-        txt.pack(side="left", fill="both", expand=True)
-        ys.pack(side="right", fill="y")
-        return txt
+        box = ctk.CTkTextbox(parent, font=ctk.CTkFont(family="Consolas", size=12))
+        box.pack(fill="both", expand=True, padx=14, pady=8)
+        return box
+
+    def _style_tree(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Volvo.Treeview", background=theme.TREE_BG, foreground=theme.TREE_FG,
+                        fieldbackground=theme.TREE_BG, borderwidth=0, rowheight=24, font=("Consolas", 11))
+        style.configure("Volvo.Treeview.Heading", background=theme.TREE_HEAD_BG, foreground=theme.TREE_FG,
+                        borderwidth=1, relief="flat", font=("Segoe UI", 10, "bold"))
+        style.map("Volvo.Treeview", background=[("selected", theme.TREE_SEL)], foreground=[("selected", "white")])
 
     def _log(self, box, text):
-        box.configure(state="normal"); box.insert("end", text + "\n"); box.see("end"); box.configure(state="disabled")
+        box.insert("end", text + "\n"); box.see("end")
 
     def _status(self, text):
         self.status_var.set(text)
@@ -261,14 +410,12 @@ class NoDiceApp:
 
     def _run(self, fn):
         if self.busy:
-            self._status("Busy -- wait for the current action to finish.")
-            return
+            self._status("Busy -- wait for the current action to finish."); return
         if self.selected_device() is None:
-            self._status("No adapter selected. Click Refresh list on the Connection tab.")
-            return
+            self._status("No adapter selected (Connection tab → Refresh)."); return
         self.busy = True
         self.stop_flag.clear()
-        self.progress.configure(value=0)
+        self.progress.set(0)
         threading.Thread(target=self._wrap(fn), daemon=True).start()
 
     def _wrap(self, fn):
@@ -276,23 +423,17 @@ class NoDiceApp:
             try:
                 fn()
             except J2534Error as exc:
-                self._post("log", ("flasher", f"Adapter/bus error: {exc}"))
-                self._post("status", "Error.")
+                self._post("log", ("flasher", f"Adapter/bus error: {exc}")); self._post("status", "Error.")
             except Exception as exc:
-                self._post("log", ("flasher", f"Error: {exc}"))
-                self._post("status", "Error.")
+                self._post("log", ("flasher", f"Error: {exc}")); self._post("status", "Error.")
             finally:
                 self._post("done", None)
         return runner
 
-    # convenient callbacks bound to a target log box
     def _cb_status(self):
         return lambda m: self._post("status", m)
 
-    def _cb_log(self, which):
-        return lambda m: self._post("log", (which, m))
-
-    def _cb_progress_max(self, maximum):
+    def _cb_progress(self, maximum):
         self._post("progress_max", maximum)
         acc = {"n": 0}
         def inc(n):
@@ -300,17 +441,15 @@ class NoDiceApp:
             self._post("progress", acc["n"])
         return inc
 
-    # -- actions: Connection --------------------------------------------------
+    # -- Connection actions ---------------------------------------------------
     def _refresh_devices(self):
         self.devices = operations.detect_adapters()
         labels = [f"{d.name}  [{d.vendor}]" for d in self.devices]
-        self._device_combo.configure(values=labels)
+        self._dev_om.configure(values=labels or [""])
         if labels:
-            self._device_combo.current(0)
-            self._status(f"Found {len(self.devices)} adapter(s).")
+            self.device_var.set(labels[0]); self._status(f"Found {len(self.devices)} adapter(s).")
         else:
-            self.device_var.set("")
-            self._status("No J2534 adapters found. Install the driver, then Refresh.")
+            self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh.")
 
     def _on_detect(self):
         device = self.selected_device()
@@ -328,128 +467,332 @@ class NoDiceApp:
         self._run(work)
 
     def _on_identify(self):
-        device = self.selected_device()
+        device = self.selected_device(); pins = self.selected_pins()
         if device is None:
             self._status("No adapter selected."); return
-        pins = self.selected_pins()
         def work():
             res = operations.read_identity(device, pins, self._cb_status())
-            for key in ("vin_raw", "config_raw"):
-                if key in res:
-                    self._post("log", ("conn", f"  {key}: " + " ".join(f"{b:02X}" for b in res[key])))
-            for key in ("vin_error", "config_error"):
-                if key in res:
-                    self._post("log", ("conn", f"  {key}: {res[key]}"))
+            for k in ("vin_raw", "config_raw"):
+                if k in res:
+                    self._post("log", ("conn", f"  {k}: " + " ".join(f"{b:02X}" for b in res[k])))
+            for k in ("vin_error", "config_error"):
+                if k in res:
+                    self._post("log", ("conn", f"  {k}: {res[k]}"))
         self._run(work)
 
-    # -- actions: Flasher -----------------------------------------------------
+    # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
-        device = self.selected_device(); pins = self.selected_pins()
-        self._run(lambda: operations.wakeup(device, pins, self._cb_status()))
+        d, p = self.selected_device(), self.selected_pins()
+        self._run(lambda: operations.wakeup(d, p, self._cb_status()))
 
     def _on_test(self):
-        device = self.selected_device(); pins = self.selected_pins()
+        d, p = self.selected_device(), self.selected_pins()
         def work():
-            res = operations.test_connection(device, pins, self._cb_status())
+            res = operations.test_connection(d, p, self._cb_status())
             if res.get("ok"):
-                self._post("log", ("flasher", "  Test OK. Identity reply: " + " ".join(f"{b:02X}" for b in res["vin_raw"])))
+                self._post("log", ("flasher", "  Test OK. Reply: " + " ".join(f"{b:02X}" for b in res["vin_raw"])))
             else:
                 self._post("log", ("flasher", f"  Test failed: {res.get('error')}"))
-                self._post("log", ("flasher", "  (If nothing replies, try the other CAN pins on the Connection tab.)"))
+                self._post("log", ("flasher", "  (If nothing replies, try the other CAN pins on Connection.)"))
         self._run(work)
 
     def _on_pin(self):
-        device = self.selected_device(); pins = self.selected_pins()
-        self._run(lambda: operations.pin_crack(device, pins, self.pin_down.get(), self._cb_status(), self.stop_flag.is_set))
+        d, p = self.selected_device(), self.selected_pins()
+        self._run(lambda: operations.pin_crack(d, p, self.pin_down.get(), self._cb_status(), self.stop_flag.is_set))
 
     def _on_read(self):
-        device = self.selected_device(); pins = self.selected_pins(); ecu = self.selected_ecu()
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         out = self.read_out.get().strip()
         if not out:
-            self._status("Choose an output file on the Read tab."); return
+            self._status("Choose an output file (Read tab)."); return
         try:
-            start = int(self.read_addr.get(), 0)
-            size = int(self.read_size.get(), 0)
+            start = int(self.read_addr.get(), 0); size = int(self.read_size.get(), 0)
         except ValueError:
             self._status("Start address and size must be numbers (e.g. 0x0, 0x80000)."); return
         sbl = self.read_sbl.get().strip() or None
         def work():
-            inc = self._cb_progress_max(size)
-            n = operations.dump_memory(device, ecu, start, size, out, pins=pins, sbl_path=sbl,
+            inc = self._cb_progress(size)
+            n = operations.dump_memory(d, ecu, start, size, out, pins=p, sbl_path=sbl,
                                        on_status=self._cb_status(), on_progress=inc, should_stop=self.stop_flag.is_set)
             self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
         self._run(work)
 
     def _on_flash(self):
-        device = self.selected_device(); pins = self.selected_pins(); ecu = self.selected_ecu()
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()
         if not fw:
-            self._status("Choose a firmware file on the Flash tab."); return
+            self._status("Choose a firmware file (Flash tab)."); return
         sbl = self.flash_sbl.get().strip() or None
         try:
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
-        backup = filedialog.asksaveasfilename(
-            title="Where to save the automatic backup before writing",
-            defaultextension=".bin", initialfile="ecu-backup.bin",
-            filetypes=[("Binary", "*.bin")])
+        backup = filedialog.asksaveasfilename(title="Where to save the automatic backup",
+                                              defaultextension=".bin", initialfile="ecu-backup.bin",
+                                              filetypes=[("Binary", "*.bin")])
         if not backup:
-            self._status("Flash cancelled (no backup location chosen)."); return
-        if not messagebox.askyesno(
-            "Confirm flash",
-            "This WRITES firmware to the ECU.\n\n"
-            f"Firmware: {os.path.basename(fw)}\n"
-            f"ECU: 0x{ecu:02X}\n"
-            f"A backup of the overwritten regions will be saved to:\n{backup}\n\n"
-            "This sequence is ported from the old tool and is UNVERIFIED on your car.\n"
-            "Proceed?"):
+            self._status("Flash cancelled (no backup location)."); return
+        if not messagebox.askyesno("Confirm flash",
+                                   f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
+                                   f"Firmware: {os.path.basename(fw)}\n"
+                                   f"Backup of overwritten regions -> {backup}\n\n"
+                                   "Sequence is ported from the old tool and UNVERIFIED on your car.\nProceed?"):
             self._status("Flash cancelled."); return
         def work():
-            inc = self._cb_progress_max(0)  # unknown total; progress is advisory
-            res = operations.flash_firmware(device, ecu, fw, backup, base_address=base, pins=pins, sbl_path=sbl,
-                                            on_state=self._cb_log("flasher"), on_status=self._cb_status(),
+            inc = self._cb_progress(0)
+            res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
+                                            on_state=self._cb_status(), on_status=self._cb_status(),
                                             on_progress=inc, should_stop=self.stop_flag.is_set)
             self._post("log", ("flasher", f"  Flash result: {res}"))
         self._run(work)
 
-    # -- actions: Logger ------------------------------------------------------
-    def _on_load_params(self):
+    def _on_stop(self):
+        self.stop_flag.set(); self._status("Stopping...")
+
+    # -- Logger: parameters ---------------------------------------------------
+    def _load_params(self):
         path = filedialog.askopenfilename(filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
-            self.logger_params = operations.load_logger_parameters(path)
+            self.params = operations.load_logger_parameters(path)
         except Exception as exc:
             self._status(f"Could not read parameters: {exc}"); return
-        self.param_tree.delete(*self.param_tree.get_children())
-        for prm in self.logger_params:
-            self.param_tree.insert("", "end", iid=prm.name,
-                                   values=(prm.name, f"0x{prm.addr:X}", "", prm.unit))
-        enabled = sum(1 for p in self.logger_params if p.enabled)
-        self.params_lbl.configure(text=f"{len(self.logger_params)} parameters ({enabled} enabled).")
+        self.ecu_path = path
+        self._refill_tree()
+        self._params_status.configure(text=os.path.basename(path))
         self._status("Parameters loaded.")
 
-    def _on_log_start(self):
-        device = self.selected_device(); pins = self.selected_pins()
-        if not self.logger_params:
-            self._status("Load a parameters file first."); return
-        csv_path = None
-        if self.log_to_csv.get():
-            csv_path = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="log.csv",
-                                                    filetypes=[("CSV", "*.csv")])
-            if not csv_path:
-                self._status("Logging cancelled (no CSV chosen)."); return
-        session = operations.LoggerSession(device, self.logger_params, pins=pins)
+    def _save_params(self):
+        if not self.ecu_path:
+            return self._save_params_as()
+        save_parameters(self.ecu_path, self.params); self._status("Saved.")
+
+    def _save_params_as(self):
+        path = filedialog.asksaveasfilename(defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        if not path:
+            return
+        self.ecu_path = path; save_parameters(path, self.params)
+        self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
+
+    def _clear_params(self):
+        self.params = []; self._refill_tree(); self._status("Cleared.")
+
+    def _refill_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        self._row_by_name = {}
+        for idx, prm in enumerate(self.params):
+            iid = f"row{idx}"
+            self._row_by_name[prm.name] = iid
+            self.tree.insert("", "end", iid=iid, values=self._row_values(prm),
+                             tags=() if prm.enabled else ("disabled",))
+
+    def _row_values(self, prm):
+        live = self._live.get(prm.name, "")
+        mm = self._minmax.get(prm.name)
+        mmtxt = f"{mm[0]:.2f}/{mm[1]:.2f}" if mm else ""
+        return (
+            "☑" if prm.enabled else "☐", prm.name,
+            f"{live:.3f}" if isinstance(live, float) else live, mmtxt, prm.unit,
+            f"0x{prm.addr:X}", prm.size, f"0x{prm.bitmask:X}",
+            1 if prm.is_signed else 0, 1 if prm.is_inverse else 0,
+            prm.factor, prm.offset, prm.description,
+        )
+
+    def _param_index_from_iid(self, iid):
+        try:
+            return self.tree.index(iid)
+        except Exception:
+            return None
+
+    def _on_tree_click(self, event):
+        if self.tree.identify_region(event.x, event.y) == "cell":
+            if self.tree.identify_column(event.x) == "#1":  # On column
+                iid = self.tree.identify_row(event.y)
+                idx = self._param_index_from_iid(iid)
+                if idx is not None and 0 <= idx < len(self.params):
+                    self.params[idx].enabled = not self.params[idx].enabled
+                    self._refill_tree()
+                    return "break"
+
+    def _on_tree_double(self, event):
+        if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
+            self._edit_param()
+
+    def _add_param(self):
+        prm = ParamDialog(self, title="Add Parameter").show()
+        if prm:
+            self.params.append(prm); self._refill_tree()
+
+    def _edit_param(self):
+        sel = self.tree.selection()
+        if not sel:
+            self._status("Select a row to edit."); return
+        idx = self._param_index_from_iid(sel[0])
+        if idx is None:
+            return
+        prm = ParamDialog(self, param=self.params[idx], title="Edit Parameter").show()
+        if prm:
+            self.params[idx] = prm; self._refill_tree()
+
+    def _remove_param(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        idx = self._param_index_from_iid(sel[0])
+        if idx is not None:
+            del self.params[idx]; self._refill_tree()
+
+    def _set_all(self, value):
+        for prm in self.params:
+            prm.enabled = value
+        self._refill_tree()
+
+    def _sort_by(self, col):
+        key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
+                   "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
+        key = key_map.get(col)
+        if key:
+            self.params.sort(key=key); self._refill_tree()
+
+    # -- Logger: plot ---------------------------------------------------------
+    def _set_plot_count(self, n):
+        self._plot_count = max(1, min(theme.MAX_PLOTS, n))
+        self._plot_count_lbl.configure(text=str(self._plot_count))
+        self._apply_plot_layout()
+
+    def _apply_plot_layout(self):
+        for slot in self._plot_slots:
+            slot.pack_forget()
+        for i in range(self._plot_count):
+            self._plot_slots[i].pack(fill="both", expand=True, pady=(0 if i == 0 else 4, 0))
+        self._sync_plots()
+
+    def _sync_plots(self):
+        names = [p.name for p in self.params if p.enabled]
+        for i in range(self._plot_count):
+            self._plot_slots[i].sync_parameters(names)
+
+    def _on_window_change(self, val):
+        sec = float(val.rstrip("s"))
+        for slot in self._plot_slots:
+            slot.set_window_sec(sec)
+
+    def _clear_traces(self):
+        self._plot_history.clear()
+        for slot in self._plot_slots:
+            slot.redraw()
+
+    # -- Logger: connection + recording ---------------------------------------
+    def _toggle_connection(self):
+        if self._connected:
+            self._logger_stop.set()
+            self._connected = False
+            self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
+            self._update_log_status()
+            return
+        device = self.selected_device()
+        if device is None:
+            self._status("No adapter selected."); return
+        if not any(p.enabled for p in self.params):
+            self._status("Load/enable some parameters first."); return
+        self._logger_stop.clear()
+        self._connected = True
+        self._plot_start = time.time()
+        self._plot_history = {}
+        self._sync_plots()
+        self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
+        session = operations.LoggerSession(device, self.params, pins=self.selected_pins())
         def work():
             session.run(on_values=lambda vals: self._post("values", vals),
-                        on_status=self._cb_status(), should_stop=self.stop_flag.is_set,
-                        csv_path=csv_path, poll_interval_s=0.0)
-        self._run(work)
+                        on_status=lambda m: self._post("loggerstatus", m),
+                        should_stop=self._logger_stop.is_set,
+                        csv_control=lambda: self._csv_active)
+        self._logger_thread = threading.Thread(target=work, daemon=True)
+        self._logger_thread.start()
+        self._update_log_status()
 
-    def _on_stop(self):
-        self.stop_flag.set()
-        self._status("Stopping...")
+    def _start_logging(self):
+        if not self._connected:
+            self._status("Connect the ECU first."); return
+        folder = self._log_folder.get().strip() or os.getcwd()
+        path = os.path.join(folder, time.strftime("nodice-log-%Y%m%d-%H%M%S.csv"))
+        self._csv_active = path
+        self._recording = True
+        self._update_log_status()
+        self._status(f"Recording to {path}")
+
+    def _stop_logging(self):
+        self._csv_active = None
+        self._recording = False
+        self._update_log_status()
+
+    def _browse_log_folder(self):
+        folder = filedialog.askdirectory()
+        if folder:
+            self._log_folder.delete(0, "end"); self._log_folder.insert(0, folder)
+
+    def _reset_minmax(self):
+        self._minmax = {}
+        self._refill_tree()
+
+    def _update_log_status(self):
+        conn = "Connected" if self._connected else "Disconnected"
+        rec = "recording" if self._recording else "not recording"
+        self._log_status.configure(text=f"{conn} • {rec}")
+
+    # -- updater --------------------------------------------------------------
+    def _on_check_updates(self):
+        self._update_btn.configure(state="disabled", text="Checking…")
+        self._status("Checking for updates…")
+        def work():
+            try:
+                res = updater.check_for_updates()
+            except Exception as exc:
+                res = {"status": "error", "message": str(exc)}
+            self._post("update_result", res)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _handle_update_result(self, res):
+        status = res.get("status")
+        if status == "available":
+            # Found something -- install it, then relaunch.
+            self._update_btn.configure(state="disabled", text="Installing…")
+            self._status(res.get("message", "Update found, installing…"))
+            def work():
+                try:
+                    ar = updater.apply_update()
+                except Exception as exc:
+                    ar = {"status": "error", "message": str(exc)}
+                self._post("update_applied", ar)
+            threading.Thread(target=work, daemon=True).start()
+            return
+
+        self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+        if status == "up_to_date":
+            self._status("You're up to date.")
+            messagebox.showinfo("No-DiCE", "You're up to date. \U0001f389")
+        elif status == "no_git":
+            self._status("Auto-update isn't available.")
+            messagebox.showwarning("No-DiCE", res.get("message", ""))
+        else:  # error
+            self._status("Update check failed.")
+            messagebox.showwarning("No-DiCE", "Couldn't check for updates.\n\n"
+                                   + res.get("message", ""))
+
+    def _handle_update_applied(self, res):
+        if res.get("status") == "ok":
+            self._status("Updated, restarting.")
+            messagebox.showinfo("No-DiCE", "Update installed. No-DiCE will now restart.")
+            updater.relaunch()
+            self.destroy()
+        else:
+            self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+            self._status("Update failed.")
+            messagebox.showwarning("No-DiCE",
+                                   "Couldn't install the update automatically.\n\n"
+                                   + res.get("message", "")
+                                   + "\n\nYou can still update with GitHub Desktop.")
 
     # -- event pump -----------------------------------------------------------
     def _drain(self):
@@ -458,31 +801,50 @@ class NoDiceApp:
                 kind, payload = self.events.get_nowait()
                 if kind == "status":
                     self._status(payload)
+                elif kind == "loggerstatus":
+                    self._status(payload); self._log(self.live_log, payload)
                 elif kind == "log":
                     which, text = payload
                     box = {"conn": self.conn_log, "flasher": self.flasher_log}.get(which, self.flasher_log)
                     self._log(box, text)
                 elif kind == "progress_max":
-                    self.progress.configure(maximum=max(1, payload))
+                    self._progress_max = max(1, payload)
                 elif kind == "progress":
-                    self.progress.configure(value=payload)
+                    self.progress.set(min(1.0, payload / self._progress_max) if self._progress_max else 0)
                 elif kind == "values":
-                    for name, val in payload.items():
-                        if self.param_tree.exists(name):
-                            cur = self.param_tree.item(name, "values")
-                            self.param_tree.item(name, values=(cur[0], cur[1], f"{val:.3f}", cur[3]))
+                    self._apply_values(payload)
+                elif kind == "update_result":
+                    self._handle_update_result(payload)
+                elif kind == "update_applied":
+                    self._handle_update_applied(payload)
                 elif kind == "done":
                     self.busy = False
         except queue.Empty:
             pass
-        self.root.after(100, self._drain)
+        self.after(120, self._drain)
+
+    def _apply_values(self, values):
+        now = time.time() - (self._plot_start or time.time())
+        for name, val in values.items():
+            self._live[name] = val
+            if isinstance(val, float):
+                mn, mx = self._minmax.get(name, (val, val))
+                self._minmax[name] = (min(mn, val), max(mx, val))
+                self._plot_history.setdefault(name, deque(maxlen=4000)).append((now, val))
+            iid = self._row_by_name.get(name)
+            if iid and self.tree.exists(iid):
+                idx = self._param_index_from_iid(iid)
+                if idx is not None and 0 <= idx < len(self.params):
+                    self.tree.item(iid, values=self._row_values(self.params[idx]))
+        if not self._pause_var.get():
+            for i in range(self._plot_count):
+                self._plot_slots[i].redraw()
 
 
 def main():
     _set_windows_app_id()
-    root = tk.Tk()
-    NoDiceApp(root)
-    root.mainloop()
+    app = NoDiceApp()
+    app.mainloop()
 
 
 if __name__ == "__main__":

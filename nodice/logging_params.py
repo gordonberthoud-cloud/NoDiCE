@@ -70,6 +70,30 @@ def _to_float(text, default=0.0):
         return default
 
 
+CSV_COLUMNS = ["Name", "Address", "Size", "DataType", "Bitmask", "Unit",
+               "Signed", "I", "Factor", "Offset", "Comment"]
+
+
+def save_parameters(path, params):
+    """Write parameters back to a CSV .ecu file (round-trips load_parameters).
+
+    Disabled parameters get a `#DISABLED ` name prefix, matching the old UI's
+    persistence convention.
+    """
+    with open(path, "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(CSV_COLUMNS)
+        for p in params:
+            name = p.name if p.enabled else f"#DISABLED {p.name}"
+            writer.writerow([
+                name, f"0x{p.addr:X}", p.size,
+                "f" if p.data_type == "float" else "",
+                f"0x{p.bitmask:X}", p.unit,
+                1 if p.is_signed else 0, 1 if p.is_inverse else 0,
+                p.factor, p.offset, p.description,
+            ])
+
+
 def load_parameters(path):
     """Load a list of LogParameter from a CSV .ecu/variables file.
 

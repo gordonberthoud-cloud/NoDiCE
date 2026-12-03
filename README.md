@@ -19,8 +19,17 @@ definitions) right. None of its code is reused here.
    it's what the old tool used too).
 
 There is **nothing to build and nothing to download each time**. You get the
-code once, and every change just runs. To update later, download the newest
-copy (or `git pull` if you use git) and run again.
+code once (clone it with GitHub Desktop), and every change just runs.
+
+**To update later, you never have to touch GitHub Desktop again** — just open
+No-DiCE and click **Check for Updates** in the sidebar. It pulls the newest
+version from GitHub, installs it, and restarts into the new version. Your saved
+logs, CSVs and parameter files are left untouched. (See *Keeping No-DiCE up to
+date* below.)
+
+The first time you run it, the launcher also installs the two packages the new
+styled window needs (customtkinter + matplotlib) automatically — so it's still
+effectively one double-click.
 
 ---
 
@@ -55,12 +64,35 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 - **Wakeup** — send CAN wakeup frames.
 - **Test** — a quick connectivity check.
 
-**Logger** — load a parameters file (`.ecu`/`.csv`), then *Start Logging* to see
-live values and save them to a CSV.
+**Logger** — the full logger from your v1.5.0 UI:
+- A **Parameters** table with every column (On/Name/Live/Min-Max/Unit/Address/
+  Size/Bitmask/Signed/Inverse/Factor/Offset/Comment). Click the **On** cell to
+  toggle a row, double-click a row to edit it, or use **Add / Edit / Remove /
+  Enable All / Disable All**, and **Load / Save / Save As / Clear All**.
+- **Connect ECU** to start live values and rolling **Min/Max** (with **Reset
+  Min/Max**).
+- A **Live Plot** tab with up to 4 scrolling plots, a selectable time window,
+  per-parameter Y1/Y2 axis assignment, and Pause.
+- A **Live Log** tab, plus an **output folder** and **Start / Stop Logging** to
+  record a timestamped CSV.
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't
 harm an ECU. **Flash** is the only one that writes, and it backs up first and
 asks before doing anything.
+
+### Keeping No-DiCE up to date
+
+Click **Check for Updates** (bottom of the left sidebar). It:
+- checks GitHub for a newer version and, if there is one, installs it and
+  restarts No-DiCE into it;
+- says **"You're up to date"** when there's nothing new;
+- gives a plain message if there's no internet or something goes wrong, and
+  **leaves your files exactly as they were**.
+
+It updates the app code only — your saved logs, CSVs and `.ecu` parameter files
+are never overwritten. (It works because your No-DiCE folder is the GitHub
+Desktop clone, so it can pull straight from GitHub using the sign-in GitHub
+Desktop already set up.)
 
 ### (Optional) command-line fallback
 
@@ -78,8 +110,10 @@ Create Desktop Shortcut.bat <- double-click once for a Desktop icon
 app.py                      same as the .bat, for `python app.py`
 assets/no-dice.ico          the program icon
 nodice/
-  ui/           the window you see (app.py)
+  ui/           the window you see (app.py, liveplot.py, param_dialog.py, theme.py)
   operations.py the actions behind every button (identify, log, read, flash...)
+  updater.py    the "Check for Updates" button (pull latest from GitHub + restart)
+  bootstrap.py  first-run install of the window + plotting packages
   j2534/        talks to the adapter's Windows driver (find/open/read/write CAN)
   can/          a simple CAN "frame" and a send/receive channel
   protocols/d2/ the ECU's language for P1: framing, requests, bootloader/flash
@@ -97,11 +131,13 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 
 ## Safety
 
-- Everything shipped so far is **read-only / listen-only** on the car side. You
-  cannot damage an ECU by listening to it or by reading from it.
-- Anything that *writes* to the ECU (flashing) will come much later, only after
-  reading is rock-solid, and will require a full backup first.
-- This is verified only on a **P1 / Bosch ME9.0** car. Other platforms are not
+- Reading, logging, identifying, waking and testing are **read-only /
+  listen-only** on the car side — they cannot damage an ECU.
+- **Flash** is the only action that *writes* to the ECU. It automatically backs
+  up the regions it will overwrite and asks you to confirm before doing
+  anything. Its on-car sequence is a faithful port of the old tool but has not
+  been proven on a real car yet (see *Status*).
+- This is built for a **P1 / Bosch ME9.0** car. Other platforms are not
   supported yet and are not assumed to work.
 
 ## Status
@@ -109,10 +145,16 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 Complete first version of the program, built in one pass from the old tool's
 P1/D2 logic — ready to run and then debug on the car together.
 
+The window is now styled to match your **v1.5.0** UI (dark sidebar, colored
+buttons) with the full Logger restored (parameters table, Live Plot, Live Log,
+Min/Max, Connect/Disconnect, CSV recording), plus a one-click **Check for
+Updates** button.
+
 What's wired up: Connection (detect/identify), Logger (register + live values +
 CSV), Read/dump, Flash (with auto-backup + confirm), Wakeup, Test. The byte-level
 pieces (D2 framing, VBF parsing, value scaling, request/response) are covered by
-tests that pass.
+tests that pass. The updater's GitHub check/pull logic was verified against the
+live repo.
 
 Honest notes:
 - None of the on-car protocol sequences have been run against a real car yet, so

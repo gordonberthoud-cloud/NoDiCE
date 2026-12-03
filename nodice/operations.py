@@ -192,23 +192,42 @@ class LoggerSession:
         self.parameters = [p for p in parameters if p.enabled]
 
     def run(self, on_values=None, on_status=None, should_stop=None,
-            csv_path=None, poll_interval_s=0.0):
+            csv_control=None, poll_interval_s=0.0):
+        """Connect, register parameters, then poll live values until stopped.
+
+        `on_values(dict)` is called each poll with {name: real_value}.
+        `csv_control()` returns the CSV path to record to right now, or None to
+        not record. It is checked every poll, so the UI can start/stop recording
+        mid-session (Start/Stop Logging) without disconnecting.
+        """
         on_values = on_values or (lambda vals: None)
         on_status = on_status or (lambda m: None)
         should_stop = should_stop or (lambda: False)
+        csv_control = csv_control or (lambda: None)
 
+        current_csv = None
         csv_file = None
         writer = None
-        if csv_path:
-            csv_file = open(csv_path, "w", newline="")
-            writer = csv.writer(csv_file)
-            writer.writerow(["time_s"] + [p.name for p in self.parameters])
+
+        def switch_csv(path):
+            nonlocal current_csv, csv_file, writer
+            if path == current_csv:
+                return
+            if csv_file is not None:
+                csv_file.close()
+                csv_file = None
+                writer = None
+            current_csv = path
+            if path:
+                csv_file = open(path, "w", newline="")
+                writer = csv.writer(csv_file)
+                writer.writerow(["time_s"] + [p.name for p in self.parameters])
 
         try:
             with D2Connection(self.device, self.pins) as conn:
                 on_status("Registering parameters with the ECU...")
                 self._register(conn.can)
-                on_status("Logging. Click Stop to end.")
+                on_status("Connected. Reading live values.")
                 start = time.time()
                 while not should_stop():
                     raw_values = self._poll(conn.can)
@@ -217,12 +236,13 @@ class LoggerSession:
                         raw = raw_values[i] if i < len(raw_values) else 0
                         values[param.name] = param.format_value(raw)
                     on_values(values)
+                    switch_csv(csv_control())
                     if writer:
                         t = time.time() - start
                         writer.writerow([f"{t:.3f}"] + [f"{values[p.name]:.4f}" for p in self.parameters])
                     if poll_interval_s > 0:
                         time.sleep(poll_interval_s)
-                on_status("Logging stopped.")
+                on_status("Disconnected.")
         finally:
             if csv_file is not None:
                 csv_file.close()
