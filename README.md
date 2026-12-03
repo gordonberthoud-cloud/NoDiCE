@@ -45,10 +45,12 @@ not install anything; it updates itself in place.
 The exe is **32-bit on purpose**: J2534 adapter drivers (including the
 MongoosePro's) are 32-bit, and a 64-bit program can't load them. It's built
 automatically on a Windows machine by GitHub Actions
-(`.github/workflows/build-exe.yml`). Publishing a Release on GitHub (for example
-`v0.3.2`, matching the version in `nodice/__init__.py`) builds the installer
-and the exe and attaches `NoDiCE-Setup.exe` and `NoDiCE.exe` to that Release a
-few minutes later (`NoDiCE.iss` is the Inno Setup installer script).
+(`.github/workflows/build-exe.yml`). **Releasing is automatic:** when a change
+is merged into `main` with a new version number in `nodice/__init__.py`, the
+workflow builds once and publishes Release `vX.Y.Z` with `NoDiCE-Setup.exe` and
+`NoDiCE.exe` attached, a few minutes later. Then **Check for Updates** finds it.
+Merging without a version bump builds but publishes nothing. (`NoDiCE.iss` is
+the Inno Setup installer script.)
 
 If something goes wrong, the error appears in the **Output** box of the tab you
 were on, and a copy (with technical detail) is saved to
