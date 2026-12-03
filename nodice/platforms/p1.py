@@ -134,3 +134,31 @@ ME9_SBL_ADDRESS = 0x7F81D0
 def default_sbl_path(ecu_addr):
     """The built-in SBL for this ECU, or None if we don't have one."""
     return ME9_SBL_PATH if ecu_addr == ECM_ADDRESS else None
+
+# What the P1 ME9.0 SBL will accept. Worked out by disassembling the SBL
+# (PowerPC code at 0x7F81D0):
+#   * commands it understands: 0x9C set address, 0xA8-0xAE write data,
+#     0xB4 checksum, 0xF8 erase, 0xC8 reset (and 0x88/0x90/0xC0 passed on).
+#     There is NO 0xBC "read" command -- that one only exists in the P2 ME7
+#     SBL, so reading has to use the checksum trick (0x9C then 0xB4 per byte).
+#   * 0x9C is only answered for addresses 0x20000-0x1FFFFF, and never for
+#     0x90000-0x9FFFF. Anything else is silently ignored.
+ME9_SBL_ALLOWED = (0x20000, 0x200000)        # [start, end)
+ME9_SBL_BLOCKED = (0x90000, 0xA0000)         # [start, end)
+
+
+def me9_sbl_range_problem(start, size):
+    """Plain-English reason the ME9.0 SBL won't read this range, or None."""
+    end = start + size
+    lo, hi = ME9_SBL_ALLOWED
+    if size <= 0:
+        return "Size must be more than 0."
+    if start < lo or end > hi:
+        return (f"The P1 ME9.0 bootloader only gives access to 0x{lo:X}-0x{hi - 1:X}. "
+                f"0x{start:X}-0x{end - 1:X} is outside that (the first 0x{lo:X} bytes are "
+                "the ECU's own boot area).")
+    b_lo, b_hi = ME9_SBL_BLOCKED
+    if start < b_hi and end > b_lo:
+        return (f"The P1 ME9.0 bootloader blocks 0x{b_lo:X}-0x{b_hi - 1:X}. "
+                "Read the parts before and after it separately.")
+    return None

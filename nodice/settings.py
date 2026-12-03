@@ -1,0 +1,67 @@
+"""Remembered choices between sessions (adapter, CAN pins, ECU, sort order).
+
+Stored as a small JSON file in %APPDATA%\\NoDiCE\\settings.json. Reading never
+fails: a missing or damaged file just means "use the defaults".
+"""
+
+import json
+import os
+
+from .paths import settings_path
+
+SORT_AZ = "az"
+SORT_USED = "used"
+
+DEFAULTS = {
+    "device": "",
+    "pins": "",
+    "ecu": "",
+    "sort": SORT_USED,
+    "usage": {"device": {}, "pins": {}, "ecu": {}},
+}
+
+
+class Settings:
+    def __init__(self, path=None):
+        self.path = path or settings_path()
+        self.data = json.loads(json.dumps(DEFAULTS))
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                for key in DEFAULTS:
+                    if key in loaded and isinstance(loaded[key], type(DEFAULTS[key])):
+                        self.data[key] = loaded[key]
+                for kind in DEFAULTS["usage"]:
+                    self.data["usage"].setdefault(kind, {})
+        except (OSError, ValueError):
+            pass
+
+    def get(self, key):
+        return self.data.get(key, DEFAULTS.get(key))
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def count_use(self, kind, label):
+        if label:
+            bucket = self.data["usage"].setdefault(kind, {})
+            bucket[label] = int(bucket.get(label, 0)) + 1
+
+    def sort_labels(self, kind, labels):
+        """A-Z, or most used first (ties A-Z), per the saved preference."""
+        labels = list(labels)
+        if self.get("sort") == SORT_USED:
+            used = self.data["usage"].get(kind, {})
+            return sorted(labels, key=lambda s: (-int(used.get(s, 0)), s.lower()))
+        return sorted(labels, key=str.lower)
+
+    def save(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self.data, fh, indent=2)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass

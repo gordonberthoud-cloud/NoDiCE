@@ -54,8 +54,11 @@ the Inno Setup installer script.)
 
 If something goes wrong, the error appears in the **Output** box of the tab you
 were on, and a copy (with technical detail) is saved to
-`%LOCALAPPDATA%\NoDiCE\logs\NoDiCE-errors.log`. Click **Error Log** in the
-sidebar to read it, copy it, clear it, or open its folder in Explorer.
+`%LOCALAPPDATA%\NoDiCE\logs\NoDiCE-errors.log`. Open **Settings** (bottom of
+the sidebar) > **View Error Log** to read, copy or clear it, or open its folder.
+Settings also has **Check for Updates**. Your adapter, CAN pins and target ECU
+are remembered between sessions (`%APPDATA%\NoDiCE\settings.json`), and the
+Connection lists can be sorted A-Z or by most used.
 
 ## Logger, like v1.5.0
 
@@ -90,7 +93,7 @@ There is **nothing to build and nothing to download each time**. You get the
 code once (clone it with GitHub Desktop), and every change just runs.
 
 **To update later, you never have to touch GitHub Desktop again** — just open
-NoDiCE and click **Check for Updates** in the sidebar. It pulls the newest
+NoDiCE and click **Check for Updates** on the Settings page. It pulls the newest
 version from GitHub, installs it, and restarts into the new version. Your saved
 logs, CSVs and parameter files are left untouched. (See *Keeping NoDiCE up to
 date* below.)
@@ -129,7 +132,9 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   and asks you to confirm.
 - **Read** — dump ECU memory to a `.bin` (give a start address and size).
   For the engine ECU, NoDiCE uploads its built-in **P1 ME9.0 secondary
-  bootloader** (Volvo part 30641755, runs at `0x7F81D0`). The old CLI loaded
+  bootloader** (Volvo part 30641755, runs at `0x7F81D0`). That bootloader has
+  no "read" command, so NoDiCE reads one byte at a time with its checksum
+  command, and only `0x20000`-`0x1FFFFF` (minus `0x90000`-`0x9FFFF`) is allowed. The old CLI loaded
   the **P2 ME7** one instead (`0x31C000`, an address ME9.0 doesn't have), which
   is why its reads never got past "set address". Both CAN buses (HS + MS) are
   put to sleep first and **always** woken up afterwards, even if the read
@@ -156,7 +161,7 @@ asks before doing anything.
 
 ### Keeping NoDiCE up to date
 
-Click **Check for Updates** (bottom of the left sidebar). It:
+Click **Check for Updates** (Settings page, bottom of the left sidebar). It:
 - checks GitHub for a newer version and, if there is one, installs it and
   restarts NoDiCE into it;
 - says **"You're up to date"** when there's nothing new;
