@@ -12,7 +12,7 @@ see real traffic), and (2) what your ECU actually puts on the wire, which is
 exactly what we need to get reading right (reading was broken in the old tool
 for P1).
 
-Run it with the car's ignition on, adapter plugged in, from the No-DiCE folder:
+Run it with the car's ignition on, adapter plugged in, from the NoDiCE folder:
 
     python scripts\\sniff_can.py                 (listen for 15 seconds)
     python scripts\\sniff_can.py --seconds 30

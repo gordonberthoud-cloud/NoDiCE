@@ -1,4 +1,4 @@
-# No-DiCE
+# NoDiCE
 
 A ground-up tool for **logging and flashing Volvo ECUs**, built UI-first in
 Python. It talks to your J2534 adapter directly — it is not a wrapper around a
@@ -9,6 +9,46 @@ only to get the protocol details (message sequences, timings, parameter
 definitions) right. None of its code is reused here.
 
 ---
+
+## Easiest: the NoDiCE.exe (no Python needed)
+
+1. Open the project's **Releases** page on GitHub and download **`NoDiCE.exe`**
+   from the newest release.
+2. Put it wherever you like (e.g. its own folder on your Desktop) and
+   **double-click it**. That's it — no Python, no `.bat`, no installs.
+
+To update, click **Check for Updates** in the app. The exe asks GitHub Releases
+for a newer version, downloads it, swaps itself out and restarts. Your saved
+logs, CSVs and `.ecu` files are never touched.
+
+> **Private repo, one-time key:** because the GitHub project is private, the
+> first time you click **Check for Updates** NoDiCE asks you to paste a GitHub
+> key. The dialog walks you through it and has a button that opens the right
+> GitHub page:
+> 1. **Token name:** `NoDiCE updates`. **Expiration:** the longest option.
+> 2. **Repository access:** *Only select repositories* → **NoDiCE**.
+> 3. **Permissions:** **Contents** → **Read-only**.
+> 4. **Generate token**, copy it (starts with `github_pat_`), paste it into
+>    NoDiCE, and click **Save**.
+>
+> The key is read-only, limited to NoDiCE, and saved only on your PC
+> (`%APPDATA%\NoDiCE\github-key.txt`). If the project is ever made public, no
+> key is needed.
+
+The exe is **32-bit on purpose**: J2534 adapter drivers (including the
+MongoosePro's) are 32-bit, and a 64-bit program can't load them. It's built
+automatically on a Windows machine by GitHub Actions
+(`.github/workflows/build-exe.yml`). Publishing a Release on GitHub (for example
+`v0.3.1`, matching the version in `nodice/__init__.py`) builds the exe and
+attaches `NoDiCE.exe` to that Release a few minutes later.
+
+If something goes wrong, the error appears in the **Output** box of the tab you
+were on, and a copy (with technical detail) is saved to `NoDiCE-errors.log` in
+your user folder (`C:\Users\<you>`) to send over.
+
+---
+
+## Running from source (alternative)
 
 ## What you need (one-time, on your Windows laptop)
 
@@ -22,9 +62,9 @@ There is **nothing to build and nothing to download each time**. You get the
 code once (clone it with GitHub Desktop), and every change just runs.
 
 **To update later, you never have to touch GitHub Desktop again** — just open
-No-DiCE and click **Check for Updates** in the sidebar. It pulls the newest
+NoDiCE and click **Check for Updates** in the sidebar. It pulls the newest
 version from GitHub, installs it, and restarts into the new version. Your saved
-logs, CSVs and parameter files are left untouched. (See *Keeping No-DiCE up to
+logs, CSVs and parameter files are left untouched. (See *Keeping NoDiCE up to
 date* below.)
 
 The first time you run it, the launcher also installs the two packages the new
@@ -33,13 +73,13 @@ effectively one double-click.
 
 ---
 
-## Opening No-DiCE (the window)
+## Opening NoDiCE (the window)
 
-**Double-click `No-DiCE.bat`** in the No-DiCE folder. The window opens. No
+**Double-click `NoDiCE.bat`** in the NoDiCE folder. The window opens. No
 typing, no commands.
 
 Want a proper icon to launch from? Double-click **`Create Desktop Shortcut.bat`**
-once — it puts a **No-DiCE** shortcut (with the custom icon) on your Desktop.
+once — it puts a **NoDiCE** shortcut (with the custom icon) on your Desktop.
 Launch from there afterwards. While the program runs, the same icon shows in
 the Windows taskbar.
 
@@ -80,17 +120,17 @@ Reading, logging, identifying, waking and testing are all **safe** — they can'
 harm an ECU. **Flash** is the only one that writes, and it backs up first and
 asks before doing anything.
 
-### Keeping No-DiCE up to date
+### Keeping NoDiCE up to date
 
 Click **Check for Updates** (bottom of the left sidebar). It:
 - checks GitHub for a newer version and, if there is one, installs it and
-  restarts No-DiCE into it;
+  restarts NoDiCE into it;
 - says **"You're up to date"** when there's nothing new;
 - gives a plain message if there's no internet or something goes wrong, and
   **leaves your files exactly as they were**.
 
 It updates the app code only — your saved logs, CSVs and `.ecu` parameter files
-are never overwritten. (It works because your No-DiCE folder is the GitHub
+are never overwritten. (It works because your NoDiCE folder is the GitHub
 Desktop clone, so it can pull straight from GitHub using the sign-in GitHub
 Desktop already set up.)
 
@@ -105,10 +145,10 @@ need these — the window is the normal way in.
 ## How it's organised (plain overview)
 
 ```
-No-DiCE.bat                 <- double-click to open the window
+NoDiCE.bat                 <- double-click to open the window
 Create Desktop Shortcut.bat <- double-click once for a Desktop icon
 app.py                      same as the .bat, for `python app.py`
-assets/no-dice.ico          the program icon
+assets/nodice.ico          the program icon
 nodice/
   ui/           the window you see (app.py, liveplot.py, param_dialog.py, theme.py)
   operations.py the actions behind every button (identify, log, read, flash...)

@@ -1,5 +1,5 @@
 [project]
-name = "no-dice"
+name = "nodice"
 version = "0.0.1"
 description = "Ground-up tool for logging and flashing Volvo ECUs (UI-first)."
 requires-python = ">=3.9"

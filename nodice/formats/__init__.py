@@ -1,4 +1,4 @@
-"""File formats No-DiCE reads/writes: VBF (Volvo firmware) and raw .bin."""
+"""File formats NoDiCE reads/writes: VBF (Volvo firmware) and raw .bin."""
 
 from .vbf import parse_vbf, VBF
 from .firmware import load_firmware, FirmwareImage

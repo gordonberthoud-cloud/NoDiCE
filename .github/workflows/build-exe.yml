@@ -1,0 +1,65 @@
+name: Build Windows exe
+
+# Builds NoDiCE.exe on a real Windows runner with PyInstaller.
+#   * on a pull request / manual run -> build and upload the exe as an artifact
+#     (so we can confirm the build is green before merging / releasing)
+#   * when a GitHub Release is published (e.g. "v0.3.0", from the Releases page
+#     or the API) -> build and attach NoDiCE.exe to that Release, which is
+#     where Gordon downloads it and where the in-app updater looks
+
+on:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write        # needed to attach the exe to the Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      # 32-bit on purpose: J2534 adapter drivers (incl. MongoosePro) are
+      # 32-bit DLLs, and a 64-bit program can't load them. matplotlib's last
+      # 32-bit Windows wheels are 3.7.5 for Python <= 3.11 (built on NumPy 1.x),
+      # hence the pins below. --only-binary makes a missing wheel fail fast
+      # instead of trying to compile.
+      - name: Set up 32-bit Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=:all: customtkinter "matplotlib==3.7.5" "numpy==1.26.4" "kiwisolver==1.4.7" "contourpy==1.3.3" pyinstaller pytest
+
+      - name: Run the tests on Windows (32-bit)
+        run: python -m pytest tests -q
+
+      - name: Build the exe
+        run: pyinstaller --noconfirm --clean "NoDiCE.spec"
+
+      - name: Check the exe is 32-bit
+        run: python -c "from nodice.j2534.dllinfo import dll_bits; b = dll_bits('dist/NoDiCE.exe'); print('NoDiCE.exe is', b, 'bit'); assert b == 32, b"
+
+      - name: Show what was built
+        run: dir dist
+
+      - name: Upload the exe as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoDiCE-exe
+          path: dist/NoDiCE.exe
+          if-no-files-found: error
+
+      - name: Attach the exe to the Release (release builds only)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"

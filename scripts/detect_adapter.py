@@ -1,4 +1,4 @@
-"""Phase 0 -- can No-DiCE see your J2534 adapter?
+"""Phase 0 -- can NoDiCE see your J2534 adapter?
 
 What it does (all harmless):
   1. Lists every J2534 adapter installed on this Windows PC.
@@ -7,7 +7,7 @@ What it does (all harmless):
 It does NOT connect to any car bus and does NOT send anything. It only proves
 that Python can find and talk to your adapter's driver.
 
-Run it from the No-DiCE folder:
+Run it from the NoDiCE folder:
 
     python scripts\\detect_adapter.py
 
@@ -40,7 +40,7 @@ def main():
         print("No J2534 adapters found.")
         print("- Are you on Windows?")
         print("- Is the adapter's driver software installed?")
-        print("  (No-DiCE reads the list from the Windows registry.)")
+        print("  (NoDiCE reads the list from the Windows registry.)")
         return 1
 
     print(f"Found {len(devices)} J2534 adapter(s):\n")
@@ -74,7 +74,7 @@ def main():
     finally:
         lib.close()
 
-    print("\nSuccess -- No-DiCE can talk to your adapter.")
+    print("\nSuccess -- NoDiCE can talk to your adapter.")
     return 0
 
 

@@ -13,8 +13,10 @@ loads the vendor's Windows driver. On other systems importing it is fine, but
 """
 
 import ctypes
+import os
 
 from . import constants as c
+from .dllinfo import dll_bits, process_bits
 from .errors import J2534Error, check
 from .structs import PASSTHRU_MSG, make_sconfig_list
 
@@ -29,7 +31,24 @@ class J2534Library:
 
     # -- loading / opening ----------------------------------------------------
     def load(self):
-        """Load the driver .dll into this process."""
+        """Load the driver .dll into this process.
+
+        Checks the obvious failure causes first so the error says what's
+        actually wrong (missing file, 32/64-bit mismatch) instead of a bare
+        Windows code.
+        """
+        if not os.path.exists(self.dll_path):
+            raise J2534Error(
+                f"The adapter's driver file is missing: {self.dll_path} -- "
+                "reinstall the adapter's J2534 driver software."
+            )
+        lib_bits, app_bits = dll_bits(self.dll_path), process_bits()
+        if lib_bits and lib_bits != app_bits:
+            raise J2534Error(
+                f"The adapter's driver is {lib_bits}-bit but this NoDiCE is "
+                f"{app_bits}-bit, so Windows can't load it ({self.dll_path}). "
+                f"A {lib_bits}-bit NoDiCE build is needed for this adapter."
+            )
         try:
             # J2534 drivers use the Windows stdcall convention -> WinDLL.
             self._dll = ctypes.WinDLL(self.dll_path)
@@ -38,8 +57,15 @@ class J2534Library:
                 "J2534 drivers only load on Windows (ctypes.WinDLL unavailable)"
             ) from exc
         except OSError as exc:
-            raise J2534Error(f"could not load driver: {self.dll_path}") from exc
-        self._bind()
+            raise J2534Error(
+                f"Windows couldn't load the adapter driver {self.dll_path}: {exc}"
+            ) from exc
+        try:
+            self._bind()
+        except AttributeError as exc:  # a required PassThru* function is missing
+            raise J2534Error(
+                f"The adapter driver {self.dll_path} is missing a J2534 function: {exc}"
+            ) from exc
         return self
 
     def _bind(self):

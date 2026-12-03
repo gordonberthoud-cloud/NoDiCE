@@ -1,4 +1,4 @@
-"""No-DiCE desktop app -- styled to match the v1.5.0 wrapper UI.
+"""NoDiCE desktop app -- styled to match the v1.5.0 wrapper UI.
 
 Dark theme, left sidebar (Connection / Flasher / Logger), colored action
 buttons, and the full Logger (parameters table with live values + min/max,
@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 
 import tkinter as tk
@@ -27,13 +28,23 @@ from .. import operations
 from .. import updater
 from ..platforms import p1
 from ..j2534 import J2534Error
+from ..j2534.dllinfo import process_bits
 from ..logging_params import save_parameters
 from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
+from .key_dialog import GitHubKeyDialog
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
-ICON_PATH = os.path.join(ASSETS, "no-dice.ico")
+def _assets_dir():
+    # Packaged .exe: PyInstaller unpacks bundled data into sys._MEIPASS.
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return os.path.join(base, "assets")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
+
+
+ASSETS = _assets_dir()
+ICON_PATH = os.path.join(ASSETS, "nodice.ico")
 
 ECU_PRESETS = [
     ("Engine ECM (petrol) 0x7A", 0x7A),
@@ -42,6 +53,24 @@ ECU_PRESETS = [
     ("DIM 0x51", 0x51),
     ("DEM 0x1A", 0x1A),
 ]
+
+
+ERROR_LOG = os.path.join(os.path.expanduser("~"), "NoDiCE-errors.log")
+
+
+def _write_error_log(exc):
+    """Append the error + traceback to ~/NoDiCE-errors.log; return its path."""
+    try:
+        with open(ERROR_LOG, "a", encoding="utf-8", errors="replace") as fh:
+            fh.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  NoDiCE v{__version__} "
+                     f"({process_bits()}-bit) ===\n")
+            fh.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            cause = exc.__cause__
+            if cause is not None:
+                fh.write(f"caused by: {type(cause).__name__}: {cause}\n")
+        return ERROR_LOG
+    except Exception:
+        return None
 
 
 def _set_windows_app_id():
@@ -59,7 +88,7 @@ class NoDiceApp(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode(theme.APPEARANCE)
         ctk.set_default_color_theme(theme.COLOR_THEME)
-        self.title(f"No-DiCE  v{__version__}")
+        self.title(f"NoDiCE  v{__version__}")
         self.geometry(theme.WINDOW_SIZE)
         self.minsize(*theme.WINDOW_MIN)
         self._apply_icon()
@@ -108,7 +137,7 @@ class NoDiceApp(ctk.CTk):
     def selected_device(self):
         label = self.device_var.get()
         for i, d in enumerate(self.devices):
-            if f"{d.name}  [{d.vendor}]" == label:
+            if d.label == label:
                 return d
         return self.devices[0] if self.devices else None
 
@@ -129,7 +158,7 @@ class NoDiceApp(ctk.CTk):
         sb = ctk.CTkFrame(self, width=theme.SIDEBAR_WIDTH, corner_radius=0)
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
-        ctk.CTkLabel(sb, text="\U0001f527 No-DiCE",
+        ctk.CTkLabel(sb, text="\U0001f527 NoDiCE",
                      font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(22, 2))
         ctk.CTkLabel(sb, text=f"v{__version__}", font=ctk.CTkFont(size=11),
                      text_color="gray55").pack()
@@ -408,27 +437,40 @@ class NoDiceApp(ctk.CTk):
     def _post(self, kind, payload=None):
         self.events.put((kind, payload))
 
-    def _run(self, fn):
+    def _run(self, fn, log="flasher"):
+        """Run `fn` on a worker thread. Errors go to the Output box of the tab
+        that started it (`log` = "conn" | "flasher" | "live"). Returns False if
+        it couldn't start."""
         if self.busy:
-            self._status("Busy -- wait for the current action to finish."); return
+            self._status("Busy -- wait for the current action to finish."); return False
         if self.selected_device() is None:
-            self._status("No adapter selected (Connection tab → Refresh)."); return
+            self._status("No adapter selected (Connection tab → Refresh)."); return False
         self.busy = True
         self.stop_flag.clear()
         self.progress.set(0)
-        threading.Thread(target=self._wrap(fn), daemon=True).start()
+        threading.Thread(target=self._wrap(fn, log), daemon=True).start()
+        return True
 
-    def _wrap(self, fn):
+    def _wrap(self, fn, log="flasher"):
         def runner():
             try:
                 fn()
             except J2534Error as exc:
-                self._post("log", ("flasher", f"Adapter/bus error: {exc}")); self._post("status", "Error.")
+                self._report_error(log, "Adapter error", exc)
             except Exception as exc:
-                self._post("log", ("flasher", f"Error: {exc}")); self._post("status", "Error.")
+                self._report_error(log, "Error", exc)
             finally:
                 self._post("done", None)
         return runner
+
+    def _report_error(self, log, prefix, exc):
+        """Show the full error text where the user is looking, and keep a copy
+        (with traceback) in an error log they can send over."""
+        self._post("log", (log, f"  {prefix}: {exc}"))
+        path = _write_error_log(exc)
+        if path:
+            self._post("log", (log, f"  (details saved to {path})"))
+        self._post("status", f"{prefix} -- see the Output box above.")
 
     def _cb_status(self):
         return lambda m: self._post("status", m)
@@ -444,7 +486,7 @@ class NoDiceApp(ctk.CTk):
     # -- Connection actions ---------------------------------------------------
     def _refresh_devices(self):
         self.devices = operations.detect_adapters()
-        labels = [f"{d.name}  [{d.vendor}]" for d in self.devices]
+        labels = [d.label for d in self.devices]
         self._dev_om.configure(values=labels or [""])
         if labels:
             self.device_var.set(labels[0]); self._status(f"Found {len(self.devices)} adapter(s).")
@@ -455,7 +497,6 @@ class NoDiceApp(ctk.CTk):
         device = self.selected_device()
         if device is None:
             self._status("No adapter selected."); return
-        self._log(self.conn_log, f"Opening {device.name} ...")
         def work():
             info = operations.identify_adapter(device)
             self._post("log", ("conn", "  Opened OK."))
@@ -464,7 +505,12 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("conn", f"    driver:    {info['driver']}"))
                 self._post("log", ("conn", f"    J2534 API: {info['api']}"))
             self._post("status", "Adapter opened.")
-        self._run(work)
+        if not self._run(work, log="conn"):
+            return
+        drv_bits = f"{device.bits}-bit" if device.bits else "unknown bitness"
+        self._log(self.conn_log, f"Opening {device.name} ...")
+        self._log(self.conn_log, f"  driver: {device.function_library}  ({drv_bits})")
+        self._log(self.conn_log, f"  NoDiCE: v{__version__}, {process_bits()}-bit")
 
     def _on_identify(self):
         device = self.selected_device(); pins = self.selected_pins()
@@ -478,7 +524,8 @@ class NoDiceApp(ctk.CTk):
             for k in ("vin_error", "config_error"):
                 if k in res:
                     self._post("log", ("conn", f"  {k}: {res[k]}"))
-        self._run(work)
+        if self._run(work, log="conn"):
+            self._log(self.conn_log, f"Identifying ECU via {device.name} ...")
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
@@ -684,12 +731,18 @@ class NoDiceApp(ctk.CTk):
             slot.redraw()
 
     # -- Logger: connection + recording ---------------------------------------
+    def _logger_disconnected(self):
+        """Reset the Logger UI to 'not connected' (user stop or session ended)."""
+        self._logger_stop.set()
+        self._connected = False
+        self._csv_active = None
+        self._recording = False
+        self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
+        self._update_log_status()
+
     def _toggle_connection(self):
         if self._connected:
-            self._logger_stop.set()
-            self._connected = False
-            self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
-            self._update_log_status()
+            self._logger_disconnected()
             return
         device = self.selected_device()
         if device is None:
@@ -704,10 +757,18 @@ class NoDiceApp(ctk.CTk):
         self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
         session = operations.LoggerSession(device, self.params, pins=self.selected_pins())
         def work():
-            session.run(on_values=lambda vals: self._post("values", vals),
-                        on_status=lambda m: self._post("loggerstatus", m),
-                        should_stop=self._logger_stop.is_set,
-                        csv_control=lambda: self._csv_active)
+            try:
+                session.run(on_values=lambda vals: self._post("values", vals),
+                            on_status=lambda m: self._post("loggerstatus", m),
+                            should_stop=self._logger_stop.is_set,
+                            csv_control=lambda: self._csv_active)
+            except J2534Error as exc:
+                self._report_error("live", "Adapter error", exc)
+            except Exception as exc:
+                self._report_error("live", "Logger error", exc)
+            finally:
+                self._post("logger_ended", None)
+        self._log(self.live_log, f"Connecting via {device.name} ...")
         self._logger_thread = threading.Thread(target=work, daemon=True)
         self._logger_thread.start()
         self._update_log_status()
@@ -761,7 +822,7 @@ class NoDiceApp(ctk.CTk):
             self._status(res.get("message", "Update found, installing…"))
             def work():
                 try:
-                    ar = updater.apply_update()
+                    ar = updater.apply_update(res)
                 except Exception as exc:
                     ar = {"status": "error", "message": str(exc)}
                 self._post("update_applied", ar)
@@ -771,28 +832,40 @@ class NoDiceApp(ctk.CTk):
         self._update_btn.configure(state="normal", text="⭳  Check for Updates")
         if status == "up_to_date":
             self._status("You're up to date.")
-            messagebox.showinfo("No-DiCE", "You're up to date. \U0001f389")
+            messagebox.showinfo("NoDiCE", "You're up to date. \U0001f389")
+        elif status in ("no_auth", "bad_key"):
+            # Private repo: ask for the GitHub key once, save it, check again.
+            self._status("Updates need your GitHub key (one-time).")
+            key = GitHubKeyDialog(self, reason=res.get("message", "")).show()
+            if key:
+                updater.save_token(key)
+                self._on_check_updates()
+            else:
+                self._status("Update check cancelled.")
         elif status == "no_git":
             self._status("Auto-update isn't available.")
-            messagebox.showwarning("No-DiCE", res.get("message", ""))
+            messagebox.showwarning("NoDiCE", res.get("message", ""))
         else:  # error
             self._status("Update check failed.")
-            messagebox.showwarning("No-DiCE", "Couldn't check for updates.\n\n"
+            messagebox.showwarning("NoDiCE", "Couldn't check for updates.\n\n"
                                    + res.get("message", ""))
 
     def _handle_update_applied(self, res):
         if res.get("status") == "ok":
             self._status("Updated, restarting.")
-            messagebox.showinfo("No-DiCE", "Update installed. No-DiCE will now restart.")
+            messagebox.showinfo("NoDiCE", "Update installed. NoDiCE will now restart.")
             updater.relaunch()
             self.destroy()
         else:
             self._update_btn.configure(state="normal", text="⭳  Check for Updates")
             self._status("Update failed.")
-            messagebox.showwarning("No-DiCE",
+            messagebox.showwarning("NoDiCE",
                                    "Couldn't install the update automatically.\n\n"
                                    + res.get("message", "")
-                                   + "\n\nYou can still update with GitHub Desktop.")
+                                   + ("\n\nYou can download the newest NoDiCE.exe from the "
+                                      "project's Releases page on GitHub instead."
+                                      if updater.is_frozen() else
+                                      "\n\nYou can still update with GitHub Desktop."))
 
     # -- event pump -----------------------------------------------------------
     def _drain(self):
@@ -805,7 +878,8 @@ class NoDiceApp(ctk.CTk):
                     self._status(payload); self._log(self.live_log, payload)
                 elif kind == "log":
                     which, text = payload
-                    box = {"conn": self.conn_log, "flasher": self.flasher_log}.get(which, self.flasher_log)
+                    box = {"conn": self.conn_log, "flasher": self.flasher_log,
+                           "live": self.live_log}.get(which, self.flasher_log)
                     self._log(box, text)
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
@@ -813,6 +887,9 @@ class NoDiceApp(ctk.CTk):
                     self.progress.set(min(1.0, payload / self._progress_max) if self._progress_max else 0)
                 elif kind == "values":
                     self._apply_values(payload)
+                elif kind == "logger_ended":
+                    if self._connected:
+                        self._logger_disconnected()
                 elif kind == "update_result":
                     self._handle_update_result(payload)
                 elif kind == "update_applied":
@@ -843,6 +920,7 @@ class NoDiceApp(ctk.CTk):
 
 def main():
     _set_windows_app_id()
+    updater.cleanup_old_exe()   # remove leftover from a previous self-update
     app = NoDiceApp()
     app.mainloop()
 
