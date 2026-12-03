@@ -18,6 +18,7 @@ Ported faithfully from the old P1/D2 code and UNVERIFIED on a real car.
 """
 
 import csv
+import os
 import time
 
 from . import j2534
@@ -58,13 +59,22 @@ def identify_adapter(device):
 class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
 
-    def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False):
+    def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False):
         self.device = device
         self.pins = pins
         self.pass_all = pass_all
+        self.with_ms = with_ms
         self._lib = None
         self._channel = None
-        self.can = None
+        self._ms_channel = None
+        self.can = None        # HS bus (engine ECU)
+        self.ms = None         # MS bus, when asked for and the adapter allows it
+        self.ms_error = None
+
+    @property
+    def buses(self):
+        """Every open bus: [HS] or [HS, MS]."""
+        return [b for b in (self.can, self.ms) if b is not None]
 
     def __enter__(self):
         self._lib = j2534.J2534Library(self.device.function_library)
@@ -73,12 +83,24 @@ class D2Connection:
         self._channel, self.can = p1.open_d2_channel(
             self._lib, pass_all=self.pass_all, pins=self.pins
         )
+        if self.with_ms:
+            if not p1.ms_bus_possible(self.pins):
+                self.ms_error = "HS is already using pins 3+11"
+            else:
+                try:
+                    self._ms_channel, self.ms = p1.open_ms_channel(self._lib)
+                except Exception as exc:  # best effort, like the old tool
+                    self.ms_error = str(exc)
         return self
 
     def __exit__(self, *exc):
         try:
-            if self._channel is not None:
-                self._channel.disconnect()
+            for ch in (self._ms_channel, self._channel):
+                if ch is not None:
+                    try:
+                        ch.disconnect()
+                    except Exception:
+                        pass
         finally:
             if self._lib is not None:
                 self._lib.close()
@@ -90,9 +112,9 @@ class D2Connection:
 
 def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
     on_status = on_status or (lambda m: None)
-    with D2Connection(device, pins) as conn:
-        on_status("Sending CAN wakeup...")
-        d2.bootloader.wake_up(conn.can)
+    with D2Connection(device, pins, with_ms=True) as conn:
+        on_status("Sending CAN wakeup" + (" (HS + MS buses)..." if conn.ms else " (HS bus)..."))
+        d2.bootloader.wake_up(conn.buses)
         on_status("Wakeup sent.")
 
 
@@ -332,44 +354,85 @@ def load_logger_parameters(path):
 # Memory read / dump
 # ---------------------------------------------------------------------------
 
+class _Steps:
+    """Status messages with step numbers, e.g. "Step 2/5: Entering bootloader"."""
+
+    def __init__(self, on_status, total):
+        self.on_status, self.total, self.n = on_status, total, 0
+
+    def __call__(self, text):
+        self.n += 1
+        self.on_status(f"Step {self.n}/{self.total}: {text}")
+
+
+def _sleep_buses(conn, on_status):
+    on_status("Putting the CAN bus" + ("es (HS + MS)" if conn.ms else " (HS)") + " to sleep...")
+    d2.bootloader.fall_asleep(conn.buses)
+
+
+def _wake_buses(conn, on_status):
+    """Always runs at the end, success or failure (old tool: WakeUpFinish)."""
+    try:
+        d2.bootloader.wake_up(conn.buses)
+        on_status("Woke the CAN bus" + ("es (HS + MS)." if conn.ms else " (HS)."))
+    except Exception as exc:
+        on_status(f"Couldn't send the wakeup ({exc}). Use Flasher > Wakeup.")
+
+
+def resolve_sbl(ecu_addr, sbl_path):
+    """The SBL to use: the one picked in the UI, else NoDiCE's built-in one."""
+    return sbl_path or p1.default_sbl_path(ecu_addr)
+
+
 def dump_memory(device, ecu_addr, start, size, out_path,
                 pins=p1.PINS_DEFAULT, sbl_path=None,
                 on_status=None, on_progress=None, should_stop=None):
-    """Read `size` bytes from `start` and save to `out_path`.
+    """Read `size` bytes from `start` and save to `out_path`. Read-only.
 
-    If `sbl_path` is given, the secondary bootloader is uploaded first and the
-    fast ME7 read (0xBC) is used; otherwise the slower checksum read (no SBL)
-    is used. Read-only on the car.
+    Same sequence as the old D2ReaderME7 / D2FlasherImpl: sleep the buses,
+    start the primary bootloader, upload + start the secondary bootloader
+    (built-in P1 ME9.0 one unless another is chosen), read with 0xBC, and
+    ALWAYS wake the buses at the end. Modules without an SBL fall back to the
+    slow checksum read.
     """
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
 
-    with D2Connection(device, pins) as conn:
+    sbl_path = resolve_sbl(ecu_addr, sbl_path)
+    sbl = load_firmware(sbl_path) if sbl_path else None
+    step = _Steps(on_status, 5 if sbl else 4)
+
+    with D2Connection(device, pins, with_ms=True) as conn:
         can = conn.can
-        on_status("Waking bus...")
-        d2.bootloader.wake_up(can)
-        d2.bootloader.fall_asleep(can)
-        on_status("Entering bootloader...")
-        d2.bootloader.start_pbl(can, ecu_addr)
+        if conn.ms_error:
+            on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
+        try:
+            step("Putting the network to sleep")
+            _sleep_buses(conn, on_status)
+            step(f"Entering the bootloader of ECU 0x{ecu_addr:02X}")
+            d2.bootloader.start_pbl(can, ecu_addr)
 
-        use_sbl = bool(sbl_path)
-        if use_sbl:
-            on_status("Uploading secondary bootloader...")
-            sbl = load_firmware(sbl_path)
-            d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, on_progress)
-            if sbl.call:
-                d2.bootloader.start_routine(can, ecu_addr, sbl.call)
-            on_status("Reading memory (fast)...")
-            data = d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
-        else:
-            on_status("Reading memory (checksum method, slower)...")
-            data = d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress, should_stop)
+            if sbl is not None:
+                where = ", ".join(f"0x{a:X}" for a, _ in sbl.chunks)
+                step(f"Uploading the secondary bootloader ({os.path.basename(sbl_path)} -> {where})")
+                d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, None, on_status)
+                if sbl.call:
+                    on_status(f"Starting the secondary bootloader at 0x{sbl.call:X}...")
+                    d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
+                step(f"Reading 0x{size:X} bytes from 0x{start:X}")
+                data = d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
+            else:
+                step(f"Reading 0x{size:X} bytes from 0x{start:X} (checksum method, slow)")
+                data = d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress,
+                                                          should_stop, on_status)
 
-        with open(out_path, "wb") as fh:
-            fh.write(data)
-        on_status(f"Saved {len(data)} bytes to {out_path}")
-        d2.bootloader.wake_up(can)
+            with open(out_path, "wb") as fh:
+                fh.write(data)
+            on_status(f"Saved {len(data)} bytes to {out_path}")
+        finally:
+            step("Waking the network")
+            _wake_buses(conn, on_status)
     return len(data)
 
 
@@ -394,62 +457,62 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path,
     should_stop = should_stop or (lambda: False)
 
     firmware = load_firmware(firmware_path, base_address=base_address)
+    sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
 
-    with D2Connection(device, pins) as conn:
+    with D2Connection(device, pins, with_ms=True) as conn:
         can = conn.can
+        try:
+            on_state("fall_asleep")
+            _sleep_buses(conn, on_status)
 
-        on_state("fall_asleep")
-        on_status("Putting bus to sleep...")
-        d2.bootloader.fall_asleep(can)
+            on_state("start_pbl")
+            on_status("Entering primary bootloader...")
+            d2.bootloader.start_pbl(can, ecu_addr)
 
-        on_state("start_pbl")
-        on_status("Entering primary bootloader...")
-        d2.bootloader.start_pbl(can, ecu_addr)
-
-        if sbl is not None:
-            on_state("load_sbl")
-            on_status("Uploading secondary bootloader...")
-            d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, on_progress)
-            if sbl.call:
-                on_state("start_sbl")
-                d2.bootloader.start_routine(can, ecu_addr, sbl.call)
-
-        # --- auto-backup the exact regions we are about to overwrite ---
-        on_state("backup")
-        on_status("Backing up current contents before writing...")
-        backup = bytearray()
-        for write_offset, data in firmware.chunks:
             if sbl is not None:
-                region = d2.bootloader.read_memory_me7(
-                    can, ecu_addr, write_offset, len(data), on_progress, should_stop
-                )
-            else:
-                region = d2.bootloader.read_memory_checksum(
-                    can, ecu_addr, write_offset, len(data), on_progress, should_stop
-                )
-            backup.extend(region)
-        with open(out_backup_path, "wb") as fh:
-            fh.write(bytes(backup))
-        on_status(f"Backup saved to {out_backup_path} ({len(backup)} bytes).")
+                on_state("load_sbl")
+                on_status(f"Uploading secondary bootloader ({os.path.basename(sbl_path)})...")
+                d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, None, on_status)
+                if sbl.call:
+                    on_state("start_sbl")
+                    d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
 
-        if should_stop():
-            on_status("Stopped before erase -- nothing was written.")
-            return {"written": False, "backup": out_backup_path}
+            # --- auto-backup the exact regions we are about to overwrite ---
+            on_state("backup")
+            on_status("Backing up current contents before writing...")
+            backup = bytearray()
+            for write_offset, data in firmware.chunks:
+                if sbl is not None:
+                    region = d2.bootloader.read_memory_me7(
+                        can, ecu_addr, write_offset, len(data), on_progress, should_stop
+                    )
+                else:
+                    region = d2.bootloader.read_memory_checksum(
+                        can, ecu_addr, write_offset, len(data), on_progress, should_stop
+                    )
+                backup.extend(region)
+            with open(out_backup_path, "wb") as fh:
+                fh.write(bytes(backup))
+            on_status(f"Backup saved to {out_backup_path} ({len(backup)} bytes).")
 
-        on_state("erase")
-        on_status("Erasing flash...")
-        d2.bootloader.erase_flash(can, ecu_addr, firmware.chunks)
+            if should_stop():
+                on_status("Stopped before erase -- nothing was written.")
+                return {"written": False, "backup": out_backup_path}
 
-        on_state("write")
-        on_status("Writing firmware...")
-        d2.bootloader.transfer_data(can, ecu_addr, firmware.chunks, on_progress)
+            on_state("erase")
+            on_status("Erasing flash...")
+            d2.bootloader.erase_flash(can, ecu_addr, firmware.chunks)
 
-        on_state("wakeup")
-        on_status("Waking the network...")
-        d2.bootloader.wake_up(can)
-        on_state("done")
-        on_status("Flash complete.")
+            on_state("write")
+            on_status("Writing firmware...")
+            d2.bootloader.transfer_data(can, ecu_addr, firmware.chunks, on_progress)
+
+            on_state("done")
+            on_status("Flash complete.")
+        finally:
+            on_status("Waking the network...")
+            _wake_buses(conn, on_status)
     return {"written": True, "backup": out_backup_path}
 
 

@@ -126,6 +126,12 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   Before writing, it **automatically backs up** the regions it will overwrite
   and asks you to confirm.
 - **Read** — dump ECU memory to a `.bin` (give a start address and size).
+  For the engine ECU, NoDiCE uploads its built-in **P1 ME9.0 secondary
+  bootloader** (Volvo part 30641755, runs at `0x7F81D0`). The old CLI loaded
+  the **P2 ME7** one instead (`0x31C000`, an address ME9.0 doesn't have), which
+  is why its reads never got past "set address". Both CAN buses (HS + MS) are
+  put to sleep first and **always** woken up afterwards, even if the read
+  fails. The status bar shows each step, a moving bar, the elapsed time and %.
 - **PIN** — PIN extraction. (See the honest note under *Status*.)
 - **Wakeup** — send CAN wakeup frames.
 - **Test** — a quick connectivity check.

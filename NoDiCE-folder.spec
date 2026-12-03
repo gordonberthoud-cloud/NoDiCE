@@ -20,6 +20,8 @@ for _pkg in ("customtkinter",):
 
 # Ship the icon alongside the frozen app too, so the UI can set its window icon.
 datas += [("assets/nodice.ico", "assets")]
+# Built-in P1 ME9.0 secondary bootloader, used by Read/Flash.
+datas += [("nodice/data/p1_me9_sbl.vbf", "nodice/data")]
 
 block_cipher = None
 
