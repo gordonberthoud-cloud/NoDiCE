@@ -156,3 +156,33 @@ class SourceColumns(unittest.TestCase):
         back = load_parameters(path)
         self.assertEqual((back[0].addr, back[0].source_addr, back[0].match), (0x7FB3AA, 0x7FB79E, "high"))
         self.assertEqual((back[1].source_addr, back[1].match), (None, ""))
+
+
+class ArrayLabels(unittest.TestCase):
+    TEXT = """
+/begin MEASUREMENT
+    wkr "cylinder individual ignition retard" UBYTE zw 1 100 -191.3 0.00
+    ARRAY_SIZE 5
+    ECU_ADDRESS 0x804549
+/end MEASUREMENT
+/begin MEASUREMENT
+    tab "a 2-D table" UWORD dez 1 100 0 65535
+    MATRIX_DIM 4 2 1
+    ECU_ADDRESS 0x800000
+/end MEASUREMENT
+"""
+
+    def test_array_size_and_elements(self):
+        from nodice import a2l
+        A = a2l.parse(self.TEXT)
+        wkr = A.get("wkr")
+        self.assertEqual(wkr.array_size, 5)
+        p = wkr.to_parameter(3)
+        self.assertEqual((p.name, p.addr, p.source_addr), ("wkr[3]", 0x80454C, 0x80454C))
+        self.assertEqual(A.get("tab").array_size, 8)
+        self.assertEqual(A.get("tab").to_parameter(2).addr, 0x800004)
+
+    def test_split_index(self):
+        from nodice.a2l import split_index
+        self.assertEqual(split_index("wkr[4]"), ("wkr", 4))
+        self.assertEqual(split_index("nmot_w"), ("nmot_w", None))

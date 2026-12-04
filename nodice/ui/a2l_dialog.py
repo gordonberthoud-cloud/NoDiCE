@@ -60,6 +60,58 @@ class ProvenDialog(ctk.CTkToplevel):
         return self._text
 
 
+class ArrayDialog(ctk.CTkToplevel):
+    """An A2L label that holds several values (e.g. wkr: one per cylinder).
+    Tick the ones to add; each becomes its own row, wkr[0], wkr[1], ..."""
+
+    def __init__(self, parent, m):
+        super().__init__(parent)
+        apply_popup_icon(self)
+        self.title(f"{m.name} has {m.array_size} values")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        n = m.array_size
+        ctk.CTkLabel(self, text=f"{m.name} holds {n} values", font=ctk.CTkFont(size=16, weight="bold"),
+                     anchor="w").pack(fill="x", padx=18, pady=(16, 4))
+        hint = (f"{m.description}\n\nEach one is {m.size} byte{'s' if m.size > 1 else ''}, one after the other: "
+                f"{m.name}[0] is at the label's address, {m.name}[1] is {m.size} byte{'s' if m.size > 1 else ''} "
+                "later, and so on. They all use the same scaling.")
+        if n in (4, 5, 6, 8):
+            hint += ("\n\nPer-cylinder values in Bosch software are usually counted in firing order, "
+                     "so [0] is the first cylinder to fire (cylinder 1), [1] the next one to fire, and so on.")
+        ctk.CTkLabel(self, text=hint, wraplength=470, justify="left", anchor="w",
+                     text_color="gray70").pack(fill="x", padx=18)
+        grid = ctk.CTkFrame(self, fg_color="transparent")
+        grid.pack(fill="x", padx=18, pady=10)
+        self._vars = []
+        cols = 4 if n > 8 else min(n, 5)
+        for i in range(min(n, 64)):
+            v = tk.BooleanVar(value=True)
+            self._vars.append(v)
+            ctk.CTkCheckBox(grid, text=f"{m.name}[{i}]", variable=v, width=110).grid(
+                row=i // cols, column=i % cols, sticky="w", padx=4, pady=3)
+        if n > 64:
+            ctk.CTkLabel(self, text=f"(only the first 64 of {n} are offered)", text_color="gray60").pack(anchor="w", padx=18)
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=(4, 14))
+        ctk.CTkButton(row, text="Add ticked", width=120, command=self._ok).pack(side="right")
+        ctk.CTkButton(row, text="Cancel", width=90, fg_color="gray40", command=self.destroy).pack(side="right", padx=8)
+        ctk.CTkButton(row, text="All", width=60, fg_color="gray35",
+                      command=lambda: [v.set(True) for v in self._vars]).pack(side="left")
+        ctk.CTkButton(row, text="None", width=60, fg_color="gray35",
+                      command=lambda: [v.set(False) for v in self._vars]).pack(side="left", padx=6)
+
+    def _ok(self):
+        self.result = [i for i, v in enumerate(self._vars) if v.get()]
+        self.destroy()
+
+    def show(self):
+        self.grab_set()
+        self.wait_window()
+        return self.result
+
+
 class ShareDialog(ctk.CTkToplevel):
     """Asked once per new binary before it's cross-referenced (when sharing is set up)."""
 
@@ -175,6 +227,15 @@ class A2LState:
                 or e.confirmed != pairs:
             e = self._engine = xref.Porter(self.master, self.target, pairs)
         return e
+
+    def find_element(self, m, index):
+        """Like find(), for value `index` of an array label: the base is found
+        in your binary, then the element sits index x size bytes after it."""
+        res = dict(self.find(m))
+        if res.get("address") is not None and index:
+            res["address"] += index * m.size
+            res["how"] = f"{res['how']}; {m.name}[0] + {index * m.size}"
+        return res
 
     def find(self, m):
         """{"address", "match", "how"} for one label, with the engine prepared."""
@@ -477,7 +538,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._shown = self._st.a2l.search(self._q.get(), limit=500)
         for i, m in enumerate(self._shown):
             self.tree.insert("", "end", iid=str(i), values=(
-                m.name, f"0x{m.address:06X}", m.size, "yes" if m.signed else "no",
+                m.name + (f"  [×{m.array_size}]" if m.array_size > 1 else ""), f"0x{m.address:06X}", m.size, "yes" if m.signed else "no",
                 f"{m.factor:.7g}" if m.scaled else "raw", f"{m.offset:.6g}", m.unit, m.description))
         total = len(self._st.a2l.measurements)
         self._count_lbl.configure(text=f"{len(self._shown)} shown of {total:,}"
@@ -501,12 +562,21 @@ class A2LPicker(ctk.CTkToplevel):
             self._prepare(picks)
             return
         added, missed = [], []
+        items = []
         for m in picks:
-            prm = m.to_parameter()
+            if m.array_size > 1:
+                chosen = ArrayDialog(self, m).show()
+                if chosen is None:
+                    continue                      # cancelled: skip this label
+                items += [(m, i) for i in chosen]
+            else:
+                items.append((m, None))
+        for m, idx in items:
+            prm = m.to_parameter(idx)
             if engine is not None:
-                res = s.find(m)
+                res = s.find(m) if idx is None else s.find_element(m, idx)
                 if res["address"] is None:
-                    missed.append(f"{m.name} ({res['how'] or 'not found'})")
+                    missed.append(f"{prm.name} ({res['how'] or 'not found'})")
                     continue
                 prm.addr = res["address"]
                 prm.match = res["match"]

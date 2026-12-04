@@ -57,18 +57,27 @@ class Measurement:
     def signed(self):
         return SIZES.get(self.data_type, (1, False))[1]
 
-    def to_parameter(self):
+    def element_name(self, index):
+        return f"{self.name}[{index}]"
+
+    def to_parameter(self, index=None):
+        """A Logger parameter for this label; `index` picks one value of an
+        array label (wkr[2] = base address + 2 x element size)."""
         note = self.description
-        if self.array_size > 1:
+        if self.array_size > 1 and index is None:
             note = (note + " " if note else "") + f"[first of {self.array_size} values]"
+        elif index is not None:
+            note = (note + " " if note else "") + f"[value {index} of {self.array_size}]"
         if not self.scaled:
             note = (note + " " if note else "") + "[raw value: scaling not linear]"
+        offset = (index or 0) * self.size
+        addr = (self.address + offset) if self.address is not None else 0
         return LogParameter(
-            name=self.name, addr=self.address or 0, size=self.size,
+            name=self.name if index is None else self.element_name(index), addr=addr, size=self.size,
             data_type="float" if self.data_type == "FLOAT32_IEEE" else "int",
             bitmask=self.bitmask, unit=self.unit, is_signed=self.signed,
             factor=self.factor, offset=self.offset, description=note,
-            source_addr=self.address, match="as A2L")
+            source_addr=(self.address + offset) if self.address is not None else None, match="as A2L")
 
 
 @dataclass
@@ -196,7 +205,20 @@ def _measurement(toks, i, meas, skip_block):
             if val == "BIT_MASK":
                 m.bitmask = int(_num(toks[i + 1][1])); i += 2; continue
             if val in ("ARRAY_SIZE", "MATRIX_DIM"):
-                m.array_size = max(1, int(_num(toks[i + 1][1]))); i += 2; continue
+                # MATRIX_DIM can give up to 3 numbers (x y z): the count is their product.
+                dims, j = [], i + 1
+                while j < n and len(dims) < 3 and toks[j][0] == "w":
+                    try:
+                        dims.append(max(1, int(_num(toks[j][1]))))
+                    except ValueError:
+                        break
+                    j += 1
+                if not dims:
+                    dims, j = [max(1, int(_num(toks[i + 1][1])))], i + 2
+                total = 1
+                for d in dims:
+                    total *= d
+                m.array_size = max(1, total); i = j; continue
         except (ValueError, IndexError):
             pass
         i += 1
@@ -237,3 +259,12 @@ def _compu_method(toks, i, convs):
 def load(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         return parse(fh.read())
+
+
+_INDEXED = re.compile(r"^(.*)\[(\d+)\]$")
+
+
+def split_index(name):
+    """'wkr[3]' -> ('wkr', 3); 'nmot' -> ('nmot', None)."""
+    m = _INDEXED.match(name or "")
+    return (m.group(1), int(m.group(2))) if m else (name, None)

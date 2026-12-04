@@ -29,6 +29,7 @@ from .. import operations
 from .. import updater
 from ..platforms import p1
 from ..platforms import registry as platforms
+from ..a2l import split_index as a2l_split_index
 from .. import power
 from .. import vbatt
 from ..j2534 import J2534Error
@@ -1695,17 +1696,24 @@ class NoDiceApp(ctk.CTk):
             if prm.match in self.KEEP_OWN:
                 manual += 1
                 continue
-            m = st.a2l.get(prm.name)
+            m, idx = st.a2l.get(prm.name), None
+            if m is None:
+                # wkr[2]: one value of an array label, found from its base.
+                base, idx = a2l_split_index(prm.name)
+                m = st.a2l.get(base) if idx is not None else None
+                if m is not None and idx >= m.array_size:
+                    m = None
             if m is None:
                 prm.match, prm.source_addr = "manual", None
                 manual += 1
                 continue
-            res = st.find(m)
+            res = st.find(m) if idx is None else st.find_element(m, idx)
+            src = None if m.address is None else m.address + (idx or 0) * m.size
             if res["address"] is None:
                 missing.append(prm.name)
-                prm.source_addr = m.address
+                prm.source_addr = src
                 continue
-            found.append((prm, m, res))
+            found.append((prm, src, res))
             if res["address"] != prm.addr:
                 differ.append((prm, res))
         use_found = True
@@ -1718,8 +1726,8 @@ class NoDiceApp(ctk.CTk):
                         f"{sample}\n\nYes: use the found addresses.\n"
                         "No: keep your addresses (they're marked \"edited\").")
         changed = 0
-        for prm, m, res in found:
-            prm.source_addr = m.address
+        for prm, src, res in found:
+            prm.source_addr = src
             if res["address"] == prm.addr:
                 prm.match = res["match"]
             elif use_found:
