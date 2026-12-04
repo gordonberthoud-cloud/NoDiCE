@@ -28,6 +28,7 @@ from .. import checksums
 from .. import operations
 from .. import updater
 from ..platforms import p1
+from .. import power
 from ..j2534 import J2534Error
 from ..j2534.dllinfo import process_bits
 from ..logging_params import save_parameters
@@ -367,6 +368,11 @@ class NoDiceApp(ctk.CTk):
         return False
 
     def _on_close(self):
+        if self.busy and not messagebox.askyesno(
+                "A job is still running", parent=self, default="no", icon="warning",
+                message="NoDiCE is still talking to the car.\n\nClosing now stops it. Stopping a FLASH part-way "
+                        "can leave the ECU unable to start until it's flashed again.\n\nClose anyway?"):
+            return
         if getattr(self, "canbus", None) is not None:
             self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
@@ -847,6 +853,7 @@ class NoDiceApp(ctk.CTk):
             return False
         self._count_use()
         self.busy = True
+        power.keep_awake(True)           # PC sleep would cut the adapter mid-job
         self.stop_flag.clear()
         self._job_start = time.time()
         self._job_log = log
@@ -882,6 +889,7 @@ class NoDiceApp(ctk.CTk):
 
     def _job_finished(self):
         self.busy = False
+        power.keep_awake(False)
         self.progress.stop()
         self.progress.configure(mode="determinate")
         took = self._fmt_elapsed(time.time() - self._job_start)
@@ -1622,6 +1630,11 @@ class NoDiceApp(ctk.CTk):
 
     # -- updater --------------------------------------------------------------
     def _on_check_updates(self):
+        if self.busy:
+            messagebox.showinfo("Wait for the job to finish", parent=self,
+                                message="Installing an update restarts NoDiCE, which would stop the read or "
+                                        "flash that's running. Check again when it's done.")
+            return
         self._update_btn.configure(state="disabled", text="Checking…")
         self._status("Checking for updates…")
         def work():
@@ -1634,6 +1647,10 @@ class NoDiceApp(ctk.CTk):
 
     def _handle_update_result(self, res):
         status = res.get("status")
+        if status == "available" and self.busy:
+            self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+            self._status("Update found. It will install when you check again after the current job.")
+            return
         if status == "available":
             # Found something -- install it, then relaunch.
             self._update_btn.configure(state="disabled", text="Installing…")

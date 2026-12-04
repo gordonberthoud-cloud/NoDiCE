@@ -73,3 +73,12 @@ class FrameText(unittest.TestCase):
         for bad in (("", "00"), ("zz", "00"), ("123", "1 2 3 4 5 6 7 8 9"), ("123", "0g"), ("2FFFFFFF", "")):
             with self.assertRaises(ValueError):
                 parse_frame_text(*bad)
+
+
+class KeepAwake(unittest.TestCase):
+    def test_noop_off_windows(self):
+        import sys
+        from nodice import power
+        if sys.platform != "win32":
+            self.assertFalse(power.keep_awake(True))
+            self.assertFalse(power.keep_awake(False))
