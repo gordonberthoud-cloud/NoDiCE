@@ -500,11 +500,7 @@ class NoDiceApp(ctk.CTk):
             self._status("Checksums not checked."); return res
         for b in res["blocks"]:
             self._log(self.cs_log, "  " + b.describe())
-        code = sum(1 for b in res["blocks"] if b.table == "code")
-        cal = len(res["blocks"]) - code
-        bad = sum(1 for b in res["blocks"] if not b.ok)
-        summary = (f"{code} code + {cal} calibration blocks: "
-                   + ("ALL OK" if not bad else f"{bad} WRONG -- save a corrected copy before flashing"))
+        summary = checksums.summary(res)
         self._log(self.cs_log, "  " + summary)
         self._status(summary)
         return res
