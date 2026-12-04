@@ -24,6 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 
 from .. import __version__
+from .. import checksums
 from .. import operations
 from .. import updater
 from ..platforms import p1
@@ -34,6 +35,7 @@ from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
+from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
@@ -192,6 +194,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
+        self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
         self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
@@ -203,6 +206,7 @@ class NoDiceApp(ctk.CTk):
         self._build_connection()
         self._build_flasher()
         self._build_logger()
+        self._build_checksum()
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -337,6 +341,94 @@ class NoDiceApp(ctk.CTk):
         self.settings.save()
         self.destroy()
 
+    # ---- Checksum page ------------------------------------------------------
+    def _build_checksum(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["checksum"] = f
+        ctk.CTkLabel(f, text="Checksums", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        ctk.CTkLabel(f, text="Check and correct the checksums of a full 2 MB P1 ME9.0 file. "
+                     "Works on the file only; nothing is sent to the car.",
+                     text_color="gray60").pack(anchor="w", padx=18)
+        body = ctk.CTkFrame(f, fg_color="transparent")
+        body.pack(fill="x", padx=18, pady=(10, 0))
+        self.cs_file = self._file_row(body, "File (.bin):", types=[("Binary", "*.bin"), ("All files", "*.*")])
+        ctk.CTkLabel(body, text="The ECU checks two tables when it starts: the code table at 0x0A0000 and the "
+                     "calibration table inside the maps. Edited maps need both corrected, or the car "
+                     "won't start. Your original file is never changed: corrections go to a new file.",
+                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(anchor="w", pady=8)
+        ctk.CTkButton(row, text="\U0001f50d  Check", command=self._on_cs_check).pack(side="left")
+        ctk.CTkButton(row, text="\U0001f4be  Save corrected copy…", fg_color=theme.GREEN,
+                      hover_color=theme.GREEN_HOVER, command=self._on_cs_fix).pack(side="left", padx=8)
+        self.cs_log = self._log_box(f)
+
+    def _cs_load(self):
+        path = self.cs_file.get().strip()
+        if not path:
+            self._status("Choose a .bin file (Checksum page)."); return None, None
+        try:
+            with open(path, "rb") as fh:
+                return path, fh.read()
+        except OSError as exc:
+            self._log(self.cs_log, f"Couldn't open the file: {exc}"); return None, None
+
+    def _cs_report(self, path, data):
+        res = checksums.check(data)
+        self._log(self.cs_log, f"\n{os.path.basename(path)}  ({len(data):,} bytes)")
+        if res["problem"]:
+            self._log(self.cs_log, "  " + res["problem"])
+            self._status("Checksums not checked."); return res
+        for b in res["blocks"]:
+            self._log(self.cs_log, "  " + b.describe())
+        code = sum(1 for b in res["blocks"] if b.table == "code")
+        cal = len(res["blocks"]) - code
+        bad = sum(1 for b in res["blocks"] if not b.ok)
+        summary = (f"{code} code + {cal} calibration blocks: "
+                   + ("ALL OK" if not bad else f"{bad} WRONG -- save a corrected copy before flashing"))
+        self._log(self.cs_log, "  " + summary)
+        self._status(summary)
+        return res
+
+    def _on_cs_check(self):
+        path, data = self._cs_load()
+        if data is not None:
+            self._cs_report(path, data)
+
+    def _on_cs_fix(self):
+        path, data = self._cs_load()
+        if data is None:
+            return
+        res = self._cs_report(path, data)
+        if res["problem"]:
+            return
+        if res["ok"]:
+            self._log(self.cs_log, "  Nothing to correct.")
+            return
+        try:
+            fixed = checksums.correct(data)
+        except ValueError as exc:
+            self._log(self.cs_log, f"  {exc}"); self._status("Nothing saved."); return
+        stem, ext = os.path.splitext(os.path.basename(path))
+        out = filedialog.asksaveasfilename(parent=self, title="Save the corrected copy",
+                                           initialdir=os.path.dirname(path),
+                                           initialfile=f"{stem}_checksum{ext or '.bin'}",
+                                           defaultextension=".bin", filetypes=[("Binary", "*.bin")])
+        if not out:
+            self._status("Not saved."); return
+        if os.path.abspath(out) == os.path.abspath(path):
+            messagebox.showwarning("Pick a new name", parent=self,
+                                   message="Save the corrected copy under a new name, so your original stays as it was.")
+            return
+        try:
+            with open(out, "wb") as fh:
+                fh.write(fixed)
+        except OSError as exc:
+            self._log(self.cs_log, f"  Couldn't save: {exc}"); return
+        again = checksums.check(fixed)
+        self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
+        self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
+
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
         f = ctk.CTkFrame(self._view, corner_radius=12)
@@ -365,6 +457,13 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
                       command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
 
+        row = section("Flash warning",
+                      "The \"Flashing failures can happen\" reminder shown when you click Flash.")
+        self.flash_warning_var = tk.BooleanVar(value=bool(self.settings.get("flash_warning")))
+        ctk.CTkSwitch(row, text="Show the warning before every flash", variable=self.flash_warning_var,
+                      command=lambda: self._remember("flash_warning", bool(self.flash_warning_var.get()))
+                      ).pack(side="left")
+
         row = section("Remembered settings",
                       "Your adapter, CAN pins, target ECU and list order are remembered here:\n"
                       + self.settings.path)
@@ -380,6 +479,7 @@ class NoDiceApp(ctk.CTk):
 
         tabs = ctk.CTkTabview(f, anchor="nw")
         tabs.pack(fill="x", padx=14, pady=8)
+        self._flasher_tabs = tabs
         for t in ("Flash", "Read", "PIN", "Wakeup", "Test"):
             tabs.add(t)
 
@@ -387,11 +487,9 @@ class NoDiceApp(ctk.CTk):
         self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):")
         self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):")
         self.flash_base = self._entry_row(fl, "Base address (for .bin):", "0x0")
-        self.flash_backup = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(fl, text="Read a backup first (very slow: the ME9.0 bootloader reads one byte at a time)",
-                        variable=self.flash_backup).pack(anchor="w", pady=(4, 0))
         ctk.CTkLabel(fl, text="P1 ME9.0: use a full 2 MB .bin. The bootloader erases the whole program "
-                     "area (0x20000-0x1FFFFF) and NoDiCE writes it all back, then checks it.",
+                     "area (0x20000-0x1FFFFF) and NoDiCE writes it all back, then checks it. "
+                     "The file's checksums are checked first (fix them on the Checksum page).",
                      text_color="gray60", wraplength=900, justify="left").pack(anchor="w")
         ctk.CTkButton(fl, text="⚡  Flash ECU  (writes)",
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
@@ -773,19 +871,36 @@ class NoDiceApp(ctk.CTk):
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
+        if self.settings.get("flash_warning"):
+            choice, dont_show = FlashWarningDialog(self).show()
+            if choice is not None and dont_show:
+                self.flash_warning_var.set(False)
+                self._remember("flash_warning", False)
+            if choice == GO_TO_READ:
+                self._flasher_tabs.set("Read")
+                self._status("Flash cancelled -- read a backup first.")
+                return
+            if choice != PROCEED:
+                self._status("Flash cancelled."); return
         # Check the file first, so problems show up before anything is erased.
         try:
             plan = operations.flash_plan(ecu, fw, base, sbl)
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
             self._status("Flash not started -- see the message."); return
+        cs = plan.get("checksum")
+        if cs is not None and not cs["ok"]:
+            if cs["problem"]:
+                messagebox.showwarning("Checksums not checked", parent=self, message=(
+                    cs["problem"] + "\n\nNoDiCE won't flash a P1 ME9.0 file whose checksums it can't check."))
+            else:
+                bad = sum(1 for b in cs["blocks"] if not b.ok)
+                messagebox.showwarning("Checksums are wrong", parent=self, message=(
+                    f"{bad} checksum block(s) in this file are wrong, so the car would not start.\n\n"
+                    "Open the Checksum page, check this file and save a corrected copy, "
+                    "then flash the corrected copy."))
+            self._status("Flash not started -- checksums."); return
         backup = None
-        if self.flash_backup.get():
-            backup = filedialog.asksaveasfilename(parent=self, title="Where to save the backup",
-                                                  defaultextension=".bin", initialfile="ecu-backup.bin",
-                                                  filetypes=[("Binary", "*.bin")])
-            if not backup:
-                self._status("Flash cancelled (no backup location)."); return
         regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
         warn = ("\n\nThe bootloader ERASES the whole program area first. If the flash stops part-way, "
                 "the ECU won't start until a flash finishes (the boot area isn't touched, so you can "
@@ -794,8 +909,9 @@ class NoDiceApp(ctk.CTk):
                 f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
                 f"File: {os.path.basename(fw)}\n"
                 f"Writes: {regions} (0x{plan['bytes']:X} bytes)\n"
-                f"Backup first: {backup if backup else 'no'}"
-                f"{warn}\n\nNot yet tested on your car. Proceed?")):
+                + (f"Checksums: all {len(cs['blocks'])} blocks OK\n" if cs else "")
+                + f"{warn}"
+                "\n\nNot yet tested on your car. Proceed?")):
             self._status("Flash cancelled."); return
         def work():
             inc = self._cb_progress(plan["bytes"])

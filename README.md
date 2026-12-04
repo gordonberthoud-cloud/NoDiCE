@@ -133,7 +133,10 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   full 2 MB `.bin`. NoDiCE checks the file before touching the car, waits for
   the erase to finish, writes while respecting the bootloader's "busy" signal,
   checks each region by checksum, and always wakes the buses afterwards.
-  Reading a backup first is optional (it's slow).
+  Clicking Flash first shows a reminder to have a recovery method and a
+  backup read (**Go to Read** or **Acknowledge and Proceed**; tick *Don't show
+  again* to hide it, and turn it back on in Settings). A P1 ME9.0 `.bin` must
+  also pass its checksum check, or NoDiCE won't flash it.
   Before writing, it **automatically backs up** the regions it will overwrite
   and asks you to confirm.
 - **Read** — dump ECU memory to a `.bin` (give a start address and size).
@@ -149,6 +152,14 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 - **Wakeup** — send CAN wakeup frames.
 - **Test** — a quick connectivity check.
 
+**Checksum** — open a full 2 MB P1 ME9.0 `.bin`, check both checksum tables
+(the code table at `0x0A0000` and the calibration table inside the maps, found
+by its shape), and save a corrected copy under a new name. It refuses to save
+if anything other than the checksum fields would change, or if it can't find
+both tables. File only: nothing is sent to the car. (Method: 16-byte big-endian
+entries `start, end (inclusive), sum, ~sum`; sum = 32-bit total of 16-bit
+big-endian words. Calibration-table addresses are file offset + `0x400000`.)
+
 **Logger** — the full logger from your v1.5.0 UI:
 - A **Parameters** table with every column (On/Name/Live/Min-Max/Unit/Address/
   Size/Bitmask/Signed/Inverse/Factor/Offset/Comment). Click the **On** cell to
@@ -163,7 +174,7 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't
 harm an ECU. **Flash** is the only one that writes; it checks the file and asks
-before doing anything, and can read a backup first if you tick the box.
+before doing anything, and refuses a P1 ME9.0 file whose checksums are wrong.
 
 ### Keeping NoDiCE up to date
 
@@ -236,7 +247,7 @@ Min/Max, Connect/Disconnect, CSV recording), plus a one-click **Check for
 Updates** button.
 
 What's wired up: Connection (detect/identify), Logger (register + live values +
-CSV), Read/dump, Flash (with auto-backup + confirm), Wakeup, Test. The byte-level
+CSV), Read/dump, Flash (with checksum check + confirm), Checksum, Wakeup, Test. The byte-level
 pieces (D2 framing, VBF parsing, value scaling, request/response) are covered by
 tests that pass. The updater's GitHub check/pull logic was verified against the
 live repo.

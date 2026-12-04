@@ -17,6 +17,7 @@ DEFAULTS = {
     "pins": "",
     "ecu": "",
     "sort": SORT_USED,
+    "flash_warning": True,   # the "Flashing failures can happen" popup
     "usage": {"device": {}, "pins": {}, "ecu": {}},
 }
 

@@ -21,7 +21,7 @@ import csv
 import os
 import time
 
-from . import j2534
+from . import checksums, j2534
 from .platforms import p1
 from .protocols import d2
 from .logging_params import load_parameters
@@ -491,7 +491,8 @@ def _me9_plan(firmware_path, base_address):
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
     """Check a flash before anything touches the car.
 
-    Returns {"bytes", "regions", "me9"}; raises ValueError in plain English
+    Returns {"bytes", "regions", "me9", "checksum"} ("checksum" is the
+    checksums.check() report for a P1 ME9.0 .bin, else None); raises ValueError in plain English
     if the file can't be flashed with this bootloader.
     """
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
@@ -500,9 +501,13 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
         chunks = _me9_plan(firmware_path, base_address)
     else:
         chunks = load_firmware(firmware_path, base_address=base_address).chunks
-    return {"bytes": sum(len(d) for _, d in chunks),
+    plan = {"bytes": sum(len(d) for _, d in chunks),
             "regions": [(a, a + len(d)) for a, d in chunks],
-            "me9": _is_me9_sbl(sbl)}
+            "me9": _is_me9_sbl(sbl), "checksum": None}
+    if plan["me9"] and load_firmware(firmware_path, base_address=base_address).source == "bin":
+        with open(firmware_path, "rb") as fh:
+            plan["checksum"] = checksums.check(fh.read())
+    return plan
 
 
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
