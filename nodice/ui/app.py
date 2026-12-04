@@ -1300,7 +1300,7 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
-        if not self._read_time_ok(total):
+        if not self._read_time_ok(total, fast=fast):
             self._status("Read not started."); return
         if not self._battery_ok_to_start("read"):
             self._status("Read not started."); return
@@ -1483,12 +1483,15 @@ class NoDiceApp(ctk.CTk):
     def _vbatt_dialog_closed(self):
         self._vbatt_dialog = None
 
-    def _read_time_ok(self, nbytes):
+    def _read_time_ok(self, nbytes, fast=False):
         """Before every read: say it's long (with a measured time where we have one)
         and strongly recommend a battery charger."""
         plat = self.selected_platform()
-        mins = platforms.estimate_read_minutes(plat, nbytes)
-        if mins is not None:
+        mins = None if fast else platforms.estimate_read_minutes(plat, nbytes)
+        if fast:
+            took = ("NoDiCE's fast loader should read the whole ECU in a few minutes, but it hasn't "
+                    "been timed on a real car yet, so it may take longer.")
+        elif mins is not None:
             took = (f"On {plat} this read takes about {mins} minutes"
                     + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
                        if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
