@@ -109,7 +109,14 @@ int hal_can_rx(uint8_t out[8])
     if (queued == 0) fill(1);
     else fill(0);
     if (queued == 0) return 0;
-    if (reorder && queued > 1) pick = rand() % queued;
+    /* Out of order, but never starving a frame: the real hardware layer reads
+       its 13 buffers round-robin, so a frame waits at most one round. */
+    if (reorder && queued > 1) {
+        static int oldest_skipped;
+        pick = rand() % queued;
+        if (pick != 0 && ++oldest_skipped > MAILBOXES) pick = 0;
+        if (pick == 0) oldest_skipped = 0;
+    }
     memcpy(out, queue[pick], 8);
     memmove(queue[pick], queue[pick + 1], (size_t)(queued - pick - 1) * 8);
     queued--;
