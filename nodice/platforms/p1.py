@@ -47,7 +47,17 @@ PIN_CHOICES = [
 ]
 
 
-def open_d2_channel(library, pass_all=False, pins=PINS_DEFAULT):
+# CAN speeds a J2534 adapter accepts for CAN. The old UI also listed 57600,
+# 38400, 19200 and 9600, but those are K-line speeds: CAN can't run at them.
+CAN_BAUDRATES = (500000, 250000, 125000)
+
+
+def sample_point_for(baud):
+    """Bit sample point the old tool used: 80% at 500k, 68% otherwise."""
+    return BIT_SAMPLE_POINT if int(baud) == 500000 else 68
+
+
+def open_d2_channel(library, pass_all=False, pins=PINS_DEFAULT, baudrate=None):
     """Connect a D2 (raw 29-bit CAN) channel on an opened J2534 adapter.
 
     `library` is an opened `j2534.J2534Library`. Returns (channel, CanChannel).
@@ -58,22 +68,26 @@ def open_d2_channel(library, pass_all=False, pins=PINS_DEFAULT):
 
     `pins` optionally selects which OBD pins the adapter's CAN uses (for the
     dual-CAN adapter); None keeps the adapter default.
+
+    `baudrate` is the HS bus speed in bit/s; None means P1's 500000.
     """
+    baud = int(baudrate or BAUDRATE)
+    sample_point = sample_point_for(baud)
     if pins is None:
         # Exactly what the old tool did for P1 at 500k: plain CAN, adapter's
         # default pins (6+14 on the OBD port).
-        channel = library.connect(PROTOCOL, c.CAN_29BIT_ID, BAUDRATE)
+        channel = library.connect(PROTOCOL, c.CAN_29BIT_ID, baud)
     else:
         # Non-default pins need the pin-switched protocol; J1962_PINS isn't
         # valid on plain CAN. Same order as the old tool's CAN_PS path: pick
         # the pins first, then the bus parameters.
-        channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, BAUDRATE)
+        channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, baud)
         channel.set_config([(c.J1962_PINS, pins)])
     # Port of setupChannelParameters(): data rate, loopback off, sample point.
     channel.set_config([
-        (c.DATA_RATE, BAUDRATE),
+        (c.DATA_RATE, baud),
         (c.LOOPBACK, 0),
-        (c.BIT_SAMPLE_POINT, BIT_SAMPLE_POINT),
+        (c.BIT_SAMPLE_POINT, sample_point),
     ])
     if pass_all:
         channel.start_pass_filter([0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00])

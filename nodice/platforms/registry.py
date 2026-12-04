@@ -15,6 +15,15 @@ SUPPORTED = {"P1"}
 BUILTIN_A2L = {"P1"}
 
 
+# HS CAN speed each platform's ECM normally talks at ("Default" in the
+# CAN Baud Rate dropdown). P2_250 and P80 use 250k; the rest 500k.
+DEFAULT_BAUD = {"P2_250": 250000, "P80": 250000}
+
+
+def default_baud(platform):
+    return DEFAULT_BAUD.get(platform, 500000)
+
+
 def supported(platform):
     return platform in SUPPORTED
 

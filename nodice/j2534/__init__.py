@@ -12,6 +12,7 @@ around the J2534 v04.04 API.
 from .errors import J2534Error
 from .registry import InstalledDevice, list_installed_devices
 from .api import J2534Library, J2534Channel
+from . import shared
 
 __all__ = [
     "J2534Error",
@@ -19,4 +20,5 @@ __all__ = [
     "list_installed_devices",
     "J2534Library",
     "J2534Channel",
+    "shared",
 ]

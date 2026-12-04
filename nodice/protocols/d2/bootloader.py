@@ -295,8 +295,16 @@ def verify_me9(channel, ecu_id, write_offset, data, on_status=None, timeout_ms=2
                 f"Verify failed for 0x{start:X}-0x{end - 1:X}: the flash doesn't match the file")
 
 
-def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_timeout_ms=20000):
-    """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk."""
+def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_timeout_ms=20000,
+              pause_point=None):
+    """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk.
+
+    `pause_point()` runs between batches, after the SBL has finished the
+    previous one; it may block (user pressed Pause). The SBL has no idle
+    timeout -- its main loop just waits and feeds its watchdog -- and each
+    A8 frame carries its own bytes for the next address, so carrying on
+    later is the same as carrying on now.
+    """
     progress_cb = progress_cb or (lambda n: None)
     for write_offset, data in chunks:
         set_address(channel, ecu_id, write_offset, on_status)
@@ -305,6 +313,8 @@ def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_
             channel.send_many(batch, 50000)
             _drain_flow(channel, ecu_id)
             progress_cb(sum(f.data[1] - 0xA8 for f in batch))
+            if pause_point is not None:
+                pause_point()
         verify_me9(channel, ecu_id, write_offset, data, on_status, verify_timeout_ms)
 
 

@@ -226,6 +226,30 @@ step it belongs to, in `%LOCALAPPDATA%\NoDiCE\can-logs` (newest 20 kept).
 Settings → **CAN traffic logs** shows them, opens the folder, or turns
 recording off. Send one along when a read or flash fails.
 
+## Battery voltage
+
+The battery voltage the adapter sees on the OBD port is shown at the bottom of
+the left sidebar on every page (green good, amber okay, red low; `--` when no
+adapter is connected). Click it for a live meter.
+
+- Starting a Read or Flash below **11.2 V** suggests connecting a charger
+  ("Ignore -RISKY" starts anyway; the button turns into "Close" once the
+  voltage is back up).
+- If it drops below 11.2 V during a Read or Flash, the meter pops up. **Pause**
+  stops between write blocks (the ME9 bootloader has no idle timeout, so it
+  just waits) while you connect power; **Resume** carries on.
+- The reading shares the adapter with the running job, one driver call at a
+  time, every 2 seconds, so it never interrupts a job.
+
+## CAN Baud Rate
+
+Connection → CAN Baud Rate: "Default (platform)" (500000 on P1) or 500000 /
+250000 / 125000. The old command-line flasher crashed whenever a baud rate was
+typed (`-b`): it stored the number as one integer type and read it back as
+another, so only the built-in default worked. NoDiCE passes the chosen speed
+straight to the adapter. The old list's 57600/38400/19200/9600 are K-line
+speeds that CAN can't run at, so they're left out.
+
 ## How it's organised (plain overview)
 
 ```
