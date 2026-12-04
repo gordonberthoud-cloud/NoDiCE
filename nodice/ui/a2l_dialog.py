@@ -16,6 +16,7 @@ import customtkinter as ctk
 
 from .. import a2l as a2l_mod
 from .. import autoport, share, xref
+from ..platforms import registry as platforms
 from ..paths import xref_cache_dir
 from ..xref import parse_proven
 from .icon import apply_popup_icon
@@ -100,7 +101,8 @@ class ShareDialog(ctk.CTkToplevel):
 class A2LState:
     """What stays loaded between openings of the picker."""
 
-    def __init__(self):
+    def __init__(self, platform=platforms.DEFAULT):
+        self.platform = platform
         self.a2l = None
         self.a2l_path = ""
         self.master = None            # only for an A2L that isn't the built-in one
@@ -115,6 +117,34 @@ class A2LState:
     @property
     def builtin(self):
         return self.a2l_path == BUILTIN
+
+    @property
+    def builtin_allowed(self):
+        """NoDiCE's own A2L only belongs to the platforms it was made for."""
+        return self.platform in platforms.BUILTIN_A2L and autoport.available()
+
+    def saved_a2l(self, settings):
+        """This platform's remembered A2L: a path, BUILTIN, or ''."""
+        saved = (settings.get("a2l_by_platform") if settings is not None else None) or {}
+        path = saved.get(self.platform, "")
+        if not path and self.platform == platforms.DEFAULT and settings is not None:
+            path = settings.get("xref_a2l") or ""          # chosen before platforms existed (v0.3.5/6)
+        if path == BUILTIN:
+            return BUILTIN if self.builtin_allowed else ""
+        if path and os.path.isfile(path):
+            return path
+        return BUILTIN if self.builtin_allowed else ""
+
+    def load_saved_a2l(self, settings):
+        """Load this platform's A2L if one is known. True if an A2L is loaded."""
+        if self.a2l is not None:
+            return True
+        which = self.saved_a2l(settings)
+        if which == BUILTIN:
+            self.a2l, self.a2l_path = autoport.builtin_a2l(), BUILTIN
+        elif which:
+            self.a2l, self.a2l_path = a2l_mod.load(which), which
+        return self.a2l is not None
 
     def proven_pairs(self):
         """{A2L address: your address} for proven labels the A2L knows."""
@@ -180,7 +210,7 @@ class A2LPicker(ctk.CTkToplevel):
     def __init__(self, parent, state):
         super().__init__(parent)
         apply_popup_icon(self)
-        self.title("Add parameters from an A2L")
+        self.title(f"Add parameters from an A2L  ({state.platform})")
         self.geometry("1180x720")
         self._st = state
         self.result = []
@@ -192,10 +222,10 @@ class A2LPicker(ctk.CTkToplevel):
         ctk.CTkLabel(top, text="A2L:", font=ctk.CTkFont(weight="bold")).pack(side="left")
         self._a2l_lbl = ctk.CTkLabel(top, text="", text_color="gray65", anchor="w")
         self._a2l_lbl.pack(side="left", padx=10, fill="x", expand=True)
-        if autoport.available():
+        if state.builtin_allowed:
             ctk.CTkButton(top, text="Use built-in", width=100, fg_color="gray35", hover_color="gray45",
                           command=self._use_builtin_a2l).pack(side="right", padx=(6, 0))
-        ctk.CTkButton(top, text="\U0001f4c2  Load another A2L…", width=160,
+        ctk.CTkButton(top, text="\U0001f4c2  Load A2L…", width=130,
                       command=self._load_a2l).pack(side="right")
 
         port = ctk.CTkFrame(self, corner_radius=8)
@@ -280,20 +310,32 @@ class A2LPicker(ctk.CTkToplevel):
 
     # -- loading -------------------------------------------------------------------
     def _reload_last(self):
-        """Open the A2L and binaries used last time (built-in A2L by default)."""
+        """Open this platform's A2L (built-in where NoDiCE has one) and the binaries used last time."""
         st = self._settings()
-        last_a2l = (st.get("xref_a2l") if st is not None else "") or ""
         if self._st.a2l is None:
-            if last_a2l and last_a2l != BUILTIN and os.path.isfile(last_a2l):
-                self._load_a2l(last_a2l)
-            elif autoport.available():
-                self._use_builtin_a2l()
+            self._busy("Reading the A2L…")
+            try:
+                self._st.load_saved_a2l(st)
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                self._busy(f"Couldn't read the A2L: {exc}")
+            else:
+                self._busy("")
+            self._refresh_labels()
+            self._search()
         if st is None:
             return
         for attr in ("master", "target"):
             path = st.get("xref_" + attr) or ""
             if getattr(self._st, attr) is None and os.path.isfile(path):
                 self._load_bin(attr, path)
+
+    def _remember_a2l(self, which):
+        st = self._settings()
+        if st is None:
+            return
+        saved = dict(st.get("a2l_by_platform") or {})
+        saved[self._st.platform] = which
+        self._remember("a2l_by_platform", saved)
 
     def _use_builtin_a2l(self):
         self._busy("Reading the built-in A2L…")
@@ -303,7 +345,7 @@ class A2LPicker(ctk.CTkToplevel):
             self._busy(f"Couldn't read the built-in A2L: {exc}")
             return
         self._st.a2l_path = BUILTIN
-        self._remember("xref_a2l", BUILTIN)
+        self._remember_a2l(BUILTIN)
         self._busy("")
         self._refresh_labels()
         self._search()
@@ -316,7 +358,7 @@ class A2LPicker(ctk.CTkToplevel):
         try:
             self._st.a2l = a2l_mod.load(path)
             self._st.a2l_path = path
-            self._remember("xref_a2l", path)
+            self._remember_a2l(path)
         except Exception as exc:  # noqa: BLE001 - shown to the user
             self._busy(f"Couldn't read that A2L: {exc}")
             return
@@ -386,7 +428,8 @@ class A2LPicker(ctk.CTkToplevel):
             name = BUILTIN if s.builtin else os.path.basename(s.a2l_path)
             self._a2l_lbl.configure(text=f"{name}  -  {len(a.measurements):,} RAM labels")
         else:
-            self._a2l_lbl.configure(text="No A2L loaded yet.")
+            self._a2l_lbl.configure(text=f"No A2L for {s.platform} yet. Use Load A2L… to add one; "
+                                         "NoDiCE remembers it for this platform.")
         if s.builtin:
             note = ("Load your own .bin and NoDiCE finds each label in it by matching the code that uses it, "
                     "against its built-in Ford (this A2L's own software) and Volvo P010BC00 masters. "
@@ -410,6 +453,7 @@ class A2LPicker(ctk.CTkToplevel):
             self._master_reset.grid()
         else:
             self._master_lbl.configure(text="built-in: Ford P050F100 + Volvo P010BC00" if s.builtin else
+                                       "" if s.a2l is None else
                                        "needed: the binary this A2L was made for")
             self._master_reset.grid_remove()
         if s.a2l and s.master is not None and s.a2l.epk:

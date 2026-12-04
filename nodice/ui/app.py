@@ -28,6 +28,7 @@ from .. import checksums
 from .. import operations
 from .. import updater
 from ..platforms import p1
+from ..platforms import registry as platforms
 from .. import power
 from ..j2534 import J2534Error
 from ..j2534.dllinfo import process_bits
@@ -165,11 +166,14 @@ class NoDiceApp(ctk.CTk):
         self.device_var = tk.StringVar()
         self.pins_var = tk.StringVar(value=saved_pins if saved_pins in pin_labels else pin_labels[0])
         self.ecu_var = tk.StringVar(value=saved_ecu if saved_ecu in ecu_labels else ecu_labels[0])
+        saved_plat = self.settings.get("platform")
+        self.platform_var = tk.StringVar(value=saved_plat if saved_plat in platforms.PLATFORMS else platforms.DEFAULT)
         self.sort_var = tk.StringVar(value="Most used" if self.settings.get("sort") == SORT_USED else "A–Z")
 
         self._build()
         self._refresh_devices()
-        for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu")):
+        for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu"),
+                         (self.platform_var, "platform")):
             var.trace_add("write", lambda *_a, v=var, k=key: self._remember(k, v.get()))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(120, self._drain)
@@ -304,7 +308,7 @@ class NoDiceApp(ctk.CTk):
         self.frames["connection"] = f
         ctk.CTkLabel(f, text="Connection Settings",
                      font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Adapter, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
+        ctk.CTkLabel(f, text="Adapter, car platform, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
                      text_color="gray60").pack(anchor="w", padx=18)
 
         grid = ctk.CTkFrame(f, fg_color="transparent")
@@ -312,11 +316,15 @@ class NoDiceApp(ctk.CTk):
         self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
         ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
                       command=self._refresh_devices).grid(row=0, column=2, padx=6)
-        self._pins_om = self._labeled_option(grid, 1, "CAN pins:", self.pins_var, [])
-        self._ecu_om = self._labeled_option(grid, 2, "Target ECU:", self.ecu_var, [])
-        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=3, column=0, sticky="w", padx=4, pady=6)
+        self._plat_om = self._labeled_option(grid, 1, "Car Platform:", self.platform_var, [])
+        self._plat_note = ctk.CTkLabel(grid, text="", text_color="#e5a50a", anchor="w", justify="left", wraplength=360)
+        self._plat_note.grid(row=1, column=2, sticky="w", padx=6)
+        self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
+        self._pins_om = self._labeled_option(grid, 2, "CAN pins:", self.pins_var, [])
+        self._ecu_om = self._labeled_option(grid, 3, "Target ECU:", self.ecu_var, [])
+        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=4, column=0, sticky="w", padx=4, pady=6)
         ctk.CTkSegmentedButton(grid, values=["Most used", "A–Z"], variable=self.sort_var,
-                               command=self._on_sort_change).grid(row=3, column=1, sticky="w", padx=4, pady=6)
+                               command=self._on_sort_change).grid(row=4, column=1, sticky="w", padx=4, pady=6)
         grid.columnconfigure(1, weight=1)
         self._apply_sort()
 
@@ -348,15 +356,36 @@ class NoDiceApp(ctk.CTk):
         self._dev_om.configure(values=st.sort_labels("device", [d.label for d in self.devices]) or [""])
         self._pins_om.configure(values=st.sort_labels("pins", [t for t, _ in p1.PIN_CHOICES]))
         self._ecu_om.configure(values=st.sort_labels("ecu", [t for t, _ in ECU_PRESETS]))
+        self._plat_om.configure(values=st.sort_labels("platform", platforms.PLATFORMS))
 
     def _count_use(self):
         """Called when an action actually uses the current choices."""
         self.settings.count_use("device", self.device_var.get())
         self.settings.count_use("pins", self.pins_var.get())
         self.settings.count_use("ecu", self.ecu_var.get())
+        self.settings.count_use("platform", self.platform_var.get())
         self.settings.save()
         if self.settings.get("sort") == SORT_USED:
             self._apply_sort()
+
+    def selected_platform(self):
+        return self.platform_var.get() or platforms.DEFAULT
+
+    def _on_platform_change(self):
+        plat = self.selected_platform()
+        self._plat_note.configure(text="" if platforms.supported(plat) else
+                                  "Not supported yet: car actions only work on P1. The CAN tab works on any car.")
+        st = getattr(self, "_a2l_state", None)
+        if st is not None and st.platform != plat:
+            self._a2l_state = A2LState(plat)      # each platform has its own A2L
+
+    def _platform_ok(self):
+        """Car actions only for supported platforms; say so plainly otherwise."""
+        plat = self.selected_platform()
+        if platforms.supported(plat):
+            return True
+        messagebox.showinfo(f"{plat} isn't supported yet", parent=self, message=platforms.unsupported_message(plat))
+        return False
 
     def _can_tab_connected(self):
         """The CAN tab holds the adapter open; say so instead of failing."""
@@ -378,6 +407,7 @@ class NoDiceApp(ctk.CTk):
         self.settings.set("device", self.device_var.get())
         self.settings.set("pins", self.pins_var.get())
         self.settings.set("ecu", self.ecu_var.get())
+        self.settings.set("platform", self.platform_var.get())
         self.settings.save()
         self.destroy()
 
@@ -835,7 +865,7 @@ class NoDiceApp(ctk.CTk):
     def _post(self, kind, payload=None):
         self.events.put((kind, payload))
 
-    def _run(self, fn, log="flasher"):
+    def _run(self, fn, log="flasher", car=True):
         """Run `fn` on a worker thread. Errors go to the Output box of the tab
         that started it (`log` = "conn" | "flasher" | "live"). Returns False if
         it couldn't start."""
@@ -844,6 +874,8 @@ class NoDiceApp(ctk.CTk):
         if self.selected_device() is None:
             self._status("No adapter selected (Connection tab → Refresh)."); return False
         if self._can_tab_connected():
+            return False
+        if car and not self._platform_ok():
             return False
         if self._connected:
             # The Logger holds the adapter open; a second open fails instantly.
@@ -956,7 +988,7 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("conn", f"    driver:    {info['driver']}"))
                 self._post("log", ("conn", f"    J2534 API: {info['api']}"))
             self._post("status", "Adapter opened.")
-        if not self._run(work, log="conn"):
+        if not self._run(work, log="conn", car=False):
             return
         drv_bits = f"{device.bits}-bit" if device.bits else "unknown bitness"
         self._log(self.conn_log, f"Opening {device.name} ...")
@@ -1248,8 +1280,8 @@ class NoDiceApp(ctk.CTk):
     def _add_from_a2l(self):
         if self._params_locked():
             return
-        if not hasattr(self, "_a2l_state"):
-            self._a2l_state = A2LState()
+        if getattr(self, "_a2l_state", None) is None or self._a2l_state.platform != self.selected_platform():
+            self._a2l_state = A2LState(self.selected_platform())
         picked = A2LPicker(self, self._a2l_state).show()
         if picked:
             self.params.extend(picked); self._refill_tree()
@@ -1267,13 +1299,18 @@ class NoDiceApp(ctk.CTk):
             return
         if not self.params:
             self._status("Load or add some parameters first."); return
-        from .. import autoport, xref as xref_mod
-        st = getattr(self, "_a2l_state", None) or A2LState()
+        from .. import xref as xref_mod
+        st = getattr(self, "_a2l_state", None)
+        if st is None or st.platform != self.selected_platform():
+            st = A2LState(self.selected_platform())
         self._a2l_state = st
-        if st.a2l is None:
-            if not autoport.available():
-                self._status("No A2L available: use Add from A2L… to load one first."); return
-            st.a2l, st.a2l_path = autoport.builtin_a2l(), autoport.BUILTIN_A2L_NAME
+        try:
+            has_a2l = st.load_saved_a2l(self.settings)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            self._status(f"Couldn't read this platform's A2L: {exc}"); return
+        if not has_a2l:
+            self._status(f"No A2L for {st.platform} yet: add one with Add from A2L… → Load A2L…, "
+                         "then labels can be matched."); return
         if not st.proven:
             saved = self.settings.get("xref_proven")
             if isinstance(saved, dict):
@@ -1454,6 +1491,8 @@ class NoDiceApp(ctk.CTk):
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
         if self._can_tab_connected():
+            return
+        if not self._platform_ok():
             return
         self._count_use()
         self._logger_stop.clear()
