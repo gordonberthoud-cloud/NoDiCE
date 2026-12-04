@@ -143,6 +143,7 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = None
         self._connected = False
         self._recording = False
+        self._matching = False
         self._csv_active = None          # temp session file while recording
         self._log_temp_files = []        # recorded sessions not yet saved
         self._log_session_n = 0
@@ -744,6 +745,7 @@ class NoDiceApp(ctk.CTk):
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
         ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
         ctk.CTkButton(act, text="\U0001f50e  Add from A2L…", width=140, command=self._add_from_a2l).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(act, text="\U0001f517  Match to A2L…", width=140, command=self._match_to_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
@@ -1241,6 +1243,112 @@ class NoDiceApp(ctk.CTk):
         if picked:
             self.params.extend(picked); self._refill_tree()
             self._status(f"Added {len(picked)} parameter(s) from the A2L.")
+
+    def _match_to_a2l(self):
+        """Look up every loaded label by name in the A2L and find it in your .bin.
+
+        Labels the A2L doesn't have are yours: they're marked "manual" and left
+        exactly as they are."""
+        if self._params_locked() or self._matching:
+            return
+        if not self.params:
+            self._status("Load or add some parameters first."); return
+        from .. import autoport, xref as xref_mod
+        st = getattr(self, "_a2l_state", None) or A2LState()
+        self._a2l_state = st
+        if st.a2l is None:
+            if not autoport.available():
+                self._status("No A2L available: use Add from A2L… to load one first."); return
+            st.a2l, st.a2l_path = autoport.builtin_a2l(), autoport.BUILTIN_A2L_NAME
+        if not st.proven:
+            saved = self.settings.get("xref_proven")
+            if isinstance(saved, dict):
+                st.proven, _bad = xref_mod.parse_proven("\n".join(f"{k} {v}" for k, v in saved.items()))
+        if st.target is None:
+            path = self.settings.get("xref_target") or ""
+            if not os.path.isfile(path):
+                messagebox.showinfo("Your .bin", parent=self,
+                                    message="Pick a read of YOUR ECU (.bin). NoDiCE looks up each label by name "
+                                            "in the A2L and finds where it lives in your software.")
+                path = self._ask_open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
+                if not path:
+                    return
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError as exc:
+                self._status(f"Couldn't read that binary: {exc}"); return
+            st.target, st.target_path, st.target_data = xref_mod.Binary(data[:0x200000]), path, data
+            self._remember("xref_target", path)
+        if st.engine() is None:
+            self._status("This A2L needs its master .bin: set it in Add from A2L… first."); return
+        self._matching = True
+        box = {"done": False, "error": None, "msg": "Finding labels in your binary…"}
+
+        def work():
+            try:
+                if not st.engine().prepared:
+                    st.prepare(lambda m: box.update(msg=m + " (about 30 s, only the first time)"))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                box["error"] = exc
+            finally:
+                box["done"] = True
+
+        def poll():
+            self._status(box["msg"])
+            if not box["done"]:
+                self.after(300, poll); return
+            self._matching = False
+            if box["error"] is not None:
+                self._status(f"Finding labels failed: {box['error']}"); return
+            self._apply_a2l_matches(st)
+        threading.Thread(target=work, daemon=True).start()
+        poll()
+
+    def _apply_a2l_matches(self, st):
+        found, differ, missing, manual = [], [], [], 0
+        for prm in self.params:
+            m = st.a2l.get(prm.name)
+            if m is None:
+                prm.match, prm.source_addr = "manual", None
+                manual += 1
+                continue
+            res = st.find(m)
+            if res["address"] is None:
+                missing.append(prm.name)
+                prm.source_addr = m.address
+                continue
+            found.append((prm, m, res))
+            if res["address"] != prm.addr:
+                differ.append((prm, res))
+        use_found = True
+        if differ:
+            sample = "\n".join(f"  {p.name}: yours 0x{p.addr:06X}, found 0x{r['address']:06X} ({r['match']})"
+                               for p, r in differ[:8]) + ("\n  …" if len(differ) > 8 else "")
+            use_found = messagebox.askyesno(
+                "Use the found addresses?", parent=self,
+                message=f"{len(differ)} label(s) in your list have a different address than NoDiCE found:\n\n"
+                        f"{sample}\n\nYes: use the found addresses.\n"
+                        "No: keep your addresses (they're marked \"edited\").")
+        changed = 0
+        for prm, m, res in found:
+            prm.source_addr = m.address
+            if res["address"] == prm.addr:
+                prm.match = res["match"]
+            elif use_found:
+                prm.addr, prm.match = res["address"], res["match"]
+                changed += 1
+            else:
+                prm.match = "edited"
+        self._refill_tree()
+        text = f"Matched {len(found)} label(s) to the A2L"
+        if changed:
+            text += f", {changed} address(es) updated"
+        if missing:
+            text += f"; {len(missing)} not found in your .bin (kept as they were)"
+        if manual:
+            text += f"; {manual} not in the A2L (kept, marked manual)"
+        self._status(text + ". Save the .ecu to keep it.")
 
     def _edit_param(self):
         sel = self.tree.selection()
