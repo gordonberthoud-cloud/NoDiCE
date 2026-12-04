@@ -67,7 +67,9 @@ class Measurement:
         if self.array_size > 1 and index is None:
             note = (note + " " if note else "") + f"[first of {self.array_size} values]"
         elif index is not None:
-            note = (note + " " if note else "") + f"[value {index} of {self.array_size}]"
+            cyl = cylinder_note(self, index)
+            note = (note + " " if note else "") + (f"[{self.name}[{index}]: {cyl}]" if cyl
+                                                   else f"[value {index} of {self.array_size}]")
         if not self.scaled:
             note = (note + " " if note else "") + "[raw value: scaling not linear]"
         offset = (index or 0) * self.size
@@ -268,3 +270,26 @@ def split_index(name):
     """'wkr[3]' -> ('wkr', 3); 'nmot' -> ('nmot', None)."""
     m = _INDEXED.match(name or "")
     return (m.group(1), int(m.group(2))) if m else (name, None)
+
+
+# Firing orders of the engines per cylinder count. Bosch per-cylinder arrays
+# are counted in firing order, so value [i] belongs to FIRING_ORDER[n][i].
+# Volvo 5-cyl (P1 etc.) 1-2-4-5-3, inline-4 1-3-4-2, Volvo inline-6 1-5-3-6-2-4.
+FIRING_ORDER = {4: (1, 3, 4, 2), 5: (1, 2, 4, 5, 3), 6: (1, 5, 3, 6, 2, 4)}
+_PER_CYL = re.compile(r"cyl|zyl", re.I)
+
+
+def cylinder_for(m, index):
+    """Physical cylinder for value `index` of a per-cylinder array label, or None."""
+    order = FIRING_ORDER.get(m.array_size)
+    if index is None or order is None or not _PER_CYL.search(m.description or ""):
+        return None
+    return order[index] if 0 <= index < len(order) else None
+
+
+def cylinder_note(m, index):
+    cyl = cylinder_for(m, index)
+    if cyl is None:
+        return ""
+    order = "-".join(str(c) for c in FIRING_ORDER[m.array_size])
+    return f"cylinder {cyl} (firing order {order}, assumed)"

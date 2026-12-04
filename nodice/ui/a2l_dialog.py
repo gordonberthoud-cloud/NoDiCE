@@ -77,9 +77,10 @@ class ArrayDialog(ctk.CTkToplevel):
         hint = (f"{m.description}\n\nEach one is {m.size} byte{'s' if m.size > 1 else ''}, one after the other: "
                 f"{m.name}[0] is at the label's address, {m.name}[1] is {m.size} byte{'s' if m.size > 1 else ''} "
                 "later, and so on. They all use the same scaling.")
-        if n in (4, 5, 6, 8):
-            hint += ("\n\nPer-cylinder values in Bosch software are usually counted in firing order, "
-                     "so [0] is the first cylinder to fire (cylinder 1), [1] the next one to fire, and so on.")
+        if a2l_mod.cylinder_for(m, 0) is not None:
+            order = "-".join(str(c) for c in a2l_mod.FIRING_ORDER[n])
+            hint += (f"\n\nBosch counts per-cylinder values in firing order ({order} assumed), so each "
+                     "box shows the physical cylinder too. The cylinder is added to each row's description.")
         ctk.CTkLabel(self, text=hint, wraplength=470, justify="left", anchor="w",
                      text_color="gray70").pack(fill="x", padx=18)
         grid = ctk.CTkFrame(self, fg_color="transparent")
@@ -89,7 +90,9 @@ class ArrayDialog(ctk.CTkToplevel):
         for i in range(min(n, 64)):
             v = tk.BooleanVar(value=True)
             self._vars.append(v)
-            ctk.CTkCheckBox(grid, text=f"{m.name}[{i}]", variable=v, width=110).grid(
+            cyl = a2l_mod.cylinder_for(m, i)
+            ctk.CTkCheckBox(grid, text=f"{m.name}[{i}]" + (f"  cyl {cyl}" if cyl else ""), variable=v,
+                            width=110).grid(
                 row=i // cols, column=i % cols, sticky="w", padx=4, pady=3)
         if n > 64:
             ctk.CTkLabel(self, text=f"(only the first 64 of {n} are offered)", text_color="gray60").pack(anchor="w", padx=18)

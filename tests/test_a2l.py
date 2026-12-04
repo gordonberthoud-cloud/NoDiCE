@@ -186,3 +186,13 @@ class ArrayLabels(unittest.TestCase):
         from nodice.a2l import split_index
         self.assertEqual(split_index("wkr[4]"), ("wkr", 4))
         self.assertEqual(split_index("nmot_w"), ("nmot_w", None))
+
+
+class CylinderNotes(unittest.TestCase):
+    def test_five_cylinder_firing_order(self):
+        from nodice import a2l
+        A = a2l.parse(ArrayLabels.TEXT)
+        wkr = A.get("wkr")
+        self.assertEqual([a2l.cylinder_for(wkr, i) for i in range(5)], [1, 2, 4, 5, 3])
+        self.assertIn("wkr[2]: cylinder 4 (firing order 1-2-4-5-3, assumed)", wkr.to_parameter(2).description)
+        self.assertIsNone(a2l.cylinder_for(A.get("tab"), 0))   # not per-cylinder
