@@ -24,6 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 
 from .. import __version__
+from .. import checksums
 from .. import operations
 from .. import updater
 from ..platforms import p1
@@ -34,6 +35,8 @@ from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
+from .a2l_dialog import A2LPicker, A2LState
+from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
@@ -47,7 +50,8 @@ ECU_PRESETS = [
 ]
 
 
-from ..paths import error_log_path, log_dir, default_datalog_folder, open_in_explorer  # noqa: E402
+from ..can import traffic  # noqa: E402
+from ..paths import can_log_dir, error_log_path, log_dir, default_datalog_folder, open_in_explorer, temp_log_dir  # noqa: E402
 
 DEFAULT_LOG_FOLDER = default_datalog_folder()
 
@@ -92,6 +96,22 @@ def _set_windows_app_id():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoDiCE.VolvoTool")
     except Exception:
         pass
+
+
+PIN_STATUS_TEXT = (
+    "What it would do: find a module's security PIN by trying codes one after another.\n\n"
+    "Why it's switched off: P1 cars talk \"D2\", which has no standard way to send a PIN. "
+    "The old VolvoTools CLI never actually built this for D2. Its PIN step sent nothing and "
+    "always answered \"wrong\", so on a P1 every attempt just waited out a 30-second timeout, "
+    "whatever address you picked. Only its version for newer (UDS) Volvos was real.\n\n"
+    "Good to know:\n"
+    "  \u2022  You don't need a PIN to read, log or flash the engine ECU on a P1. Your reads "
+    "already worked without one.\n"
+    "  \u2022  On these cars the immobiliser PIN normally lives in the CEM (central module), "
+    "not the engine ECU.\n\n"
+    "To build it for real we'd need a capture of a working PIN exchange from a dealer tool "
+    "(VIDA/DiCE) on your car. Until then this button stays off so it can't waste your time."
+)
 
 
 class NoDiceApp(ctk.CTk):
@@ -192,6 +212,8 @@ class NoDiceApp(ctk.CTk):
         self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
+        self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
+        self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
         self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
@@ -203,6 +225,10 @@ class NoDiceApp(ctk.CTk):
         self._build_connection()
         self._build_flasher()
         self._build_logger()
+        self._build_checksum()
+        from .canbus_page import CanBusPage
+        self.canbus = CanBusPage(self._view, self)
+        self.frames["canbus"] = self.canbus
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -330,16 +356,115 @@ class NoDiceApp(ctk.CTk):
         if self.settings.get("sort") == SORT_USED:
             self._apply_sort()
 
+    def _can_tab_connected(self):
+        """The CAN tab holds the adapter open; say so instead of failing."""
+        if getattr(self, "canbus", None) is not None and self.canbus.connected:
+            messagebox.showinfo("CAN tab is connected", parent=self,
+                                message="The CAN tab is using the adapter right now.\n\n"
+                                        "Disconnect it on the CAN page, then try again.")
+            return True
+        return False
+
     def _on_close(self):
+        if getattr(self, "canbus", None) is not None:
+            self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
         self.settings.set("pins", self.pins_var.get())
         self.settings.set("ecu", self.ecu_var.get())
         self.settings.save()
         self.destroy()
 
+    # ---- Checksum page ------------------------------------------------------
+    def _build_checksum(self):
+        f = ctk.CTkFrame(self._view, corner_radius=12)
+        self.frames["checksum"] = f
+        ctk.CTkLabel(f, text="Checksums", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        ctk.CTkLabel(f, text="Check and correct the checksums of a full 2 MB P1 ME9.0 file. "
+                     "Works on the file only; nothing is sent to the car.",
+                     text_color="gray60").pack(anchor="w", padx=18)
+        body = ctk.CTkFrame(f, fg_color="transparent")
+        body.pack(fill="x", padx=18, pady=(10, 0))
+        self.cs_file = self._file_row(body, "File (.bin):", types=[("Binary", "*.bin"), ("All files", "*.*")])
+        ctk.CTkLabel(body, text="The ECU checks two tables when it starts: the code table at 0x0A0000 and the "
+                     "calibration table inside the maps. Edited maps need both corrected, or the car "
+                     "won't start. Your original file is never changed: corrections go to a new file.",
+                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(anchor="w", pady=8)
+        ctk.CTkButton(row, text="\U0001f50d  Check", command=self._on_cs_check).pack(side="left")
+        ctk.CTkButton(row, text="\U0001f4be  Save corrected copy…", fg_color=theme.GREEN,
+                      hover_color=theme.GREEN_HOVER, command=self._on_cs_fix).pack(side="left", padx=8)
+        self.cs_log = self._log_box(f)
+
+    def _cs_load(self):
+        path = self.cs_file.get().strip()
+        if not path:
+            self._status("Choose a .bin file (Checksum page)."); return None, None
+        try:
+            with open(path, "rb") as fh:
+                return path, fh.read()
+        except OSError as exc:
+            self._log(self.cs_log, f"Couldn't open the file: {exc}"); return None, None
+
+    def _cs_report(self, path, data):
+        res = checksums.check(data)
+        self._log(self.cs_log, f"\n{os.path.basename(path)}  ({len(data):,} bytes)")
+        if res["problem"]:
+            self._log(self.cs_log, "  " + res["problem"])
+            self._status("Checksums not checked."); return res
+        for b in res["blocks"]:
+            self._log(self.cs_log, "  " + b.describe())
+        code = sum(1 for b in res["blocks"] if b.table == "code")
+        cal = len(res["blocks"]) - code
+        bad = sum(1 for b in res["blocks"] if not b.ok)
+        summary = (f"{code} code + {cal} calibration blocks: "
+                   + ("ALL OK" if not bad else f"{bad} WRONG -- save a corrected copy before flashing"))
+        self._log(self.cs_log, "  " + summary)
+        self._status(summary)
+        return res
+
+    def _on_cs_check(self):
+        path, data = self._cs_load()
+        if data is not None:
+            self._cs_report(path, data)
+
+    def _on_cs_fix(self):
+        path, data = self._cs_load()
+        if data is None:
+            return
+        res = self._cs_report(path, data)
+        if res["problem"]:
+            return
+        if res["ok"]:
+            self._log(self.cs_log, "  Nothing to correct.")
+            return
+        try:
+            fixed = checksums.correct(data)
+        except ValueError as exc:
+            self._log(self.cs_log, f"  {exc}"); self._status("Nothing saved."); return
+        stem, ext = os.path.splitext(os.path.basename(path))
+        out = self._ask_save(title="Save the corrected copy",
+                                           initialdir=os.path.dirname(path),
+                                           initialfile=f"{stem}_checksum{ext or '.bin'}",
+                                           defaultextension=".bin", filetypes=[("Binary", "*.bin")])
+        if not out:
+            self._status("Not saved."); return
+        if os.path.abspath(out) == os.path.abspath(path):
+            messagebox.showwarning("Pick a new name", parent=self,
+                                   message="Save the corrected copy under a new name, so your original stays as it was.")
+            return
+        try:
+            with open(out, "wb") as fh:
+                fh.write(fixed)
+        except OSError as exc:
+            self._log(self.cs_log, f"  Couldn't save: {exc}"); return
+        again = checksums.check(fixed)
+        self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
+        self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
+
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
-        f = ctk.CTkFrame(self._view, corner_radius=12)
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)   # grows as sections are added
         self.frames["settings"] = f
         ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
@@ -365,6 +490,25 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
                       command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
 
+        row = section("CAN traffic logs (Read and Flash)",
+                      "Every CAN frame sent and received during each Read and Flash, with the step it\n"
+                      f"belongs to. The newest {traffic.KEEP} are kept (a whole-flash read can be a few hundred MB):\n"
+                      + can_log_dir())
+        ctk.CTkButton(row, text="\U0001f4c4  View CAN Logs", command=self._on_can_logs).pack(side="left")
+        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
+                      command=lambda: open_in_explorer(can_log_dir())).pack(side="left", padx=8)
+        self.record_traffic_var = tk.BooleanVar(value=bool(self.settings.get("record_traffic")))
+        operations.RECORD_TRAFFIC = bool(self.record_traffic_var.get())
+        ctk.CTkSwitch(row, text="Record", variable=self.record_traffic_var,
+                      command=self._on_record_traffic).pack(side="left", padx=8)
+
+        row = section("Flash warning",
+                      "The \"Flashing failures can happen\" reminder shown when you click Flash.")
+        self.flash_warning_var = tk.BooleanVar(value=bool(self.settings.get("flash_warning")))
+        ctk.CTkSwitch(row, text="Show the warning before every flash", variable=self.flash_warning_var,
+                      command=lambda: self._remember("flash_warning", bool(self.flash_warning_var.get()))
+                      ).pack(side="left")
+
         row = section("Remembered settings",
                       "Your adapter, CAN pins, target ECU and list order are remembered here:\n"
                       + self.settings.path)
@@ -372,55 +516,169 @@ class NoDiceApp(ctk.CTk):
                       command=lambda: open_in_explorer(self.settings.path)).pack(side="left")
 
     # ---- Flasher ------------------------------------------------------------
+    READ_AREAS = (
+        ("Whole flash, both areas (2 MB file)", "whole"),
+        ("Maps only 0x1C2000-0x1DFFFF", (0x1C2000, 0x1E0000)),
+        ("Custom address and size...", "custom"),
+    )
+
     def _build_flasher(self):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["flasher"] = f
         ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Flash, read, PIN extraction, and bus utilities.", text_color="gray60").pack(anchor="w", padx=18)
+        self._flasher_sub = ctk.CTkLabel(f, text="", text_color="gray60")
+        self._flasher_sub.pack(anchor="w", padx=18)
 
-        tabs = ctk.CTkTabview(f, anchor="nw")
-        tabs.pack(fill="x", padx=14, pady=8)
-        for t in ("Flash", "Read", "PIN", "Wakeup", "Test"):
-            tabs.add(t)
+        cols = ctk.CTkFrame(f, fg_color="transparent")
+        cols.pack(fill="x", padx=14, pady=8)
+        cols.grid_columnconfigure((0, 1), weight=1, uniform="c")
 
-        fl = tabs.tab("Flash")
-        self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):")
-        self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):")
-        self.flash_base = self._entry_row(fl, "Base address (for .bin):", "0x0")
-        ctk.CTkButton(fl, text="⚡  Flash ECU  (writes — backs up first)",
+        def card(col, title, sub):
+            c = ctk.CTkFrame(cols, corner_radius=10)
+            c.grid(row=0, column=col, sticky="nsew", padx=4)
+            ctk.CTkLabel(c, text=title, font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
+            ctk.CTkLabel(c, text=sub, text_color="gray60").pack(anchor="w", padx=14)
+            return c
+
+        def row(c, label):
+            r = ctk.CTkFrame(c, fg_color="transparent")
+            r.pack(fill="x", padx=14, pady=3)
+            ctk.CTkLabel(r, text=label, width=70, anchor="w").pack(side="left")
+            return r
+
+        def file_entry(r, save, types, on_pick=None):
+            e = ctk.CTkEntry(r)
+            e.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            def browse():
+                path = (self._ask_save(filetypes=types, defaultextension=".bin") if save
+                        else self._ask_open(filetypes=types))
+                if path:
+                    e.delete(0, "end"); e.insert(0, path)
+                    if on_pick:
+                        on_pick()
+            ctk.CTkButton(r, text="Browse…", width=80, command=browse).pack(side="left")
+            return e
+
+        # Read card
+        rd = card(0, "\U0001f4d6  Read (backup)", "Safe: nothing is written to the car.")
+        r = row(rd, "Area:")
+        self.read_area_var = tk.StringVar(value=self.READ_AREAS[0][0])
+        self.read_area_om = ctk.CTkOptionMenu(r, variable=self.read_area_var, values=[t for t, _ in self.READ_AREAS],
+                                              command=lambda _v: self._on_read_area())
+        self.read_area_om.pack(side="left", fill="x", expand=True)
+        self._read_custom = ctk.CTkFrame(rd, fg_color="transparent")
+        cr = ctk.CTkFrame(self._read_custom, fg_color="transparent"); cr.pack(fill="x", padx=14, pady=3)
+        ctk.CTkLabel(cr, text="Start:", width=70, anchor="w").pack(side="left")
+        self.read_addr = ctk.CTkEntry(cr, width=110); self.read_addr.insert(0, "0x20000"); self.read_addr.pack(side="left")
+        ctk.CTkLabel(cr, text="Size:", width=40, anchor="e").pack(side="left", padx=(8, 4))
+        self.read_size = ctk.CTkEntry(cr, width=110); self.read_size.insert(0, "0x1000"); self.read_size.pack(side="left")
+        self._read_save_row = row(rd, "Save to:")
+        self.read_out = file_entry(self._read_save_row, True, [("Binary", "*.bin")])
+        self._read_btn = ctk.CTkButton(rd, text="\U0001f4d6  Read ECU", width=160, command=self._on_read)
+        self._read_btn.pack(anchor="w", padx=14, pady=(8, 12))
+
+        # Flash card
+        fl = card(1, "⚡  Flash", "Writes to the car. Checks the file first.")
+        r = row(fl, "File:")
+        self.flash_fw = file_entry(r, False, [("Firmware", "*.bin *.vbf"), ("All files", "*.*")],
+                                   on_pick=self._update_flash_file_info)
+        self.flash_fw.bind("<FocusOut>", lambda _e: self._update_flash_file_info(), add="+")
+        srow = row(fl, "Start:")
+        self.flash_start_var = tk.StringVar()
+        self._flash_start_om = ctk.CTkOptionMenu(srow, variable=self.flash_start_var, values=[""],
+                                                 command=lambda _v: self._on_start_choice())
+        self._flash_start_om.pack(side="left", fill="x", expand=True)
+        self.flash_custom = ctk.CTkEntry(srow, width=110, placeholder_text="0x1C0000")
+        self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
+        self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
+        ctk.CTkButton(fl, text="⚡  Flash ECU (writes)", width=160,
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
-                      command=self._on_flash).pack(anchor="w", pady=8)
+                      command=self._on_flash).pack(anchor="w", padx=14, pady=(8, 12))
 
-        rd = tabs.tab("Read")
-        self.read_out = self._file_row(rd, "Save to (.bin):", save=True, types=[("Binary", "*.bin")])
-        self.read_sbl = self._file_row(rd, "Bootloader SBL (.vbf, optional):")
-        ctk.CTkLabel(rd, text="Leave the SBL empty for the engine ECU: NoDiCE uses its built-in "
-                     "P1 ME9.0 bootloader. It can read 0x20000-0x1FFFFF (not 0x90000-0x9FFFF), "
-                     "one byte at a time, so start small. The CAN buses are always woken afterwards.",
-                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w")
-        self.read_addr = self._entry_row(rd, "Start address:", "0x20000")
-        self.read_size = self._entry_row(rd, "Size (bytes):", "0x1000")
-        ctk.CTkButton(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=8)
+        # Tools row + Advanced
+        tools = ctk.CTkFrame(f, fg_color="transparent")
+        tools.pack(fill="x", padx=18, pady=(2, 0))
+        ctk.CTkButton(tools, text="⏹  Stop", width=90, fg_color=theme.GREY, command=self._on_stop).pack(side="left")
+        ctk.CTkButton(tools, text="▶  Wake buses", width=120, fg_color="gray35", hover_color="gray45",
+                      command=self._on_wakeup).pack(side="left", padx=(14, 6))
+        ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color="gray35", hover_color="gray45",
+                      command=self._on_test).pack(side="left")
+        self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
+                                      border_width=1, command=self._toggle_advanced)
+        self._adv_btn.pack(side="right")
 
-        pn = tabs.tab("PIN")
-        ctk.CTkLabel(pn, text="Brute-force PIN extraction.", text_color="gray60").pack(anchor="w", pady=6)
+        self._adv = ctk.CTkFrame(f, corner_radius=10)
+        a1 = ctk.CTkFrame(self._adv, fg_color="transparent"); a1.pack(fill="x", padx=14, pady=(10, 3))
+        ctk.CTkLabel(a1, text="Own bootloader (SBL .vbf):", width=190, anchor="w").pack(side="left")
+        self.flash_sbl = file_entry(a1, False, [("VBF", "*.vbf"), ("All files", "*.*")],
+                                    on_pick=self._refresh_start_choices)
+        self.read_sbl = self.flash_sbl          # one SBL choice for both Read and Flash
+        a2 = ctk.CTkFrame(self._adv, fg_color="transparent"); a2.pack(fill="x", padx=14, pady=3)
+        ctk.CTkLabel(a2, text="Base address (for .bin):", width=190, anchor="w").pack(side="left")
+        self.flash_base = ctk.CTkEntry(a2, width=110); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
+        ctk.CTkLabel(self._adv, text="Leave these empty / 0x0 for the engine ECU: NoDiCE uses its built-in P1 ME9.0 "
+                     "bootloader. PIN extraction isn't available on P1 cars: the old tool's D2 version never "
+                     "sent anything, and no PIN is needed to read, log or flash the engine ECU.",
+                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
+        self._adv_open = False
         self.pin_down = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(pn, text="Search downward", variable=self.pin_down).pack(anchor="w")
-        ctk.CTkButton(pn, text="\U0001f511  Run PIN Extraction", fg_color=theme.PURPLE,
-                      hover_color=theme.PURPLE_HOVER, command=self._on_pin).pack(anchor="w", pady=8)
 
-        wk = tabs.tab("Wakeup")
-        ctk.CTkLabel(wk, text="Send CAN wakeup frames to restore bus activity.", text_color="gray60").pack(anchor="w", pady=6)
-        ctk.CTkButton(wk, text="▶  Send Wakeup", command=self._on_wakeup).pack(anchor="w", pady=8)
-
-        ts = tabs.tab("Test")
-        ctk.CTkLabel(ts, text="Connectivity check: wake the bus and try an identity request.", text_color="gray60").pack(anchor="w", pady=6)
-        ctk.CTkButton(ts, text="▶  Run Test", command=self._on_test).pack(anchor="w", pady=8)
-
-        ctrl = ctk.CTkFrame(f, fg_color="transparent")
-        ctrl.pack(fill="x", padx=18)
-        ctk.CTkButton(ctrl, text="⏹  Stop", fg_color=theme.GREY, command=self._on_stop).pack(side="left")
         self.flasher_log = self._log_box(f)
+        self._flash_start_choices = []
+        self.flash_sbl.bind("<FocusOut>", lambda _e: self._refresh_start_choices(), add="+")
+        self.ecu_var.trace_add("write", lambda *_a: self._refresh_start_choices())
+        self._refresh_start_choices()
+        self._on_read_area()
+
+    def _toggle_advanced(self):
+        self._adv_open = not self._adv_open
+        if self._adv_open:
+            self._adv.pack(fill="x", padx=18, pady=(8, 0), before=self.flasher_log)
+            self._adv_btn.configure(text="⚙  Advanced ▾")
+        else:
+            self._adv.pack_forget()
+            self._adv_btn.configure(text="⚙  Advanced ▸")
+
+    def _on_read_area(self):
+        if self._read_area() == "custom":
+            self._read_custom.pack(fill="x", before=self._read_save_row)
+        else:
+            self._read_custom.pack_forget()
+
+    def _read_area(self):
+        for text, value in self.READ_AREAS:
+            if text == self.read_area_var.get():
+                return value
+        return "whole"
+
+    def go_to_read(self):
+        """Used by the flash warning's "Go to Read"."""
+        self._show("flasher")
+        self.read_area_var.set(self.READ_AREAS[0][0]); self._on_read_area()
+        self.read_out.focus_set()
+
+    def _update_flash_file_info(self):
+        path = self.flash_fw.get().strip()
+        if not path:
+            self._flash_info.configure(text=""); return
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            self._flash_info.configure(text="Can't open that file.", text_color=theme.RED); return
+        if not path.lower().endswith(".bin") or len(data) != checksums.IMAGE_SIZE:
+            self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for 2 MB P1 ME9.0 .bin files.)",
+                                       text_color="gray60"); return
+        res = checksums.check(data)
+        if res["problem"]:
+            self._flash_info.configure(text="⚠  " + res["problem"], text_color="#e5a50a")
+        elif res["ok"]:
+            n = len(res["blocks"]) - res["unchecked"]
+            self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  checksums OK ({n} blocks)", text_color=theme.GREEN)
+        else:
+            bad = sum(1 for b in res["blocks"] if not b.ok and not b.unknown)
+            self._flash_info.configure(text=f"✖  {bad} checksum block(s) wrong: fix them on the Checksum page",
+                                       text_color=theme.RED)
 
     # ---- Logger -------------------------------------------------------------
     def _build_logger(self):
@@ -446,18 +704,13 @@ class NoDiceApp(ctk.CTk):
 
         bottom = ctk.CTkFrame(f, fg_color="transparent")
         bottom.pack(fill="x", padx=18, pady=(0, 10))
-        folder = ctk.CTkFrame(bottom, fg_color="transparent"); folder.pack(fill="x", pady=(0, 4))
-        ctk.CTkLabel(folder, text="Output folder:", width=100, anchor="w").pack(side="left")
-        self._log_folder = ctk.CTkEntry(folder, width=320); self._log_folder.pack(side="left", padx=4)
-        self._log_folder.insert(0, DEFAULT_LOG_FOLDER)
-        ctk.CTkButton(folder, text="Browse…", width=80, command=self._browse_log_folder).pack(side="left", padx=4)
-        ctk.CTkButton(folder, text="\U0001f4be  Save Log", width=110, command=self._save_log).pack(side="left", padx=4)
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
         self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
                                             hover_color=theme.GREEN_HOVER, command=self._start_logging)
         self._start_log_btn.pack(side="left")
         ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
                       command=self._stop_logging).pack(side="left", padx=8)
+        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, command=self._save_log).pack(side="left")
         self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • No log started", text_color="gray55")
         self._log_status.pack(side="right", padx=6)
 
@@ -479,6 +732,7 @@ class NoDiceApp(ctk.CTk):
             self.tree.heading(col, text=hdr, command=lambda c=col: self._sort_by(c))
             self.tree.column(col, width=w, minwidth=30, anchor=anchor, stretch=False)
         self.tree.tag_configure("disabled", foreground=theme.TREE_DISABLED_FG)
+        self.tree.tag_configure("match_low", foreground="#e5a50a")   # low-confidence port: check it
         vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -489,6 +743,7 @@ class NoDiceApp(ctk.CTk):
 
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
         ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
+        ctk.CTkButton(act, text="\U0001f50e  Add from A2L…", width=140, command=self._add_from_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
@@ -532,8 +787,8 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
         entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
         def browse():
-            path = (filedialog.asksaveasfilename(parent=self, filetypes=types) if save
-                    else filedialog.askopenfilename(parent=self, filetypes=types))
+            path = (self._ask_save(filetypes=types) if save
+                    else self._ask_open(filetypes=types))
             if path:
                 entry.delete(0, "end"); entry.insert(0, path)
         ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
@@ -580,6 +835,8 @@ class NoDiceApp(ctk.CTk):
             self._status("Busy -- wait for the current action to finish."); return False
         if self.selected_device() is None:
             self._status("No adapter selected (Connection tab → Refresh)."); return False
+        if self._can_tab_connected():
+            return False
         if self._connected:
             # The Logger holds the adapter open; a second open fails instantly.
             messagebox.showinfo("Logger is connected", parent=self,
@@ -744,17 +1001,31 @@ class NoDiceApp(ctk.CTk):
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         out = self.read_out.get().strip()
         if not out:
-            self._status("Choose an output file (Read tab)."); return
-        try:
-            start = int(self.read_addr.get(), 0); size = int(self.read_size.get(), 0)
-        except ValueError:
-            self._status("Start address and size must be numbers (e.g. 0x0, 0x80000)."); return
+            self._status("Choose where to save the read (Save to)."); return
+        area = self._read_area()
+        image_size = None
+        if area == "whole":
+            regions, image_size = list(p1.ME9_FLASH_REGIONS), p1.ME9_FULL_IMAGE_SIZE
+        elif area == "custom":
+            try:
+                start = int(self.read_addr.get(), 0); size = int(self.read_size.get(), 0)
+            except ValueError:
+                self._status("Start address and size must be numbers (e.g. 0x20000, 0x1000)."); return
+            regions = [(start, start + size)]
+        else:
+            regions = [area]
+        total = sum(hi - lo for lo, hi in regions)
         sbl = self.read_sbl.get().strip() or None
         def work():
-            inc = self._cb_progress(size)
-            n = operations.dump_memory(d, ecu, start, size, out, pins=p, sbl_path=sbl,
-                                       on_status=self._cb_status(), on_progress=inc, should_stop=self.stop_flag.is_set)
-            self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
+            inc = self._cb_progress(total)
+            operations.last_traffic_log = None
+            try:
+                n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
+                                            on_status=self._cb_status(), on_progress=inc,
+                                            should_stop=self.stop_flag.is_set)
+                self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
+            finally:
+                self._note_traffic_log()
         self._run(work)
 
     def _on_flash(self):
@@ -767,23 +1038,109 @@ class NoDiceApp(ctk.CTk):
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
-        backup = filedialog.asksaveasfilename(parent=self, title="Where to save the automatic backup",
-                                              defaultextension=".bin", initialfile="ecu-backup.bin",
-                                              filetypes=[("Binary", "*.bin")])
-        if not backup:
-            self._status("Flash cancelled (no backup location)."); return
-        if not messagebox.askyesno("Confirm flash", parent=self, message=f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
-                                   f"Firmware: {os.path.basename(fw)}\n"
-                                   f"Backup of overwritten regions -> {backup}\n\n"
-                                   "Sequence is ported from the old tool and UNVERIFIED on your car.\nProceed?"):
+        if self.settings.get("flash_warning"):
+            choice, dont_show = FlashWarningDialog(self).show()
+            if choice is not None and dont_show:
+                self.flash_warning_var.set(False)
+                self._remember("flash_warning", False)
+            if choice == GO_TO_READ:
+                self.go_to_read()
+                self._status("Flash cancelled -- read a backup first.")
+                return
+            if choice != PROCEED:
+                self._status("Flash cancelled."); return
+        try:
+            start = self._flash_start()
+        except ValueError as exc:
+            self._status(str(exc)); return
+        # Check the file first, so problems show up before anything is erased.
+        try:
+            plan = operations.flash_plan(ecu, fw, base, sbl, start)
+        except (ValueError, OSError) as exc:
+            messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
+            self._status("Flash not started -- see the message."); return
+        cs = plan.get("checksum")
+        if cs is not None and not cs["ok"]:
+            if cs["problem"]:
+                messagebox.showwarning("Checksums not checked", parent=self, message=(
+                    cs["problem"] + "\n\nNoDiCE won't flash a P1 ME9.0 file whose checksums it can't check."))
+            else:
+                bad = sum(1 for b in cs["blocks"] if not b.ok and not b.unknown)
+                messagebox.showwarning("Checksums are wrong", parent=self, message=(
+                    f"{bad} checksum block(s) in this file are wrong, so the car would not start.\n\n"
+                    "Open the Checksum page, check this file and save a corrected copy, "
+                    "then flash the corrected copy."))
+            self._status("Flash not started -- checksums."); return
+        backup = None
+        regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
+        warn = ("\n\nThe bootloader ERASES these areas first. If the flash stops part-way, "
+                "the ECU won't start until a flash finishes (the boot area isn't touched, so you can "
+                "simply try again)." if plan["me9"] else "")
+        if plan.get("expect_refusal"):
+            warn += ("\n\nHeads up: the stock P1 ME9.0 bootloader only erases at 0x020000 or 0x1E0000, "
+                     f"so it will most likely refuse 0x{start:X}. If it does, NoDiCE stops and tells you; "
+                     "nothing is erased.")
+        if not messagebox.askyesno("Confirm flash", parent=self, message=(
+                f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
+                f"File: {os.path.basename(fw)}\n"
+                f"Writes: {regions} (0x{plan['bytes']:X} bytes)\n"
+                + (f"Checksums: {len(cs['blocks']) - cs['unchecked']} blocks OK"
+                   + (f" ({cs['unchecked']} over unread areas not checked; flashing doesn't touch those)"
+                      if cs['unchecked'] else "") + "\n" if cs else "")
+                + f"{warn}"
+                "\n\nNot yet tested on your car. Proceed?")):
             self._status("Flash cancelled."); return
         def work():
-            inc = self._cb_progress(0)
-            res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
-                                            on_state=self._cb_status(), on_status=self._cb_status(),
-                                            on_progress=inc, should_stop=self.stop_flag.is_set)
-            self._post("log", ("flasher", f"  Flash result: {res}"))
+            inc = self._cb_progress(plan["bytes"])
+            operations.last_traffic_log = None
+            try:
+                res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
+                                                start=start, on_status=self._cb_status(),
+                                                on_progress=inc, should_stop=self.stop_flag.is_set)
+                self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
+                                              + (f", backup in {res['backup']}" if res.get("backup") else "")))
+            finally:
+                self._note_traffic_log()
         self._run(work)
+
+    def _note_traffic_log(self):
+        if operations.last_traffic_log:
+            self._post("log", ("flasher", f"  CAN traffic saved to {operations.last_traffic_log} "
+                                          "(Settings → CAN traffic logs)"))
+
+    # -- Flash start address ----------------------------------------------------
+    def _refresh_start_choices(self):
+        sbl = self.flash_sbl.get().strip() or None
+        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl) + [(p1.CUSTOM_LABEL, "custom")]
+        builtin = self._flash_start_choices[0][1] == 0x020000
+        self._flasher_sub.configure(text=f"Read a backup, then flash.  ECU 0x{self.selected_ecu():02X}  •  "
+                                         + ("built-in P1 ME9.0 bootloader" if builtin and not sbl else
+                                            "bootloader: " + (os.path.basename(sbl) if sbl else "none")))
+        labels = [t for t, _ in self._flash_start_choices]
+        self._flash_start_om.configure(values=labels)
+        if self.flash_start_var.get() not in labels:
+            self.flash_start_var.set(labels[0])
+        self._on_start_choice()
+
+    def _on_start_choice(self):
+        if self.flash_start_var.get() == p1.CUSTOM_LABEL:
+            self.flash_custom.pack(side="left", padx=4)
+        else:
+            self.flash_custom.pack_forget()
+
+    def _flash_start(self):
+        """The chosen start address (int), None for "from the file"; raises ValueError."""
+        label = self.flash_start_var.get()
+        for text, value in self._flash_start_choices:
+            if text == label and value != "custom":
+                return value
+        raw = self.flash_custom.get().strip()
+        if not raw:
+            raise ValueError("Type a custom start address (for example 0x1C0000).")
+        try:
+            return int(raw, 0)
+        except ValueError:
+            raise ValueError(f"\"{raw}\" isn't an address. Use hex like 0x1C0000.") from None
 
     def _on_stop(self):
         self.stop_flag.set(); self._status("Stopping...")
@@ -792,7 +1149,7 @@ class NoDiceApp(ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = filedialog.askopenfilename(parent=self, filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open(filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -810,7 +1167,7 @@ class NoDiceApp(ctk.CTk):
         save_parameters(self.ecu_path, self.params); self._status("Saved.")
 
     def _save_params_as(self):
-        path = filedialog.asksaveasfilename(parent=self, defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save(defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
@@ -827,8 +1184,10 @@ class NoDiceApp(ctk.CTk):
         for idx, prm in enumerate(self.params):
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
-            self.tree.insert("", "end", iid=iid, values=self._row_values(prm),
-                             tags=() if prm.enabled else ("disabled",))
+            tags = () if prm.enabled else ("disabled",)
+            if prm.enabled and prm.match in ("low", "layout", "edited"):
+                tags = ("match_low",)
+            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
 
     def _row_values(self, prm):
         live = self._live.get(prm.name, "")
@@ -837,7 +1196,9 @@ class NoDiceApp(ctk.CTk):
         return (
             "☑" if prm.enabled else "☐", prm.name,
             f"{live:.3f}" if isinstance(live, float) else live, mmtxt, prm.unit,
-            f"0x{prm.addr:X}", prm.size, f"0x{prm.bitmask:X}",
+            f"0x{prm.addr:X}",
+            f"0x{prm.source_addr:X}" if prm.source_addr is not None else "",
+            prm.match, prm.size, f"0x{prm.bitmask:X}",
             1 if prm.is_signed else 0, 1 if prm.is_inverse else 0,
             prm.factor, prm.offset, prm.description,
         )
@@ -871,6 +1232,16 @@ class NoDiceApp(ctk.CTk):
         if prm:
             self.params.append(prm); self._refill_tree()
 
+    def _add_from_a2l(self):
+        if self._params_locked():
+            return
+        if not hasattr(self, "_a2l_state"):
+            self._a2l_state = A2LState()
+        picked = A2LPicker(self, self._a2l_state).show()
+        if picked:
+            self.params.extend(picked); self._refill_tree()
+            self._status(f"Added {len(picked)} parameter(s) from the A2L.")
+
     def _edit_param(self):
         sel = self.tree.selection()
         if not sel:
@@ -901,6 +1272,8 @@ class NoDiceApp(ctk.CTk):
 
     def _sort_by(self, col):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
+                   "source": lambda p: p.source_addr if p.source_addr is not None else -1,
+                   "match": lambda p: ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "") else 9,
                    "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:
@@ -955,6 +1328,8 @@ class NoDiceApp(ctk.CTk):
             self._status("Load/enable some parameters first."); return
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
+        if self._can_tab_connected():
+            return
         self._count_use()
         self._logger_stop.clear()
         self._connected = True
@@ -985,11 +1360,11 @@ class NoDiceApp(ctk.CTk):
     # first if needed), Stop pauses, and Save Log merges every session into one
     # Datalog_NNN.csv and removes the temp files.
     def _current_log_folder(self):
-        return self._log_folder.get().strip() or DEFAULT_LOG_FOLDER
+        return self._last_dir()
 
     def _next_temp_path(self):
         self._log_session_n += 1
-        folder = self._current_log_folder()
+        folder = temp_log_dir()
         os.makedirs(folder, exist_ok=True)
         return os.path.join(folder, f"tempLog_{self._log_session_n:03d}.csv")
 
@@ -1018,7 +1393,7 @@ class NoDiceApp(ctk.CTk):
         try:
             path = self._next_temp_path()
         except OSError as exc:
-            messagebox.showerror("File error", parent=self, message=f"Could not use the output folder:\n{exc}")
+            messagebox.showerror("File error", parent=self, message=f"Could not create the temporary log file:\n{exc}")
             return
         self._log_temp_files.append(path)
         self._csv_active = path
@@ -1040,8 +1415,7 @@ class NoDiceApp(ctk.CTk):
         if not sessions:
             messagebox.showinfo("No data", parent=self, message="No log data to save yet.")
             return
-        path = filedialog.asksaveasfilename(parent=self, title="Save log as…",
-                                            initialdir=self._current_log_folder(),
+        path = self._ask_save(title="Save log as…",
                                             initialfile=self._next_datalog_name(),
                                             defaultextension=".csv",
                                             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
@@ -1062,6 +1436,15 @@ class NoDiceApp(ctk.CTk):
         self._log_save_counter += 1
         self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color="#4CAF50")
 
+    def _on_record_traffic(self):
+        on = bool(self.record_traffic_var.get())
+        operations.RECORD_TRAFFIC = on
+        self._remember("record_traffic", on)
+
+    def _on_can_logs(self):
+        from .canlog_dialog import CanLogDialog
+        CanLogDialog(self)
+
     def _on_error_log(self):
         from .errorlog_dialog import ErrorLogDialog
         ErrorLogDialog(self, error_log_path(), log_dir())
@@ -1076,10 +1459,28 @@ class NoDiceApp(ctk.CTk):
             self._status("Parameter changes apply the next time you Connect.")
         return False
 
-    def _browse_log_folder(self):
-        folder = filedialog.askdirectory(parent=self)
-        if folder:
-            self._log_folder.delete(0, "end"); self._log_folder.insert(0, folder)
+    # -- file dialogs that remember the last folder ------------------------------
+    def _last_dir(self):
+        d = self.settings.get("last_dir")
+        return d if d and os.path.isdir(d) else DEFAULT_LOG_FOLDER
+
+    def _ask(self, save, **kw):
+        kw.setdefault("initialdir", self._last_dir())
+        if save:
+            try:
+                os.makedirs(kw["initialdir"], exist_ok=True)
+            except OSError:
+                pass
+        path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=kw.pop("parent", self), **kw)
+        if path:
+            self._remember("last_dir", os.path.dirname(path))
+        return path
+
+    def _ask_open(self, **kw):
+        return self._ask(False, **kw)
+
+    def _ask_save(self, **kw):
+        return self._ask(True, **kw)
 
     def _reset_minmax(self):
         self._minmax = {}

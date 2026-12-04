@@ -1,6 +1,7 @@
 """Where NoDiCE keeps its files, the way normal Windows programs do.
 
     Error log   %LOCALAPPDATA%\\NoDiCE\\logs\\NoDiCE-errors.log
+    CAN logs    %LOCALAPPDATA%\\NoDiCE\\can-logs (every frame of each Read / Flash)
     Settings    %APPDATA%\\NoDiCE\\settings.json (+ the GitHub key)
     Data logs   Documents\\NoDiCE\\Logs        (default; you can pick another)
 
@@ -45,6 +46,21 @@ def log_dir():
 
 def error_log_path():
     return os.path.join(log_dir(), "NoDiCE-errors.log")
+
+
+def temp_log_dir():
+    """Where Start Logging keeps its sessions until Save Log (out of the user's way)."""
+    return os.path.join(local_data_dir(), "temp-logs")
+
+
+def can_log_dir():
+    """CAN traffic recorded during each Read and Flash."""
+    return os.path.join(local_data_dir(), "can-logs")
+
+
+def xref_cache_dir():
+    """Cross-reference results, one file per pair of binaries (rebuilt only if they change)."""
+    return os.path.join(local_data_dir(), "xref-cache")
 
 
 def default_datalog_folder():

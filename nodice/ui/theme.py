@@ -5,7 +5,7 @@ COLOR_THEME = "blue"
 
 WINDOW_SIZE = "1260x840"
 WINDOW_MIN = (980, 660)
-SIDEBAR_WIDTH = 200
+SIDEBAR_WIDTH = 150
 
 # Accent colors used on action buttons (same palette as the old UI).
 BLUE = "#1f6aa5"
@@ -28,13 +28,13 @@ TREE_DISABLED_FG = "#7a8288"
 # Logger parameters table columns (mirrors the old UI).
 TREE_COLS = (
     "enabled", "name", "live", "minmax", "unit",
-    "address", "size", "bitmask", "signed", "i", "factor", "offset", "comment",
+    "address", "source", "match", "size", "bitmask", "signed", "i", "factor", "offset", "comment",
 )
 TREE_HDRS = (
     "On", "Name", "Live", "Min/Max", "Unit",
-    "Address", "Size", "Bitmask", "Signed", "I", "Factor", "Offset", "Comment",
+    "Used address", "A2L address", "Match", "Size", "Bitmask", "Signed", "I", "Factor", "Offset", "Comment",
 )
-TREE_WIDTHS = (40, 130, 85, 135, 60, 90, 45, 78, 55, 35, 78, 60, 220)
+TREE_WIDTHS = (40, 130, 85, 135, 60, 110, 95, 70, 45, 70, 55, 35, 78, 60, 220)
 
 # Live-plot settings.
 MAX_PLOTS = 4

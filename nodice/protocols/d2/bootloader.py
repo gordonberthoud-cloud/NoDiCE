@@ -174,15 +174,138 @@ def transfer_data(channel, ecu_id, chunks, progress_cb=None, on_retry=None):
             raise RuntimeError("Flash verify failed: checksums not equal")
 
 
-def erase_flash(channel, ecu_id, chunks):
-    """Erase the memory regions covered by `chunks`. Port of eraseFlash()."""
+def erase_flash(channel, ecu_id, chunks, timeout_s=120):
+    """Erase the memory regions covered by `chunks` (one F8 per block start).
+
+    Like the old eraseFlash(), but F9 02 is a refusal, not a success (the old
+    tool accepted either).
+    """
     for write_offset, data in chunks:
         set_address(channel, ecu_id, write_offset)
         time.sleep(1.0)
-        if not write_and_check_any(
-            channel, _frame(ecu_id, [0xF8]), [[0xF9, 0x00], [0xF9, 0x02]], count=30
-        ):
-            raise RuntimeError("Could not erase memory (0xF8/0xF9)")
+        channel.clear_rx()
+        channel.send(_frame(ecu_id, [0xF8]), 3000)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Erase at 0x{write_offset:X} didn't finish (no F9 00 from the ECU)")
+            resp = channel.receive_one(1000)
+            if resp is None or len(resp.data) < 3 or resp.data[0] != ecu_id or resp.data[1] != 0xF9:
+                continue
+            if resp.data[2] == 0x02:
+                raise RuntimeError(
+                    f"The bootloader refused to erase at 0x{write_offset:X} (it answered F9 02). "
+                    "Nothing was erased there.")
+            if resp.data[2] == 0x00:
+                break
+
+
+# ---------------------------------------------------------------------------
+# P1 ME9.0 SBL flashing (from its disassembly -- see platforms/p1.py)
+#
+#   erase  0xF8 : only at address 0x20000 (erases 0x20000-0x8FFFF and
+#                 0xA0000-0x1FFFFF) or 0x1E0000 (0x1E0000-0x1EFFFF).
+#                 Replies F9 01 "erasing", then F9 00 "done";
+#                 F9 02 means REFUSED (wrong address).
+#   write  0xA8+n: n data bytes (1-6) at the current address; only after a
+#                 successful erase, else A9 02. While its buffer is full it
+#                 sends A9 01 (wait) and later A9 00 (go on).
+#   verify 0xB4 : checksum of [address, end) -> B1 <sum>.
+# ---------------------------------------------------------------------------
+
+ME9_ERASE_ALL = 0x20000
+
+
+def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60, on_status=None):
+    """Erase with the ME9.0 SBL and wait for it to finish (can take minutes).
+
+    The SBL sends F9 01 when it starts and again for every sector, so a long
+    silence (``quiet_s``) means it stopped; ``timeout_s`` caps the whole erase.
+    It never reports a failed erase (F9 00 comes anyway), which is why every
+    write is verified by checksum afterwards.
+    """
+    on_status = on_status or (lambda m: None)
+    set_address(channel, ecu_id, address, on_status)
+    channel.clear_rx()
+    channel.send(_frame(ecu_id, [0xF8]), 3000)
+    hard_deadline = time.monotonic() + timeout_s
+    deadline = min(hard_deadline, time.monotonic() + quiet_s)
+    started = False
+    while time.monotonic() < deadline:
+        resp = channel.receive_one(1000)
+        if resp is None or len(resp.data) < 3 or resp.data[0] != ecu_id or resp.data[1] != 0xF9:
+            continue
+        code = resp.data[2]
+        if code == 0x02:
+            raise RuntimeError(
+                f"The bootloader refused to erase at 0x{address:X} (it answered F9 02). "
+                "Nothing was erased or written, so the ECU is as it was. The stock P1 ME9.0 "
+                "bootloader only erases at 0x020000 or 0x1E0000.")
+        if code == 0x01:
+            deadline = min(hard_deadline, time.monotonic() + quiet_s)
+            if not started:
+                started = True
+                on_status("Erasing flash -- this can take a minute or two...")
+        if code == 0x00:
+            return
+    raise RuntimeError("Erase didn't finish in time (no F9 00 from the ECU)")
+
+
+def _drain_flow(channel, ecu_id, wait_s=5.0):
+    """Look at what the SBL said since the last batch; pause while it's busy."""
+    busy_until = None
+    while True:
+        # Not busy: just look at what's already buffered (timeout 0 returns at once).
+        timeout = 0 if busy_until is None else max(1, int((busy_until - time.monotonic()) * 1000))
+        resp = channel.receive_one(timeout)
+        if resp is None:
+            if busy_until is None or time.monotonic() >= busy_until:
+                return
+            continue
+        d = resp.data
+        if len(d) < 3 or d[0] != ecu_id or d[1] != 0xA9:
+            continue
+        if d[2] == 0x02:
+            raise RuntimeError("The bootloader refused to write (A9 02: flash not erased)")
+        if d[2] == 0x01:
+            busy_until = time.monotonic() + wait_s
+        elif d[2] == 0x00 and busy_until is not None:
+            return
+
+
+ME9_VERIFY_STEP = 0x10000  # verify in 64 KB pieces: one 8-bit sum per piece, not per region
+
+
+def verify_me9(channel, ecu_id, write_offset, data, on_status=None, timeout_ms=20000, step=ME9_VERIFY_STEP):
+    """Ask the SBL for the checksum (B4) of each piece of what was just written.
+
+    The SBL never reports a failed erase or write, so this is the only proof
+    the flash took. It's only an 8-bit sum, so we check many small pieces
+    instead of one big region. Never skip it.
+    """
+    for pos in range(0, len(data), step):
+        piece = data[pos:pos + step]
+        start = write_offset + pos
+        end = start + len(piece)
+        set_address(channel, ecu_id, start, on_status)
+        cs = checksum8(piece, 0, len(piece))
+        if not write_and_check(channel, _frame(ecu_id, [0xB4] + _u32(end)), [0xB1, cs],
+                               count=50, timeout_ms=timeout_ms):
+            raise RuntimeError(
+                f"Verify failed for 0x{start:X}-0x{end - 1:X}: the flash doesn't match the file")
+
+
+def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_timeout_ms=20000):
+    """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk."""
+    progress_cb = progress_cb or (lambda n: None)
+    for write_offset, data in chunks:
+        set_address(channel, ecu_id, write_offset, on_status)
+        channel.clear_rx()
+        for batch in _write_data_batches(ecu_id, data, 0, len(data)):
+            channel.send_many(batch, 50000)
+            _drain_flow(channel, ecu_id)
+            progress_cb(sum(f.data[1] - 0xA8 for f in batch))
+        verify_me9(channel, ecu_id, write_offset, data, on_status, verify_timeout_ms)
 
 
 def _send_read_one(channel, frame, timeout_ms=3000):

@@ -57,7 +57,8 @@ were on, and a copy (with technical detail) is saved to
 `%LOCALAPPDATA%\NoDiCE\logs\NoDiCE-errors.log`. Open **Settings** (bottom of
 the sidebar) > **View Error Log** to read, copy or clear it, or open its folder.
 Settings also has **Check for Updates**. Your adapter, CAN pins and target ECU
-are remembered between sessions (`%APPDATA%\NoDiCE\settings.json`), and the
+are remembered between sessions (`%APPDATA%\NoDiCE\settings.json`), and every
+Browse / Save window opens in the last folder you used, and the
 Connection lists can be sorted A-Z or by most used.
 
 ## Logger, like v1.5.0
@@ -65,7 +66,7 @@ Connection lists can be sorted A-Z or by most used.
 - **Connect** shows live values and keeps min/max in memory only. Nothing is
   written to disk.
 - **Start Logging** (connects first if needed) records to a temporary
-  `tempLog_NNN.csv` in the output folder (default `Documents\NoDiCE\Logs`).
+  temporary `tempLog_NNN.csv` (kept in `%LOCALAPPDATA%\NoDiCE\temp-logs`).
   **Stop** pauses; Start again adds another session.
 - **Save Log** joins all sessions into one `Datalog_NNN.csv` (you pick the
   name) and removes the temp files.
@@ -126,22 +127,36 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 (defaults to the engine ECM 0x7A). *Detect Adapter* confirms the adapter works;
 *Read VIN* asks the CEM for the VIN and vehicle configuration (read-only).
 
-**Flasher** — five sub-tabs, matching your old tool:
-- **Flash** — write a firmware `.bin`/`.vbf` (with an optional bootloader SBL).
-  Before writing, it **automatically backs up** the regions it will overwrite
-  and asks you to confirm.
-- **Read** — dump ECU memory to a `.bin` (give a start address and size).
-  For the engine ECU, NoDiCE uploads its built-in **P1 ME9.0 secondary
-  bootloader** (Volvo part 30641755, runs at `0x7F81D0`). That bootloader has
-  no "read" command, so NoDiCE reads one byte at a time with its checksum
-  command, and only `0x20000`-`0x1FFFFF` (minus `0x90000`-`0x9FFFF`) is allowed. The old CLI loaded
-  the **P2 ME7** one instead (`0x31C000`, an address ME9.0 doesn't have), which
-  is why its reads never got past "set address". Both CAN buses (HS + MS) are
-  put to sleep first and **always** woken up afterwards, even if the read
-  fails. The status bar shows each step, a moving bar, the elapsed time and %.
-- **PIN** — PIN extraction. (See the honest note under *Status*.)
-- **Wakeup** — send CAN wakeup frames.
-- **Test** — a quick connectivity check.
+**Flasher** — one page, Read and Flash side by side:
+- **Read (backup)** — pick an area: *Whole flash* (both areas the bootloader can
+  read, saved as a 2 MB file with `0xFF` in the boot area `0x0`-`0x1FFFF` and
+  the blocked `0x90000`-`0x9FFFF`), *Maps only* (`0x1C2000`-`0x1DFFFF`) or
+  *Custom* (start + size). NoDiCE uploads its built-in P1 ME9.0 bootloader
+  (part 30641755 at `0x7F81D0`) and reads one byte at a time with its checksum
+  command. Both buses are always woken afterwards.
+- **Flash** — pick a full 2 MB `.bin`; its checksums are shown as soon as you
+  pick it. Clicking Flash first shows a reminder to have a recovery method and
+  a backup read (**Go to Read** or **Acknowledge and Proceed**; *Don't show
+  again* hides it, Settings turns it back on). A P1 ME9.0 `.bin` with wrong
+  checksums is refused. **Start:** `0x020000` (whole program area) or
+  `0x1E0000` (only the 64 KB block `0x1E0000`-`0x1EFFFF`), the only two the
+  stock bootloader accepts; **Custom** shows a box for any address (the stock
+  bootloader refuses others with F9 02, and NoDiCE stops with nothing erased).
+  NoDiCE waits for the erase, writes while respecting the bootloader's "busy"
+  signal, checks every 64 KB by checksum, and always wakes the buses afterwards.
+- **Wake buses**, **Test connection** and **Stop** sit under the two cards.
+  **Advanced** holds your own SBL and the base address (leave them empty / 0x0
+  for the engine ECU). PIN extraction isn't available on P1: the old tool's D2
+  PIN step never sent anything, and no PIN is needed to read, log or flash the
+  engine ECU.
+
+**Checksum** — open a full 2 MB P1 ME9.0 `.bin`, check both checksum tables
+(the code table at `0x0A0000` and the calibration table inside the maps, found
+by its shape), and save a corrected copy under a new name. It refuses to save
+if anything other than the checksum fields would change, or if it can't find
+both tables. File only: nothing is sent to the car. (Method: 16-byte big-endian
+entries `start, end (inclusive), sum, ~sum`; sum = 32-bit total of 16-bit
+big-endian words. Calibration-table addresses are file offset + `0x400000`.)
 
 **Logger** — the full logger from your v1.5.0 UI:
 - A **Parameters** table with every column (On/Name/Live/Min-Max/Unit/Address/
@@ -152,12 +167,22 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   Min/Max**).
 - A **Live Plot** tab with up to 4 scrolling plots, a selectable time window,
   per-parameter Y1/Y2 axis assignment, and Pause.
-- A **Live Log** tab, plus an **output folder** and **Start / Stop Logging** to
+- **Add from A2L…** — NoDiCE has a built-in A2L (Ford Focus RS ME9.0C
+  P050F100, 13,101 RAM labels). Search by name or description and add labels
+  with size, sign, factor, offset, unit and bitmask filled in. Load **your own
+  .bin** and NoDiCE finds each label in it by matching the code that uses it,
+  against its built-in Ford and Volvo P010BC00 masters, with a confidence
+  (Match column). Labels you've **proven on your car** are used as given and
+  help find the rest. The first search of a new .bin takes about 30 s and is
+  then remembered. You can also load another A2L plus the binary it belongs
+  to. Labels you type in yourself show "manual" and are never touched.
+  Check found values on the car.
+- A **Live Log** tab, plus **Start / Stop Logging** and **Save Log…** to
   record a timestamped CSV.
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't
-harm an ECU. **Flash** is the only one that writes, and it backs up first and
-asks before doing anything.
+harm an ECU. **Flash** is the only one that writes; it checks the file and asks
+before doing anything, and refuses a P1 ME9.0 file whose checksums are wrong.
 
 ### Keeping NoDiCE up to date
 
@@ -180,6 +205,21 @@ The same adapter detection and a listen-only CAN sniffer also exist as scripts
 need these — the window is the normal way in.
 
 ---
+
+## CAN tab
+
+Connect to watch every frame on the HS bus (and MS when your pins allow), as a
+running list or one row per ID with count and period. Filter by ID, pause,
+and save to CSV. Build a frame (ID, 29-bit or 11-bit, up to 8 data bytes) and
+send it once or repeat it every N ms; double-click a frame to copy it into the
+sender.
+
+## CAN traffic logs
+
+Every Read and Flash records each CAN frame it sends and receives, with the
+step it belongs to, in `%LOCALAPPDATA%\NoDiCE\can-logs` (newest 20 kept).
+Settings → **CAN traffic logs** shows them, opens the folder, or turns
+recording off. Send one along when a read or flash fails.
 
 ## How it's organised (plain overview)
 
@@ -212,10 +252,10 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 
 - Reading, logging, identifying, waking and testing are **read-only /
   listen-only** on the car side — they cannot damage an ECU.
-- **Flash** is the only action that *writes* to the ECU. It automatically backs
-  up the regions it will overwrite and asks you to confirm before doing
-  anything. Its on-car sequence is a faithful port of the old tool but has not
-  been proven on a real car yet (see *Status*).
+- **Flash** is the only action that *writes* to the ECU. It checks the file
+  and asks you to confirm before doing anything; a backup read first is
+  optional. Its P1 ME9.0 sequence follows the bootloader's own code but has
+  not been proven on a real car yet.
 - This is built for a **P1 / Bosch ME9.0** car. Other platforms are not
   supported yet and are not assumed to work.
 
@@ -230,7 +270,7 @@ Min/Max, Connect/Disconnect, CSV recording), plus a one-click **Check for
 Updates** button.
 
 What's wired up: Connection (detect/identify), Logger (register + live values +
-CSV), Read/dump, Flash (with auto-backup + confirm), Wakeup, Test. The byte-level
+CSV), Read/dump, Flash (with checksum check + confirm), Checksum, Wakeup, Test. The byte-level
 pieces (D2 framing, VBF parsing, value scaling, request/response) are covered by
 tests that pass. The updater's GitHub check/pull logic was verified against the
 live repo.

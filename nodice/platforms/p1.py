@@ -162,3 +162,85 @@ def me9_sbl_range_problem(start, size):
         return (f"The P1 ME9.0 bootloader blocks 0x{b_lo:X}-0x{b_hi - 1:X}. "
                 "Read the parts before and after it separately.")
     return None
+
+
+# Flashing with the ME9.0 SBL: one erase (at 0x20000) wipes both of these, so
+# a flash must always write the WHOLE program, never just a patch.
+ME9_FLASH_REGIONS = ((0x20000, 0x90000), (0xA0000, 0x200000))   # [start, end)
+ME9_FULL_IMAGE_SIZE = 0x200000
+
+
+def me9_vbf_covers_flash(chunks):
+    """True if a VBF's chunks fill both ME9.0 flash regions completely."""
+    have = sorted((a, a + len(d)) for a, d in chunks)
+    for lo, hi in ME9_FLASH_REGIONS:
+        pos = lo
+        for a, b in have:
+            if a <= pos < b:
+                pos = b
+        if pos < hi:
+            return False
+    return True
+
+
+# Where the stock ME9.0 SBL can erase. From its F8 handler (0x7F849C): the
+# address set with 9C must be exactly 0x020000 or 0x1E0000; anything else gets
+# F9 02 before anything is erased.
+#   0x020000 -> erases 0x20000-0x8FFFF and 0xA0000-0x1FFFFF (whole program area)
+#   0x1E0000 -> erases 0x1E0000-0x1EFFFF only
+ME9_ERASE_TARGETS = {
+    0x020000: ME9_FLASH_REGIONS,
+    0x1E0000: ((0x1E0000, 0x1F0000),),
+}
+ME9_START_CHOICES = (
+    ("0x020000 - whole program area (full flash)", 0x020000),
+    ("0x1E0000 - only block 0x1E0000-0x1EFFFF", 0x1E0000),
+)
+CUSTOM_LABEL = "Custom address..."
+
+
+def me9_regions_for(start):
+    """[start, end) regions written for an erase at `start` with the ME9.0 SBL.
+
+    A custom address writes from there to the end of its flash region; the
+    stock SBL will refuse it (F9 02), which NoDiCE reports as a failure.
+    """
+    if start in ME9_ERASE_TARGETS:
+        return ME9_ERASE_TARGETS[start]
+    for lo, hi in ME9_FLASH_REGIONS:
+        if lo <= start < hi:
+            return ((start, hi),)
+    raise ValueError(
+        f"0x{start:X} is outside the area the ME9.0 bootloader can write "
+        "(0x20000-0x8FFFF and 0xA0000-0x1FFFFF).")
+
+
+def me9_flash_chunks(image, base_address=0, start=0x020000):
+    """Cut a full 2 MB ME9.0 image (.bin) into the regions for this erase start.
+
+    Raises ValueError (plain English) if the file isn't a full image.
+    """
+    if base_address != 0 or len(image) != ME9_FULL_IMAGE_SIZE:
+        raise ValueError(
+            "For the P1 ME9.0, flash a complete 2 MB (0x200000-byte) .bin that starts at "
+            f"address 0 -- this one is 0x{len(image):X} bytes at 0x{base_address:X}. "
+            "NoDiCE takes the part it writes from the matching place in the file.")
+    return [(lo, bytes(image[lo:hi])) for lo, hi in me9_regions_for(start)]
+
+
+def cut_chunks(chunks, regions):
+    """Take exactly `regions` out of a file's chunks, or None if any byte is missing."""
+    out = []
+    for lo, hi in regions:
+        buf = bytearray(hi - lo)
+        have = [False] * (hi - lo)
+        for a, d in chunks:
+            s, e = max(a, lo), min(a + len(d), hi)
+            if s < e:
+                buf[s - lo:e - lo] = d[s - a:e - a]
+                for i in range(s - lo, e - lo):
+                    have[i] = True
+        if not all(have):
+            return None
+        out.append((lo, bytes(buf)))
+    return out
