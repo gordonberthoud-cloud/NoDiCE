@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 import customtkinter as ctk
 
 from .. import operations
+from .treeutil import enable_autosize
 
 MAX_ROWS = 3000          # rows kept on screen in "Every frame" mode (all are kept for Save)
 MAX_KEEP = 2_000_000     # frames kept in memory for Save
@@ -78,6 +79,7 @@ class CanBusPage(ctk.CTkFrame):
         box.grid_rowconfigure(0, weight=1)
         box.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Double-Button-1>", self._copy_to_send)
+        enable_autosize(self.tree)
 
         # -- send
         send = ctk.CTkFrame(self, corner_radius=8)
@@ -256,7 +258,7 @@ class CanBusPage(ctk.CTkFrame):
         if not self._frames:
             self.app._status("Nothing to save yet.")
             return
-        path = self.app._ask_save(parent=self, defaultextension=".csv",
+        path = self.app._ask_save("can:export", parent=self, defaultextension=".csv",
                                   initialfile=f"CAN_{time.strftime('%Y-%m-%d_%H-%M-%S')}.csv",
                                   filetypes=[("CSV", "*.csv"), ("All files", "*.*")])
         if not path:
