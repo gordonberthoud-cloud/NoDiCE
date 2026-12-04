@@ -92,6 +92,11 @@ class A2LPicker(ctk.CTkToplevel):
         entry.focus_set()
 
     # -- loading ----------------------------------------------------------------
+    def _open(self, **kw):
+        """Open dialog that starts in (and remembers) NoDiCE's last used folder."""
+        ask = getattr(self.master, "_ask_open", None)
+        return ask(parent=self, **kw) if ask else filedialog.askopenfilename(parent=self, **kw)
+
     def _bin_row(self, parent, row, text, cmd):
         ctk.CTkLabel(parent, text=text, width=220, anchor="w").grid(row=row, column=0, sticky="w", padx=10, pady=4)
         ctk.CTkButton(parent, text="Browse…", width=80, command=cmd).grid(row=row, column=1, padx=4, pady=4)
@@ -104,7 +109,7 @@ class A2LPicker(ctk.CTkToplevel):
         self.update_idletasks()
 
     def _load_a2l(self):
-        path = filedialog.askopenfilename(parent=self, filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
+        path = self._open(filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the A2L (a few seconds for a big one)…")
@@ -119,7 +124,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._search()
 
     def _load_bin(self, attr):
-        path = filedialog.askopenfilename(parent=self, filetypes=[("Binary", "*.bin"), ("All files", "*.*")])
+        path = self._open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the binary…")

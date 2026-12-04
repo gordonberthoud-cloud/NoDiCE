@@ -57,7 +57,8 @@ were on, and a copy (with technical detail) is saved to
 `%LOCALAPPDATA%\NoDiCE\logs\NoDiCE-errors.log`. Open **Settings** (bottom of
 the sidebar) > **View Error Log** to read, copy or clear it, or open its folder.
 Settings also has **Check for Updates**. Your adapter, CAN pins and target ECU
-are remembered between sessions (`%APPDATA%\NoDiCE\settings.json`), and the
+are remembered between sessions (`%APPDATA%\NoDiCE\settings.json`), and every
+Browse / Save window opens in the last folder you used, and the
 Connection lists can be sorted A-Z or by most used.
 
 ## Logger, like v1.5.0
@@ -65,7 +66,7 @@ Connection lists can be sorted A-Z or by most used.
 - **Connect** shows live values and keeps min/max in memory only. Nothing is
   written to disk.
 - **Start Logging** (connects first if needed) records to a temporary
-  `tempLog_NNN.csv` in the output folder (default `Documents\NoDiCE\Logs`).
+  temporary `tempLog_NNN.csv` (kept in `%LOCALAPPDATA%\NoDiCE\temp-logs`).
   **Stop** pauses; Start again adds another session.
 - **Save Log** joins all sessions into one `Datalog_NNN.csv` (you pick the
   name) and removes the temp files.
@@ -172,7 +173,7 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   load the A2L's own binary (master) and yours, and NoDiCE ports each address
   to your software by matching the code that uses it, with a confidence.
   Check ported values on the car.
-- A **Live Log** tab, plus an **output folder** and **Start / Stop Logging** to
+- A **Live Log** tab, plus **Start / Stop Logging** and **Save Log…** to
   record a timestamped CSV.
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't

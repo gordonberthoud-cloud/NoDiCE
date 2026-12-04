@@ -50,7 +50,7 @@ ECU_PRESETS = [
 ]
 
 
-from ..paths import error_log_path, log_dir, default_datalog_folder, open_in_explorer  # noqa: E402
+from ..paths import error_log_path, log_dir, default_datalog_folder, open_in_explorer, temp_log_dir  # noqa: E402
 
 DEFAULT_LOG_FOLDER = default_datalog_folder()
 
@@ -427,7 +427,7 @@ class NoDiceApp(ctk.CTk):
         except ValueError as exc:
             self._log(self.cs_log, f"  {exc}"); self._status("Nothing saved."); return
         stem, ext = os.path.splitext(os.path.basename(path))
-        out = filedialog.asksaveasfilename(parent=self, title="Save the corrected copy",
+        out = self._ask_save(title="Save the corrected copy",
                                            initialdir=os.path.dirname(path),
                                            initialfile=f"{stem}_checksum{ext or '.bin'}",
                                            defaultextension=".bin", filetypes=[("Binary", "*.bin")])
@@ -522,8 +522,8 @@ class NoDiceApp(ctk.CTk):
             e = ctk.CTkEntry(r)
             e.pack(side="left", fill="x", expand=True, padx=(0, 4))
             def browse():
-                path = (filedialog.asksaveasfilename(parent=self, filetypes=types, defaultextension=".bin") if save
-                        else filedialog.askopenfilename(parent=self, filetypes=types))
+                path = (self._ask_save(filetypes=types, defaultextension=".bin") if save
+                        else self._ask_open(filetypes=types))
                 if path:
                     e.delete(0, "end"); e.insert(0, path)
                     if on_pick:
@@ -676,18 +676,13 @@ class NoDiceApp(ctk.CTk):
 
         bottom = ctk.CTkFrame(f, fg_color="transparent")
         bottom.pack(fill="x", padx=18, pady=(0, 10))
-        folder = ctk.CTkFrame(bottom, fg_color="transparent"); folder.pack(fill="x", pady=(0, 4))
-        ctk.CTkLabel(folder, text="Output folder:", width=100, anchor="w").pack(side="left")
-        self._log_folder = ctk.CTkEntry(folder, width=320); self._log_folder.pack(side="left", padx=4)
-        self._log_folder.insert(0, DEFAULT_LOG_FOLDER)
-        ctk.CTkButton(folder, text="Browse…", width=80, command=self._browse_log_folder).pack(side="left", padx=4)
-        ctk.CTkButton(folder, text="\U0001f4be  Save Log", width=110, command=self._save_log).pack(side="left", padx=4)
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
         self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
                                             hover_color=theme.GREEN_HOVER, command=self._start_logging)
         self._start_log_btn.pack(side="left")
         ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
                       command=self._stop_logging).pack(side="left", padx=8)
+        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, command=self._save_log).pack(side="left")
         self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • No log started", text_color="gray55")
         self._log_status.pack(side="right", padx=6)
 
@@ -764,8 +759,8 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
         entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
         def browse():
-            path = (filedialog.asksaveasfilename(parent=self, filetypes=types) if save
-                    else filedialog.askopenfilename(parent=self, filetypes=types))
+            path = (self._ask_save(filetypes=types) if save
+                    else self._ask_open(filetypes=types))
             if path:
                 entry.delete(0, "end"); entry.insert(0, path)
         ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
@@ -1110,7 +1105,7 @@ class NoDiceApp(ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = filedialog.askopenfilename(parent=self, filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open(filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -1128,7 +1123,7 @@ class NoDiceApp(ctk.CTk):
         save_parameters(self.ecu_path, self.params); self._status("Saved.")
 
     def _save_params_as(self):
-        path = filedialog.asksaveasfilename(parent=self, defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save(defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
@@ -1319,11 +1314,11 @@ class NoDiceApp(ctk.CTk):
     # first if needed), Stop pauses, and Save Log merges every session into one
     # Datalog_NNN.csv and removes the temp files.
     def _current_log_folder(self):
-        return self._log_folder.get().strip() or DEFAULT_LOG_FOLDER
+        return self._last_dir()
 
     def _next_temp_path(self):
         self._log_session_n += 1
-        folder = self._current_log_folder()
+        folder = temp_log_dir()
         os.makedirs(folder, exist_ok=True)
         return os.path.join(folder, f"tempLog_{self._log_session_n:03d}.csv")
 
@@ -1352,7 +1347,7 @@ class NoDiceApp(ctk.CTk):
         try:
             path = self._next_temp_path()
         except OSError as exc:
-            messagebox.showerror("File error", parent=self, message=f"Could not use the output folder:\n{exc}")
+            messagebox.showerror("File error", parent=self, message=f"Could not create the temporary log file:\n{exc}")
             return
         self._log_temp_files.append(path)
         self._csv_active = path
@@ -1374,8 +1369,7 @@ class NoDiceApp(ctk.CTk):
         if not sessions:
             messagebox.showinfo("No data", parent=self, message="No log data to save yet.")
             return
-        path = filedialog.asksaveasfilename(parent=self, title="Save log as…",
-                                            initialdir=self._current_log_folder(),
+        path = self._ask_save(title="Save log as…",
                                             initialfile=self._next_datalog_name(),
                                             defaultextension=".csv",
                                             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
@@ -1410,10 +1404,28 @@ class NoDiceApp(ctk.CTk):
             self._status("Parameter changes apply the next time you Connect.")
         return False
 
-    def _browse_log_folder(self):
-        folder = filedialog.askdirectory(parent=self)
-        if folder:
-            self._log_folder.delete(0, "end"); self._log_folder.insert(0, folder)
+    # -- file dialogs that remember the last folder ------------------------------
+    def _last_dir(self):
+        d = self.settings.get("last_dir")
+        return d if d and os.path.isdir(d) else DEFAULT_LOG_FOLDER
+
+    def _ask(self, save, **kw):
+        kw.setdefault("initialdir", self._last_dir())
+        if save:
+            try:
+                os.makedirs(kw["initialdir"], exist_ok=True)
+            except OSError:
+                pass
+        path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=kw.pop("parent", self), **kw)
+        if path:
+            self._remember("last_dir", os.path.dirname(path))
+        return path
+
+    def _ask_open(self, **kw):
+        return self._ask(False, **kw)
+
+    def _ask_save(self, **kw):
+        return self._ask(True, **kw)
 
     def _reset_minmax(self):
         self._minmax = {}

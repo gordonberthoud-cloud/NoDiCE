@@ -47,6 +47,11 @@ def error_log_path():
     return os.path.join(log_dir(), "NoDiCE-errors.log")
 
 
+def temp_log_dir():
+    """Where Start Logging keeps its sessions until Save Log (out of the user's way)."""
+    return os.path.join(local_data_dir(), "temp-logs")
+
+
 def default_datalog_folder():
     return os.path.join(_home(), "Documents", APP, "Logs")
 
