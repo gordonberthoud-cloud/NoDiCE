@@ -84,6 +84,24 @@ class Me9Write(unittest.TestCase):
         self.assertEqual(bytes(ecu.mem[0x19AA00 + i] for i in range(1000)), data)
         self.assertEqual(sum(done), 1000)
 
+    def test_pause_point_runs_between_batches_and_write_still_verifies(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        data = bytes((i * 11) & 0xFF for i in range(500))
+        pauses = []
+        bl.write_me9(ecu, 0x7A, [(0x19AA00, data)], pause_point=lambda: pauses.append(1))
+        self.assertEqual(bytes(ecu.mem[0x19AA00 + i] for i in range(500)), data)
+        self.assertEqual(len(pauses), -(-500 // 60))   # one per 10-frame batch of 6 bytes
+
+    def test_stop_while_paused_aborts_the_write(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+
+        def stop():
+            raise RuntimeError("stopped while paused")
+        with self.assertRaises(RuntimeError):
+            bl.write_me9(ecu, 0x7A, [(0x19AA00, bytes(200))], pause_point=stop)
+
     def test_verify_checks_each_64k_piece(self):
         ecu = FakeMe9()
         bl.erase_me9(ecu, 0x7A)

@@ -28,6 +28,9 @@ from .. import checksums
 from .. import operations
 from .. import updater
 from ..platforms import p1
+from ..platforms import registry as platforms
+from .. import power
+from .. import vbatt
 from ..j2534 import J2534Error
 from ..j2534.dllinfo import process_bits
 from ..logging_params import save_parameters
@@ -37,6 +40,7 @@ from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
+from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
@@ -135,6 +139,12 @@ class NoDiceApp(ctk.CTk):
 
         # Flasher / general stop flag.
         self.stop_flag = threading.Event()
+        # Pause (from the battery popup): a Read/Flash waits between blocks while set.
+        self.pause_flag = threading.Event()
+        self._job_kind = None            # "read" | "flash" while one runs
+        self._vbatt_ignored = False      # "Ignore -RISKY" pressed during this job
+        self._vbatt_dialog = None
+        self._vbatt_dll = None           # selected adapter's driver (read by the voltage thread)
 
         # Logger state.
         self.params = []                 # list[LogParameter]
@@ -164,12 +174,22 @@ class NoDiceApp(ctk.CTk):
         self.device_var = tk.StringVar()
         self.pins_var = tk.StringVar(value=saved_pins if saved_pins in pin_labels else pin_labels[0])
         self.ecu_var = tk.StringVar(value=saved_ecu if saved_ecu in ecu_labels else ecu_labels[0])
+        saved_plat = self.settings.get("platform")
+        self.platform_var = tk.StringVar(value=saved_plat if saved_plat in platforms.PLATFORMS else platforms.DEFAULT)
         self.sort_var = tk.StringVar(value="Most used" if self.settings.get("sort") == SORT_USED else "A–Z")
+        self.baud_var = tk.StringVar(value=self.settings.get("baud") or "")
 
         self._build()
         self._refresh_devices()
-        for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu")):
+        for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu"),
+                         (self.platform_var, "platform")):
             var.trace_add("write", lambda *_a, v=var, k=key: self._remember(k, v.get()))
+        self.baud_var.trace_add("write", lambda *_a: self._on_baud_change())
+        self._on_baud_change()
+        self.device_var.trace_add("write", lambda *_a: self._on_device_for_vbatt())
+        self.vbatt = vbatt.VoltageMonitor(lambda: self._vbatt_dll, lambda v: self._post("vbatt", v))
+        self._on_device_for_vbatt()
+        self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(120, self._drain)
 
@@ -218,6 +238,12 @@ class NoDiceApp(ctk.CTk):
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
         self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
+        # Battery voltage, visible on every page; click for the meter.
+        self._vbatt_btn = ctk.CTkButton(sb, text="\U0001f50b  -- V", anchor="w", height=36,
+                                        fg_color="transparent", hover_color=("gray70", "gray30"),
+                                        text_color="gray55", font=ctk.CTkFont(size=15, weight="bold"),
+                                        command=self._show_vbatt)
+        self._vbatt_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 6))
 
         self._view = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
         self._view.pack(side="right", fill="both", expand=True)
@@ -303,7 +329,7 @@ class NoDiceApp(ctk.CTk):
         self.frames["connection"] = f
         ctk.CTkLabel(f, text="Connection Settings",
                      font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Adapter, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
+        ctk.CTkLabel(f, text="Adapter, car platform, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
                      text_color="gray60").pack(anchor="w", padx=18)
 
         grid = ctk.CTkFrame(f, fg_color="transparent")
@@ -311,11 +337,16 @@ class NoDiceApp(ctk.CTk):
         self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
         ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
                       command=self._refresh_devices).grid(row=0, column=2, padx=6)
-        self._pins_om = self._labeled_option(grid, 1, "CAN pins:", self.pins_var, [])
-        self._ecu_om = self._labeled_option(grid, 2, "Target ECU:", self.ecu_var, [])
-        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=3, column=0, sticky="w", padx=4, pady=6)
+        self._plat_om = self._labeled_option(grid, 1, "Car Platform:", self.platform_var, [])
+        self._plat_note = ctk.CTkLabel(grid, text="", text_color="#e5a50a", anchor="w", justify="left", wraplength=360)
+        self._plat_note.grid(row=1, column=2, sticky="w", padx=6)
+        self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
+        self._pins_om = self._labeled_option(grid, 2, "CAN pins:", self.pins_var, [])
+        self._ecu_om = self._labeled_option(grid, 3, "Target ECU:", self.ecu_var, [])
+        self._baud_om = self._labeled_option(grid, 4, "CAN Baud Rate:", self.baud_var, [])
+        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=5, column=0, sticky="w", padx=4, pady=6)
         ctk.CTkSegmentedButton(grid, values=["Most used", "A–Z"], variable=self.sort_var,
-                               command=self._on_sort_change).grid(row=3, column=1, sticky="w", padx=4, pady=6)
+                               command=self._on_sort_change).grid(row=5, column=1, sticky="w", padx=4, pady=6)
         grid.columnconfigure(1, weight=1)
         self._apply_sort()
 
@@ -347,15 +378,61 @@ class NoDiceApp(ctk.CTk):
         self._dev_om.configure(values=st.sort_labels("device", [d.label for d in self.devices]) or [""])
         self._pins_om.configure(values=st.sort_labels("pins", [t for t, _ in p1.PIN_CHOICES]))
         self._ecu_om.configure(values=st.sort_labels("ecu", [t for t, _ in ECU_PRESETS]))
+        self._plat_om.configure(values=st.sort_labels("platform", platforms.PLATFORMS))
+        self._baud_om.configure(values=[self._baud_default_label()]
+                                + st.sort_labels("baud", [str(b) for b in p1.CAN_BAUDRATES]))
 
     def _count_use(self):
         """Called when an action actually uses the current choices."""
         self.settings.count_use("device", self.device_var.get())
         self.settings.count_use("pins", self.pins_var.get())
         self.settings.count_use("ecu", self.ecu_var.get())
+        self.settings.count_use("platform", self.platform_var.get())
+        if self.baud_var.get().isdigit():
+            self.settings.count_use("baud", self.baud_var.get())
         self.settings.save()
         if self.settings.get("sort") == SORT_USED:
             self._apply_sort()
+
+    def selected_platform(self):
+        return self.platform_var.get() or platforms.DEFAULT
+
+    # -- CAN Baud Rate --------------------------------------------------------
+    def _baud_default_label(self):
+        return f"Default ({platforms.default_baud(self.selected_platform())})"
+
+    def selected_baud(self):
+        """HS CAN speed in bit/s: the picked number, or the platform's default."""
+        v = self.baud_var.get().strip()
+        return int(v) if v.isdigit() else platforms.default_baud(self.selected_platform())
+
+    def _on_baud_change(self):
+        v = self.baud_var.get()
+        if not v.isdigit() and v != self._baud_default_label():
+            self.baud_var.set(self._baud_default_label())    # also fires this again
+            return
+        operations.HS_BAUDRATE = self.selected_baud()
+        self._remember("baud", v if v.isdigit() else "")
+
+    def _on_platform_change(self):
+        plat = self.selected_platform()
+        if hasattr(self, "_baud_om"):
+            if not self.baud_var.get().isdigit():
+                self.baud_var.set(self._baud_default_label())
+            self._apply_sort()
+        self._plat_note.configure(text="" if platforms.supported(plat) else
+                                  "Not supported yet: car actions only work on P1. The CAN tab works on any car.")
+        st = getattr(self, "_a2l_state", None)
+        if st is not None and st.platform != plat:
+            self._a2l_state = A2LState(plat)      # each platform has its own A2L
+
+    def _platform_ok(self):
+        """Car actions only for supported platforms; say so plainly otherwise."""
+        plat = self.selected_platform()
+        if platforms.supported(plat):
+            return True
+        messagebox.showinfo(f"{plat} isn't supported yet", parent=self, message=platforms.unsupported_message(plat))
+        return False
 
     def _can_tab_connected(self):
         """The CAN tab holds the adapter open; say so instead of failing."""
@@ -367,12 +444,20 @@ class NoDiceApp(ctk.CTk):
         return False
 
     def _on_close(self):
+        if self.busy and not messagebox.askyesno(
+                "A job is still running", parent=self, default="no", icon="warning",
+                message="NoDiCE is still talking to the car.\n\nClosing now stops it. Stopping a FLASH part-way "
+                        "can leave the ECU unable to start until it's flashed again.\n\nClose anyway?"):
+            return
         if getattr(self, "canbus", None) is not None:
             self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
         self.settings.set("pins", self.pins_var.get())
         self.settings.set("ecu", self.ecu_var.get())
+        self.settings.set("platform", self.platform_var.get())
         self.settings.save()
+        self.vbatt.stop()
+        self.pause_flag.clear()
         self.destroy()
 
     # ---- Checksum page ------------------------------------------------------
@@ -829,7 +914,7 @@ class NoDiceApp(ctk.CTk):
     def _post(self, kind, payload=None):
         self.events.put((kind, payload))
 
-    def _run(self, fn, log="flasher"):
+    def _run(self, fn, log="flasher", car=True, kind=None):
         """Run `fn` on a worker thread. Errors go to the Output box of the tab
         that started it (`log` = "conn" | "flasher" | "live"). Returns False if
         it couldn't start."""
@@ -839,6 +924,8 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected (Connection tab → Refresh)."); return False
         if self._can_tab_connected():
             return False
+        if car and not self._platform_ok():
+            return False
         if self._connected:
             # The Logger holds the adapter open; a second open fails instantly.
             messagebox.showinfo("Logger is connected", parent=self,
@@ -847,7 +934,11 @@ class NoDiceApp(ctk.CTk):
             return False
         self._count_use()
         self.busy = True
+        power.keep_awake(True)           # PC sleep would cut the adapter mid-job
         self.stop_flag.clear()
+        self.pause_flag.clear()
+        self._job_kind = kind
+        self._vbatt_ignored = False
         self._job_start = time.time()
         self._job_log = log
         self._job_status = "Working..."
@@ -882,6 +973,13 @@ class NoDiceApp(ctk.CTk):
 
     def _job_finished(self):
         self.busy = False
+        power.keep_awake(False)
+        self._job_kind = None
+        self.pause_flag.clear()
+        if self._vbatt_dialog is not None:
+            self._vbatt_dialog.set_paused(False)
+            self._vbatt_dialog.set_can_pause(False)
+            self._vbatt_dialog.set_mode(VB_INFO)
         self.progress.stop()
         self.progress.configure(mode="determinate")
         took = self._fmt_elapsed(time.time() - self._job_start)
@@ -948,7 +1046,7 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("conn", f"    driver:    {info['driver']}"))
                 self._post("log", ("conn", f"    J2534 API: {info['api']}"))
             self._post("status", "Adapter opened.")
-        if not self._run(work, log="conn"):
+        if not self._run(work, log="conn", car=False):
             return
         drv_bits = f"{device.bits}-bit" if device.bits else "unknown bitness"
         self._log(self.conn_log, f"Opening {device.name} ...")
@@ -1024,11 +1122,13 @@ class NoDiceApp(ctk.CTk):
             try:
                 n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
                                             on_status=self._cb_status(), on_progress=inc,
-                                            should_stop=self.stop_flag.is_set)
+                                            should_stop=self._should_stop_or_pause)
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        if not self._battery_ok_to_start("read"):
+            self._status("Read not started."); return
+        self._run(work, kind="read")
 
     def _on_flash(self):
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
@@ -1098,12 +1198,101 @@ class NoDiceApp(ctk.CTk):
             try:
                 res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
                                                 start=start, on_status=self._cb_status(),
-                                                on_progress=inc, should_stop=self.stop_flag.is_set)
+                                                on_progress=inc, should_stop=self._should_stop_or_pause,
+                                                pause_point=self._flash_pause_point)
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        if not self._battery_ok_to_start("flash"):
+            self._status("Flash not started."); return
+        self._run(work, kind="flash")
+
+    # -- battery voltage -----------------------------------------------------------
+    def _on_device_for_vbatt(self):
+        d = self.selected_device()
+        self._vbatt_dll = d.function_library if d is not None else None
+        if hasattr(self, "vbatt"):
+            self.vbatt.poke()
+
+    def _on_vbatt(self, volts):
+        z = vbatt.zone(volts)
+        from .vbatt_dialog import ZONE_COLORS, fmt
+        self._vbatt_btn.configure(text=f"\U0001f50b  {fmt(volts) if volts is not None else '-- V'}",
+                                  text_color=ZONE_COLORS[z])
+        if self._vbatt_dialog is not None:
+            self._vbatt_dialog.update_voltage(volts)
+        low = volts is not None and volts < vbatt.LOW
+        if (low and self.busy and self._job_kind in ("read", "flash") and not self._vbatt_ignored
+                and self._vbatt_dialog is None):
+            self._open_vbatt_dialog(VB_DURING, volts)
+
+    def _open_vbatt_dialog(self, mode, volts=None):
+        dlg = VoltageDialog(self, mode=mode, job=self._job_kind or "flash",
+                            volts=volts if volts is not None else self.vbatt.last,
+                            can_pause=self.busy and self._job_kind in ("read", "flash"),
+                            on_ignore=self._vbatt_ignore, on_pause=self._set_paused,
+                            on_close=self._vbatt_dialog_closed)
+        dlg.set_paused(self.pause_flag.is_set())
+        self._vbatt_dialog = dlg
+        return dlg
+
+    def _show_vbatt(self):
+        if self._vbatt_dialog is not None:
+            self._vbatt_dialog.lift(); self._vbatt_dialog.focus_force(); return
+        self._open_vbatt_dialog(VB_INFO)
+        self.vbatt.poke()
+
+    def _vbatt_ignore(self):
+        self._vbatt_ignored = True       # don't pop up again during this job
+
+    def _vbatt_dialog_closed(self):
+        self._vbatt_dialog = None
+
+    def _battery_ok_to_start(self, job):
+        """Before a Read/Flash: suggest a charger if the battery is below the threshold."""
+        volts = self.vbatt.fresh()
+        if volts is None and self._vbatt_dll:
+            volts = self.vbatt.poll()        # a quick reading right now
+        if volts is None or volts >= vbatt.LOW:
+            return True
+        if self._vbatt_dialog is not None:
+            self._vbatt_dialog.destroy(); self._vbatt_dialog = None
+        dlg = VoltageDialog(self, mode=VB_PRESTART, job=job, volts=volts)
+        self._vbatt_dialog = dlg
+        try:
+            return dlg.show_modal()
+        finally:
+            self._vbatt_dialog = None
+
+    def _set_paused(self, paused):
+        if paused:
+            self.pause_flag.set()
+            self._post("status", "Pausing after the current block…")
+        else:
+            self.pause_flag.clear()
+            self._post("status", "Resumed.")
+        if self._vbatt_dialog is not None:
+            self._vbatt_dialog.set_paused(paused)
+
+    def _wait_while_paused(self):
+        """Worker thread: block while Pause is on. Returns True if Stop was pressed."""
+        if not self.pause_flag.is_set():
+            return self.stop_flag.is_set()
+        self._post("status", "Paused. The ECU is waiting. Click the battery voltage to Resume.")
+        while self.pause_flag.is_set() and not self.stop_flag.is_set():
+            time.sleep(0.2)
+        if not self.stop_flag.is_set():
+            self._post("status", "Resumed.")
+        return self.stop_flag.is_set()
+
+    def _should_stop_or_pause(self):
+        return self._wait_while_paused()
+
+    def _flash_pause_point(self):
+        if self._wait_while_paused():
+            raise RuntimeError("Flash stopped while paused, part-way through writing. The ECU won't start "
+                               "until a flash finishes: connect power and flash again.")
 
     def _note_traffic_log(self):
         if operations.last_traffic_log:
@@ -1240,8 +1429,8 @@ class NoDiceApp(ctk.CTk):
     def _add_from_a2l(self):
         if self._params_locked():
             return
-        if not hasattr(self, "_a2l_state"):
-            self._a2l_state = A2LState()
+        if getattr(self, "_a2l_state", None) is None or self._a2l_state.platform != self.selected_platform():
+            self._a2l_state = A2LState(self.selected_platform())
         picked = A2LPicker(self, self._a2l_state).show()
         if picked:
             self.params.extend(picked); self._refill_tree()
@@ -1259,13 +1448,18 @@ class NoDiceApp(ctk.CTk):
             return
         if not self.params:
             self._status("Load or add some parameters first."); return
-        from .. import autoport, xref as xref_mod
-        st = getattr(self, "_a2l_state", None) or A2LState()
+        from .. import xref as xref_mod
+        st = getattr(self, "_a2l_state", None)
+        if st is None or st.platform != self.selected_platform():
+            st = A2LState(self.selected_platform())
         self._a2l_state = st
-        if st.a2l is None:
-            if not autoport.available():
-                self._status("No A2L available: use Add from A2L… to load one first."); return
-            st.a2l, st.a2l_path = autoport.builtin_a2l(), autoport.BUILTIN_A2L_NAME
+        try:
+            has_a2l = st.load_saved_a2l(self.settings)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            self._status(f"Couldn't read this platform's A2L: {exc}"); return
+        if not has_a2l:
+            self._status(f"No A2L for {st.platform} yet: add one with Add from A2L… → Load A2L…, "
+                         "then labels can be matched."); return
         if not st.proven:
             saved = self.settings.get("xref_proven")
             if isinstance(saved, dict):
@@ -1447,6 +1641,8 @@ class NoDiceApp(ctk.CTk):
             self._status("Busy -- wait for the current action to finish."); return
         if self._can_tab_connected():
             return
+        if not self._platform_ok():
+            return
         self._count_use()
         self._logger_stop.clear()
         self._connected = True
@@ -1622,6 +1818,11 @@ class NoDiceApp(ctk.CTk):
 
     # -- updater --------------------------------------------------------------
     def _on_check_updates(self):
+        if self.busy:
+            messagebox.showinfo("Wait for the job to finish", parent=self,
+                                message="Installing an update restarts NoDiCE, which would stop the read or "
+                                        "flash that's running. Check again when it's done.")
+            return
         self._update_btn.configure(state="disabled", text="Checking…")
         self._status("Checking for updates…")
         def work():
@@ -1634,6 +1835,10 @@ class NoDiceApp(ctk.CTk):
 
     def _handle_update_result(self, res):
         status = res.get("status")
+        if status == "available" and self.busy:
+            self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+            self._status("Update found. It will install when you check again after the current job.")
+            return
         if status == "available":
             # Found something -- install it, then relaunch.
             self._update_btn.configure(state="disabled", text="Installing…")
@@ -1728,6 +1933,8 @@ class NoDiceApp(ctk.CTk):
                     self._handle_update_result(payload)
                 elif kind == "update_applied":
                     self._handle_update_applied(payload)
+                elif kind == "vbatt":
+                    self._on_vbatt(payload)
                 elif kind == "done":
                     self._job_finished()
         except queue.Empty:

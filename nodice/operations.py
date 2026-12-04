@@ -39,9 +39,7 @@ def detect_adapters():
 
 
 def identify_adapter(device):
-    lib = j2534.J2534Library(device.function_library)
-    lib.load()
-    lib.open()
+    lib = j2534.shared.acquire(device.function_library)
     try:
         info = {"opened": True, "firmware": None, "driver": None, "api": None}
         try:
@@ -51,12 +49,17 @@ def identify_adapter(device):
             pass
         return info
     finally:
-        lib.close()
+        j2534.shared.release(lib)
 
 
 # ---------------------------------------------------------------------------
 # A connected D2 session (opens adapter + one CAN channel)
 # ---------------------------------------------------------------------------
+
+# HS CAN speed for every connection (the Connection page's CAN Baud Rate);
+# None = the platform default (500k on P1).
+HS_BAUDRATE = None
+
 
 class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
@@ -80,12 +83,15 @@ class D2Connection:
         return [b for b in (self.can, self.ms) if b is not None]
 
     def __enter__(self):
-        self._lib = j2534.J2534Library(self.device.function_library)
-        self._lib.load()
-        self._lib.open()
-        self._channel, self.can = p1.open_d2_channel(
-            self._lib, pass_all=self.pass_all, pins=self.pins
-        )
+        self._lib = j2534.shared.acquire(self.device.function_library)
+        try:
+            self._channel, self.can = p1.open_d2_channel(
+                self._lib, pass_all=self.pass_all, pins=self.pins, baudrate=HS_BAUDRATE
+            )
+        except BaseException:
+            j2534.shared.release(self._lib)
+            self._lib = None
+            raise
         if self.with_ms:
             if not p1.ms_bus_possible(self.pins):
                 self.ms_error = "HS is already using pins 3+11"
@@ -110,7 +116,8 @@ class D2Connection:
                         pass
         finally:
             if self._lib is not None:
-                self._lib.close()
+                j2534.shared.release(self._lib)
+                self._lib = None
 
 
 # ---------------------------------------------------------------------------
@@ -710,8 +717,13 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
 
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
-                   on_state=None, on_status=None, on_progress=None, should_stop=None, start=None):
+                   on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
+                   pause_point=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
+
+    `pause_point()` is called between write batches (the SBL is idle there:
+    it just waits and keeps its own watchdog fed); it may block while the
+    user has paused the flash.
 
     Same outline as the old D2FlasherImpl: sleep the buses, start the PBL,
     upload + start the SBL, erase, write + verify, and ALWAYS wake the buses
@@ -796,7 +808,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                 on_state("write")
                 step(f"Writing 0x{total:X} bytes")
                 if me9:
-                    d2.bootloader.write_me9(can, ecu_addr, chunks, on_progress, on_status)
+                    d2.bootloader.write_me9(can, ecu_addr, chunks, on_progress, on_status,
+                                            pause_point=pause_point)
                 else:
                     d2.bootloader.transfer_data(can, ecu_addr, chunks, on_progress, on_status)
                 on_status("Written and verified.")

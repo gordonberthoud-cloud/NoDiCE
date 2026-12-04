@@ -14,6 +14,8 @@ loads the vendor's Windows driver. On other systems importing it is fine, but
 
 import ctypes
 import os
+import threading
+import time
 
 from . import constants as c
 from .dllinfo import dll_bits, process_bits
@@ -28,6 +30,10 @@ class J2534Library:
         self.dll_path = dll_path
         self._dll = None
         self.device_id = None
+        # One driver call at a time per adapter. A job's thread and the battery
+        # voltage reader share the open adapter, and not every vendor driver
+        # copes with two calls at once.
+        self.lock = threading.RLock()
 
     # -- loading / opening ----------------------------------------------------
     def load(self):
@@ -111,8 +117,17 @@ class J2534Library:
 
     def close(self):
         if self._dll is not None and self.device_id is not None:
-            self._dll.PassThruClose(self.device_id)
+            with self.lock:
+                self._dll.PassThruClose(self.device_id)
             self.device_id = None
+
+    def read_vbatt(self):
+        """Battery voltage at OBD pin 16, in volts (the READ_VBATT ioctl)."""
+        mv = ctypes.c_ulong(0)
+        with self.lock:
+            rc = self._dll.PassThruIoctl(self.device_id, c.READ_VBATT, None, ctypes.byref(mv))
+        check(rc, self, "PassThruIoctl(READ_VBATT)")
+        return mv.value / 1000.0
 
     # -- info -----------------------------------------------------------------
     def read_version(self):
@@ -140,9 +155,10 @@ class J2534Library:
     def connect(self, protocol_id, flags, baudrate):
         """Connect one bus and return a J2534Channel."""
         ch = ctypes.c_ulong(0)
-        rc = self._dll.PassThruConnect(
-            self.device_id, protocol_id, flags, baudrate, ctypes.byref(ch)
-        )
+        with self.lock:
+            rc = self._dll.PassThruConnect(
+                self.device_id, protocol_id, flags, baudrate, ctypes.byref(ch)
+            )
         check(rc, self, "PassThruConnect")
         return J2534Channel(self, ch.value, protocol_id, flags, baudrate)
 
@@ -161,9 +177,12 @@ class J2534Library:
 class J2534Channel:
     """One connected bus. Create via J2534Library.connect()."""
 
+    READ_SLICE_MS = 50
+
     def __init__(self, library, channel_id, protocol_id, flags, baudrate):
         self._lib = library
         self._dll = library._dll
+        self._lock = library.lock
         self.channel_id = channel_id
         self.protocol_id = protocol_id
         self.tx_flags = flags & c.CAN_29BIT_ID  # carry 29-bit flag onto sends
@@ -172,9 +191,10 @@ class J2534Channel:
     def set_config(self, params):
         """Apply a list of (parameter_id, value) tuples via SET_CONFIG ioctl."""
         cfg, _backing = make_sconfig_list(params)
-        rc = self._dll.PassThruIoctl(
-            self.channel_id, c.SET_CONFIG, ctypes.byref(cfg), None
-        )
+        with self._lock:
+            rc = self._dll.PassThruIoctl(
+                self.channel_id, c.SET_CONFIG, ctypes.byref(cfg), None
+            )
         check(rc, self._lib, "PassThruIoctl(SET_CONFIG)")
 
     def start_pass_filter(self, mask, pattern):
@@ -186,19 +206,22 @@ class J2534Channel:
         mask_msg = self._template_msg(mask)
         pattern_msg = self._template_msg(pattern)
         msg_id = ctypes.c_ulong(0)
-        rc = self._dll.PassThruStartMsgFilter(
-            self.channel_id, c.PASS_FILTER,
-            ctypes.byref(mask_msg), ctypes.byref(pattern_msg), None,
-            ctypes.byref(msg_id),
-        )
+        with self._lock:
+            rc = self._dll.PassThruStartMsgFilter(
+                self.channel_id, c.PASS_FILTER,
+                ctypes.byref(mask_msg), ctypes.byref(pattern_msg), None,
+                ctypes.byref(msg_id),
+            )
         check(rc, self._lib, "PassThruStartMsgFilter(PASS_FILTER)")
         return msg_id.value
 
     def clear_rx_buffer(self):
-        self._dll.PassThruIoctl(self.channel_id, c.CLEAR_RX_BUFFER, None, None)
+        with self._lock:
+            self._dll.PassThruIoctl(self.channel_id, c.CLEAR_RX_BUFFER, None, None)
 
     def clear_tx_buffer(self):
-        self._dll.PassThruIoctl(self.channel_id, c.CLEAR_TX_BUFFER, None, None)
+        with self._lock:
+            self._dll.PassThruIoctl(self.channel_id, c.CLEAR_TX_BUFFER, None, None)
 
     def write(self, can_id, payload, extended=True, timeout=200):
         """Send one raw CAN frame."""
@@ -217,9 +240,10 @@ class J2534Channel:
         for i, b in enumerate(data):
             msg.Data[i] = b
         num = ctypes.c_ulong(1)
-        rc = self._dll.PassThruWriteMsgs(
-            self.channel_id, ctypes.byref(msg), ctypes.byref(num), timeout
-        )
+        with self._lock:
+            rc = self._dll.PassThruWriteMsgs(
+                self.channel_id, ctypes.byref(msg), ctypes.byref(num), timeout
+            )
         check(rc, self._lib, "PassThruWriteMsgs")
 
     def read(self, max_msgs=16, timeout=100):
@@ -229,12 +253,20 @@ class J2534Channel:
         timeout. Only a genuine driver error raises.
         """
         arr = (PASSTHRU_MSG * max_msgs)()
-        num = ctypes.c_ulong(max_msgs)
-        rc = self._dll.PassThruReadMsgs(
-            self.channel_id, arr, ctypes.byref(num), timeout
-        )
-        if rc in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT):
-            return []
+        # Long waits are done in short slices so the adapter is free between
+        # them (the battery voltage reader needs it during a long erase).
+        deadline = time.monotonic() + timeout / 1000.0
+        while True:
+            left = max(0, int((deadline - time.monotonic()) * 1000))
+            num = ctypes.c_ulong(max_msgs)
+            with self._lock:
+                rc = self._dll.PassThruReadMsgs(
+                    self.channel_id, arr, ctypes.byref(num), min(left, self.READ_SLICE_MS)
+                )
+            if rc not in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT):
+                break
+            if left <= self.READ_SLICE_MS:
+                return []
         check(rc, self._lib, "PassThruReadMsgs")
         out = []
         for i in range(num.value):
@@ -264,7 +296,8 @@ class J2534Channel:
 
     def disconnect(self):
         if self._dll is not None and self.channel_id is not None:
-            self._dll.PassThruDisconnect(self.channel_id)
+            with self._lock:
+                self._dll.PassThruDisconnect(self.channel_id)
             self.channel_id = None
 
     def __enter__(self):

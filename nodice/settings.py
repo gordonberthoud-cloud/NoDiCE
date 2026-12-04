@@ -16,6 +16,9 @@ DEFAULTS = {
     "device": "",
     "pins": "",
     "ecu": "",
+    "platform": "",
+    "baud": "",              # CAN Baud Rate dropdown label ("" = Default)
+    "a2l_by_platform": {},
     "sort": SORT_USED,
     "flash_warning": True,
     "record_traffic": True,
@@ -25,7 +28,7 @@ DEFAULTS = {
     "xref_target": "",
     "share_choice": "",
     "last_dir": "",          # folder of the last file opened or saved (every Browse/Save starts there)   # the "Flashing failures can happen" popup
-    "usage": {"device": {}, "pins": {}, "ecu": {}},
+    "usage": {"device": {}, "pins": {}, "ecu": {}, "platform": {}, "baud": {}},
 }
 
 
