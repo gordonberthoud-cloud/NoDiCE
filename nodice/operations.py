@@ -656,9 +656,8 @@ def pin_crack(device, pins=p1.PINS_DEFAULT, downward=False, on_status=None, shou
     """
     on_status = on_status or (lambda m: None)
     on_status(
-        "D2 PIN cracking is not implemented yet. The original tool left this as "
-        "a stub for D2 (P1) ECUs because D2 has no standard security-access "
-        "command. We'll build the real sequence from a capture of your ECM's "
-        "auth exchange."
+        "PIN extraction isn't available on P1 (D2) cars yet. The old tool's D2 "
+        "version never sent anything, so it only ever timed out. No PIN is needed "
+        "to read, log or flash the engine ECU."
     )
     return {"implemented": False}

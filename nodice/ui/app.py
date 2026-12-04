@@ -96,6 +96,22 @@ def _set_windows_app_id():
         pass
 
 
+PIN_STATUS_TEXT = (
+    "What it would do: find a module's security PIN by trying codes one after another.\n\n"
+    "Why it's switched off: P1 cars talk \"D2\", which has no standard way to send a PIN. "
+    "The old VolvoTools CLI never actually built this for D2. Its PIN step sent nothing and "
+    "always answered \"wrong\", so on a P1 every attempt just waited out a 30-second timeout, "
+    "whatever address you picked. Only its version for newer (UDS) Volvos was real.\n\n"
+    "Good to know:\n"
+    "  \u2022  You don't need a PIN to read, log or flash the engine ECU on a P1. Your reads "
+    "already worked without one.\n"
+    "  \u2022  On these cars the immobiliser PIN normally lives in the CEM (central module), "
+    "not the engine ECU.\n\n"
+    "To build it for real we'd need a capture of a working PIN exchange from a dealer tool "
+    "(VIDA/DiCE) on your car. Until then this button stays off so it can't waste your time."
+)
+
+
 class NoDiceApp(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -519,11 +535,13 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(rd, text="\U0001f4d6  Read ECU Memory", command=self._on_read).pack(anchor="w", pady=8)
 
         pn = tabs.tab("PIN")
-        ctk.CTkLabel(pn, text="Brute-force PIN extraction.", text_color="gray60").pack(anchor="w", pady=6)
+        ctk.CTkLabel(pn, text="PIN extraction: not available on P1 cars yet",
+                     font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", pady=(6, 2))
+        ctk.CTkLabel(pn, text=PIN_STATUS_TEXT, justify="left", wraplength=900,
+                     text_color="gray70").pack(anchor="w")
         self.pin_down = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(pn, text="Search downward", variable=self.pin_down).pack(anchor="w")
-        ctk.CTkButton(pn, text="\U0001f511  Run PIN Extraction", fg_color=theme.PURPLE,
-                      hover_color=theme.PURPLE_HOVER, command=self._on_pin).pack(anchor="w", pady=8)
+        ctk.CTkButton(pn, text="\U0001f511  PIN extraction (not available yet)", fg_color=theme.PURPLE,
+                      hover_color=theme.PURPLE_HOVER, state="disabled").pack(anchor="w", pady=8)
 
         wk = tabs.tab("Wakeup")
         ctk.CTkLabel(wk, text="Send CAN wakeup frames to restore bus activity.", text_color="gray60").pack(anchor="w", pady=6)

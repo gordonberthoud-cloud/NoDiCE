@@ -153,7 +153,7 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   is why its reads never got past "set address". Both CAN buses (HS + MS) are
   put to sleep first and **always** woken up afterwards, even if the read
   fails. The status bar shows each step, a moving bar, the elapsed time and %.
-- **PIN** — PIN extraction. (See the honest note under *Status*.)
+- **PIN** — switched off for P1, with a plain explanation: the old tool's D2 PIN step never sent anything (it only timed out). No PIN is needed to read, log or flash the engine ECU; the immobiliser PIN normally lives in the CEM.
 - **Wakeup** — send CAN wakeup frames.
 - **Test** — a quick connectivity check.
 
