@@ -24,8 +24,12 @@ SIM = os.path.join(FW, "build", "fastloader-sim")
 
 
 def build_sim():
-    """Build the pretend ECU; returns its path or None if no C compiler."""
-    if not shutil.which("make") or not shutil.which("cc"):
+    """Build the pretend ECU; returns its path, or None where it can't run.
+
+    The pretend ECU uses POSIX pipes (poll, select on a pipe), so it runs on
+    Linux/macOS only; the "Fast loader" workflow runs these tests on Linux.
+    """
+    if os.name != "posix" or not shutil.which("make") or not shutil.which("cc"):
         return None
     r = subprocess.run(["make", "-s", "sim"], cwd=FW, capture_output=True, text=True)
     if r.returncode != 0:

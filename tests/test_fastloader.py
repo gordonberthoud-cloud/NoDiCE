@@ -14,7 +14,7 @@ from nodice import fast_ops
 
 from tests.fastloader_sim import SimEcu, FakeConn, build_sim
 
-SIM = build_sim()          # None without a C compiler (then these tests are skipped)
+SIM = build_sim()          # None on Windows / without a C compiler (then these are skipped)
 MARKER = 0x1FFFFC
 
 
@@ -26,7 +26,7 @@ def make_image(seed=1):
     return bytes(img)
 
 
-@unittest.skipIf(SIM is None, "no C compiler for the pretend ECU")
+@unittest.skipIf(SIM is None, "the pretend ECU needs Linux/macOS and a C compiler")
 class LoaderProtocolTest(unittest.TestCase):
     """Drive the loader directly (no PBL step)."""
 
@@ -166,7 +166,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(out[-1].action, "erase")
 
 
-@unittest.skipIf(SIM is None, "no C compiler for the pretend ECU")
+@unittest.skipIf(SIM is None, "the pretend ECU needs Linux/macOS and a C compiler")
 class JobsTest(unittest.TestCase):
     """The whole Read / Flash jobs, PBL upload included."""
 
