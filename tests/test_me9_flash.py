@@ -102,6 +102,34 @@ class Me9Write(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             bl.write_me9(ecu, 0x7A, [(0x19AA00, bytes(200))], pause_point=stop)
 
+    def test_blank_pieces_are_skipped_but_still_verified(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        data = bytearray(b"\xFF" * 0x3000)
+        data[0x10:0x20] = b"\x11" * 16          # first 1 KB piece has data
+        data[0x2400:0x2410] = b"\x22" * 16      # so does one near the end
+        sent = []
+        real = ecu.send_many
+        ecu.send_many = lambda frames, t=200: (sent.extend(frames), real(frames, t))
+        done = []
+        bl.write_me9(ecu, 0x7A, [(0x40000, bytes(data))], done.append)
+        self.assertEqual(sum(done), len(data))
+        self.assertEqual(sum(f.data[1] - 0xA8 for f in sent), 2 * 0x400)   # only the two pieces
+        self.assertEqual(bytes(ecu.mem.get(0x40000 + i, 0xFF) for i in range(len(data))), bytes(data))
+
+    def test_skipped_area_that_isnt_blank_fails_verify(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        ecu.mem[0x40800] = 0x12                  # pretend the erase missed a byte
+        with self.assertRaises(RuntimeError):
+            bl.write_me9(ecu, 0x7A, [(0x40000, b"\x55" * 4 + b"\xFF" * 0xFFC)])
+
+    def test_segments_are_aligned_to_the_flash_address(self):
+        data = b"\xFF" * 0x200 + b"\x01" + b"\xFF" * 0xDFF    # starts 0x200 before a 1 KB boundary
+        self.assertEqual(bl.nonblank_segments(0x40200, data), [(0, 0x600), (0xE00, 0x1000)])  # partial edge pieces always written
+        self.assertEqual(bl.nonblank_segments(0x40000, b"\xFF" * 0x800), [])
+        self.assertEqual(bl.nonblank_segments(0x40000, b"\x00" * 0x801), [(0, 0x801)])
+
     def test_verify_checks_each_64k_piece(self):
         ecu = FakeMe9()
         bl.erase_me9(ecu, 0x7A)
@@ -187,3 +215,34 @@ class Me9Plan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartPbl(unittest.TestCase):
+    class _Ecu:
+        def __init__(self, answer_on):
+            self.answer_on, self.asked, self.queue = answer_on, 0, []
+
+        def send(self, frame, timeout_ms=200):
+            if bytes(frame.data)[1] == 0xC0:
+                self.asked += 1
+                if self.asked >= self.answer_on:
+                    self.queue.append(bytes([0x7A, 0xC6, 0, 0, 0, 0, 0, 0]))
+
+        def receive_one(self, timeout_ms=1000):
+            return CanFrame(0x1, self.queue.pop(0), extended=True) if self.queue else None
+
+    def test_second_try_works(self):
+        from unittest import mock
+        ecu, notes = self._Ecu(answer_on=2), []
+        with mock.patch.object(bl.time, "sleep"):
+            bl.start_pbl(ecu, 0x7A, notes.append)
+        self.assertEqual(ecu.asked, 2)
+        self.assertEqual(len(notes), 1)
+
+    def test_gives_up_with_a_plain_message(self):
+        from unittest import mock
+        ecu = self._Ecu(answer_on=99)
+        with mock.patch.object(bl.time, "sleep"), self.assertRaises(RuntimeError) as cm:
+            bl.start_pbl(ecu, 0x7A)
+        self.assertEqual(ecu.asked, bl.PBL_TRIES)
+        self.assertIn("ignition", str(cm.exception))

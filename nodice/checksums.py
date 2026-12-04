@@ -163,6 +163,22 @@ def check(data):
             "blocks": found, "unchecked": sum(1 for b in found if b.unknown)}
 
 
+def summary(res):
+    """One-line result. Blocks over areas the file doesn't have are counted as
+    "not checked", never as wrong: correcting never touches them."""
+    found = res["blocks"]
+    code = sum(1 for b in found if b.table == "code")
+    cal = len(found) - code
+    bad = sum(1 for b in found if not b.unknown and not b.ok)
+    unchecked = sum(1 for b in found if b.unknown)
+    text = f"{code} code + {cal} calibration blocks: "
+    text += f"{bad} WRONG -- save a corrected copy before flashing" if bad else "ALL OK"
+    if unchecked:
+        text += (f" ({unchecked} not checked: they cover areas the file doesn't have, "
+                 "which flashing doesn't touch -- leave them as they are)")
+    return text
+
+
 def correct(data):
     """Return a corrected copy of ``data`` (the original is never changed).
 

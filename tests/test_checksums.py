@@ -171,3 +171,39 @@ class Ui(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class UncheckedBlocks(unittest.TestCase):
+    """A NoDiCE read has FF over 0x000000-0x01FFFF and 0x090000-0x09FFFF; the two
+    code entries over 0x090700-0x09FFFF must read "not checked", never "WRONG",
+    must never be corrected, and must not stop a flash."""
+
+    def _nodice_read(self):
+        import gzip
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "nodice", "data", "xref", "volvo_P010BC00.bin.gz")
+        if not os.path.exists(path):
+            self.skipTest("bundled Volvo image not available")
+        data = bytearray(gzip.open(path).read())
+        data[0x000000:0x020000] = b"\xFF" * 0x20000
+        data[0x090000:0x0A0000] = b"\xFF" * 0x10000
+        return bytes(data)
+
+    def test_unread_area_is_not_checked_not_wrong(self):
+        from nodice import checksums as cs
+        data = self._nodice_read()
+        res = cs.check(data)
+        self.assertIsNone(res["problem"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["unchecked"], 2)
+        text = cs.summary(res)
+        self.assertIn("ALL OK", text)
+        self.assertNotIn("WRONG", text)
+        self.assertIn("2 not checked", text)
+
+    def test_correct_leaves_unread_entries_alone(self):
+        from nodice import checksums as cs
+        data = self._nodice_read()
+        self.assertEqual(cs.correct(data), data)
