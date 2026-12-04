@@ -5,7 +5,7 @@ COLOR_THEME = "blue"
 
 WINDOW_SIZE = "1260x840"
 WINDOW_MIN = (980, 660)
-SIDEBAR_WIDTH = 200
+SIDEBAR_WIDTH = 150
 
 # Accent colors used on action buttons (same palette as the old UI).
 BLUE = "#1f6aa5"

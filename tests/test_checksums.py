@@ -111,6 +111,31 @@ class Checksums(unittest.TestCase):
             cs.correct(bytes(no_cal))
 
 
+class WholeFlashRead(unittest.TestCase):
+    """A NoDiCE whole-flash read has 0xFF where the bootloader can't read."""
+
+    def _read_like(self):
+        d = bytearray(make_image())
+        d[0x000000:0x020000] = b"\xFF" * 0x20000
+        d[0x090000:0x0A0000] = b"\xFF" * 0x10000
+        return bytes(d)
+
+    def test_blocks_over_the_gap_are_not_checked_and_rest_is_ok(self):
+        res = cs.check(self._read_like())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["unchecked"], 1)   # the 0x90000-0x9FFFF block
+        gap = [b for b in res["blocks"] if b.unknown][0]
+        self.assertEqual((gap.start, gap.end), (0x090000, 0x09FFFF))
+
+    def test_correct_never_touches_unchecked_sums(self):
+        d = bytearray(self._read_like())
+        d[0x1D0000] ^= 1
+        fixed = cs.correct(bytes(d))
+        gap = [b for b in cs.blocks(fixed) if b.unknown][0]
+        self.assertEqual(fixed[gap.where + 8:gap.where + 16], d[gap.where + 8:gap.where + 16])
+        self.assertTrue(cs.check(fixed)["ok"])
+
+
 class FlashPlanChecksPlan(unittest.TestCase):
     def _write(self, data):
         path = os.path.join(tempfile.mkdtemp(), "fw.bin")

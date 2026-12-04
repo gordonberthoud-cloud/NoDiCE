@@ -414,7 +414,19 @@ def resolve_sbl(ecu_addr, sbl_path):
 def dump_memory(device, ecu_addr, start, size, out_path,
                 pins=p1.PINS_DEFAULT, sbl_path=None,
                 on_status=None, on_progress=None, should_stop=None):
-    """Read `size` bytes from `start` and save to `out_path`. Read-only.
+    """Read `size` bytes from `start` and save to `out_path`. Read-only."""
+    return dump_regions(device, ecu_addr, [(start, start + size)], out_path, None,
+                        pins, sbl_path, on_status, on_progress, should_stop)
+
+
+def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
+                 pins=p1.PINS_DEFAULT, sbl_path=None,
+                 on_status=None, on_progress=None, should_stop=None):
+    """Read one or more [start, end) regions in one bootloader session. Read-only.
+
+    With `image_size`, the file is that big, each region sits at its own
+    address and everything not read is 0xFF (a "whole flash" read). Without
+    it, the regions are saved one after another.
 
     Same sequence as the old D2ReaderME7 / D2FlasherImpl: sleep the buses,
     start the primary bootloader, upload + start the secondary bootloader
@@ -429,10 +441,12 @@ def dump_memory(device, ecu_addr, start, size, out_path,
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     if _is_me9_sbl(sbl):
-        problem = p1.me9_sbl_range_problem(start, size)
-        if problem:
-            raise ValueError(problem)   # before touching the car
-    step = _Steps(on_status, 5 if sbl else 4)
+        for lo, hi in regions:
+            problem = p1.me9_sbl_range_problem(lo, hi - lo)
+            if problem:
+                raise ValueError(problem)   # before touching the car
+    step = _Steps(on_status, (4 if sbl else 3) + len(regions))
+    image = bytearray(b"\xFF" * image_size) if image_size else bytearray()
 
     with D2Connection(device, pins, with_ms=True) as conn:
         can = conn.can
@@ -451,20 +465,30 @@ def dump_memory(device, ecu_addr, start, size, out_path,
                 if sbl.call:
                     on_status(f"Starting the secondary bootloader at 0x{sbl.call:X}...")
                     d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
-                step(f"Reading 0x{size:X} bytes from 0x{start:X}")
-                data = _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_status)
-            else:
-                step(f"Reading 0x{size:X} bytes from 0x{start:X} (checksum method, slow)")
-                data = d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress,
-                                                          should_stop, on_status)
+            for lo, hi in regions:
+                if should_stop():
+                    break
+                size = hi - lo
+                if sbl is not None:
+                    step(f"Reading 0x{size:X} bytes from 0x{lo:X}")
+                    data = _sbl_read(can, ecu_addr, sbl, lo, size, on_progress, should_stop, on_status)
+                else:
+                    step(f"Reading 0x{size:X} bytes from 0x{lo:X} (checksum method, slow)")
+                    data = d2.bootloader.read_memory_checksum(can, ecu_addr, lo, size, on_progress,
+                                                              should_stop, on_status)
+                if image_size:
+                    image[lo:lo + len(data)] = data
+                else:
+                    image += data
 
             with open(out_path, "wb") as fh:
-                fh.write(data)
-            on_status(f"Saved {len(data)} bytes to {out_path}")
+                fh.write(bytes(image))
+            on_status(f"Saved {len(image)} bytes to {out_path}"
+                      + (" (stopped early: the rest is 0xFF)" if should_stop() else ""))
         finally:
             step("Waking the network")
             _wake_buses(conn, on_status)
-    return len(data)
+    return len(image)
 
 
 # ---------------------------------------------------------------------------

@@ -31,23 +31,29 @@ CODE_TABLE = (0x0A0000, 0x0A0360)
 CAL_SCAN = (0x1C2000, 0x1E0000)
 CAL_CPU_BASE = 0x400000
 ENTRY = 16
+# Areas the ME9.0 bootloader can't read. A NoDiCE "whole flash" read leaves
+# them 0xFF; a block that covers such a blank area can't be checked (its real
+# bytes are in the ECU, not the file) and is never "corrected".
+UNREADABLE = ((0x000000, 0x020000), (0x090000, 0x0A0000))
 FIX_ROUNDS = 6  # a block can include a table entry, so settle in a few passes
 
 
 class Block:
-    __slots__ = ("table", "where", "start", "end", "stored", "stored_inv", "calc")
+    __slots__ = ("table", "where", "start", "end", "stored", "stored_inv", "calc", "unknown")
 
-    def __init__(self, table, where, start, end, stored, stored_inv, calc):
+    def __init__(self, table, where, start, end, stored, stored_inv, calc, unknown=False):
         self.table, self.where = table, where
         self.start, self.end = start, end
         self.stored, self.stored_inv, self.calc = stored, stored_inv, calc
+        self.unknown = unknown
 
     @property
     def ok(self):
         return self.stored == self.calc and self.stored_inv == (~self.calc & 0xFFFFFFFF)
 
     def describe(self):
-        state = "OK" if self.ok else "WRONG"
+        state = "not checked (covers an area the file doesn't have)" if self.unknown else \
+            ("OK" if self.ok else "WRONG")
         return (f"{self.table:<11} entry @0x{self.where:06X}  0x{self.start:06X}-0x{self.end:06X}  "
                 f"stored {self.stored:08X}  should be {self.calc:08X}  {state}")
 
@@ -106,12 +112,20 @@ def _cal_entries(data):
         yield where, start, end, stored, inv
 
 
+def blank_areas(data):
+    """The unreadable areas that are all 0xFF in this file (i.e. weren't read)."""
+    return [(lo, hi) for lo, hi in UNREADABLE
+            if hi <= len(data) and data[lo:hi] == b"\xFF" * (hi - lo)]
+
+
 def blocks(data):
     """Every checksum block in the image, code table first."""
+    blank = blank_areas(data)
     out = []
     for table, entries in (("code", _code_entries(data)), ("calibration", _cal_entries(data))):
         for where, start, end, stored, inv in entries:
-            out.append(Block(table, where, start, end, stored, inv, word_sum(data, start, end)))
+            unknown = any(start < hi and end >= lo for lo, hi in blank)
+            out.append(Block(table, where, start, end, stored, inv, word_sum(data, start, end), unknown))
     return out
 
 
@@ -134,7 +148,8 @@ def check(data):
     """{"ok", "problem", "blocks"} for a whole image."""
     why = problem(data)
     found = [] if why else blocks(data)
-    return {"ok": why is None and all(b.ok for b in found), "problem": why, "blocks": found}
+    return {"ok": why is None and all(b.ok for b in found if not b.unknown), "problem": why,
+            "blocks": found, "unchecked": sum(1 for b in found if b.unknown)}
 
 
 def correct(data):
@@ -149,15 +164,18 @@ def correct(data):
     out = bytearray(data)
     for _ in range(FIX_ROUNDS):
         for b in blocks(out):
+            if b.unknown:
+                continue
             calc = word_sum(out, b.start, b.end)
             struct.pack_into(">II", out, b.where + 8, calc, ~calc & 0xFFFFFFFF)
-        if all(b.ok for b in blocks(out)):
+        if all(b.ok for b in blocks(out) if not b.unknown):
             break
     else:
         raise ValueError("The checksums didn't settle, so nothing was saved.")
     allowed = set()
     for b in blocks(out):
-        allowed.update(range(b.where + 8, b.where + 16))
+        if not b.unknown:
+            allowed.update(range(b.where + 8, b.where + 16))
     stray = next((i for i in range(len(out)) if out[i] != data[i] and i not in allowed), None)
     if stray is not None:
         raise ValueError(f"Correcting would change a byte outside the checksum fields (0x{stray:06X}), "

@@ -126,36 +126,28 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 (defaults to the engine ECM 0x7A). *Detect Adapter* confirms the adapter works;
 *Read VIN* asks the CEM for the VIN and vehicle configuration (read-only).
 
-**Flasher** — five sub-tabs, matching your old tool:
-- **Flash** — write a firmware `.bin`/`.vbf` (with an optional bootloader SBL).
-  On the P1 ME9.0 the bootloader erases the whole program area
-  (`0x20000`-`0x8FFFF` and `0xA0000`-`0x1FFFFF`) in one go, so Flash needs a
-  full 2 MB `.bin`. NoDiCE checks the file before touching the car, waits for
-  the erase to finish, writes while respecting the bootloader's "busy" signal,
-  checks each region by checksum, and always wakes the buses afterwards.
-  Clicking Flash first shows a reminder to have a recovery method and a
-  backup read (**Go to Read** or **Acknowledge and Proceed**; tick *Don't show
-  again* to hide it, and turn it back on in Settings). A P1 ME9.0 `.bin` must
-  also pass its checksum check, or NoDiCE won't flash it.
-  **Start (erase) address:** for the P1 ME9.0, `0x020000` (whole program
-  area) or `0x1E0000` (only the 64 KB block `0x1E0000`-`0x1EFFFF`); those are
-  the only two the stock bootloader accepts. **Custom** shows a box to type
-  any address; the stock bootloader refuses others (F9 02), and NoDiCE stops
-  and says so with nothing erased.
-  Before writing, it **automatically backs up** the regions it will overwrite
-  and asks you to confirm.
-- **Read** — dump ECU memory to a `.bin` (give a start address and size).
-  For the engine ECU, NoDiCE uploads its built-in **P1 ME9.0 secondary
-  bootloader** (Volvo part 30641755, runs at `0x7F81D0`). That bootloader has
-  no "read" command, so NoDiCE reads one byte at a time with its checksum
-  command, and only `0x20000`-`0x1FFFFF` (minus `0x90000`-`0x9FFFF`) is allowed. The old CLI loaded
-  the **P2 ME7** one instead (`0x31C000`, an address ME9.0 doesn't have), which
-  is why its reads never got past "set address". Both CAN buses (HS + MS) are
-  put to sleep first and **always** woken up afterwards, even if the read
-  fails. The status bar shows each step, a moving bar, the elapsed time and %.
-- **PIN** — switched off for P1, with a plain explanation: the old tool's D2 PIN step never sent anything (it only timed out). No PIN is needed to read, log or flash the engine ECU; the immobiliser PIN normally lives in the CEM.
-- **Wakeup** — send CAN wakeup frames.
-- **Test** — a quick connectivity check.
+**Flasher** — one page, Read and Flash side by side:
+- **Read (backup)** — pick an area: *Whole flash* (both areas the bootloader can
+  read, saved as a 2 MB file with `0xFF` in the boot area `0x0`-`0x1FFFF` and
+  the blocked `0x90000`-`0x9FFFF`), *Maps only* (`0x1C2000`-`0x1DFFFF`) or
+  *Custom* (start + size). NoDiCE uploads its built-in P1 ME9.0 bootloader
+  (part 30641755 at `0x7F81D0`) and reads one byte at a time with its checksum
+  command. Both buses are always woken afterwards.
+- **Flash** — pick a full 2 MB `.bin`; its checksums are shown as soon as you
+  pick it. Clicking Flash first shows a reminder to have a recovery method and
+  a backup read (**Go to Read** or **Acknowledge and Proceed**; *Don't show
+  again* hides it, Settings turns it back on). A P1 ME9.0 `.bin` with wrong
+  checksums is refused. **Start:** `0x020000` (whole program area) or
+  `0x1E0000` (only the 64 KB block `0x1E0000`-`0x1EFFFF`), the only two the
+  stock bootloader accepts; **Custom** shows a box for any address (the stock
+  bootloader refuses others with F9 02, and NoDiCE stops with nothing erased).
+  NoDiCE waits for the erase, writes while respecting the bootloader's "busy"
+  signal, checks every 64 KB by checksum, and always wakes the buses afterwards.
+- **Wake buses**, **Test connection** and **Stop** sit under the two cards.
+  **Advanced** holds your own SBL and the base address (leave them empty / 0x0
+  for the engine ECU). PIN extraction isn't available on P1: the old tool's D2
+  PIN step never sent anything, and no PIN is needed to read, log or flash the
+  engine ECU.
 
 **Checksum** — open a full 2 MB P1 ME9.0 `.bin`, check both checksum tables
 (the code table at `0x0A0000` and the calibration table inside the maps, found
@@ -174,6 +166,12 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   Min/Max**).
 - A **Live Plot** tab with up to 4 scrolling plots, a selectable time window,
   per-parameter Y1/Y2 axis assignment, and Pause.
+- **Add from A2L…** — load an A2L (e.g. the Ford Focus RS ME9.0C P050F100
+  one), search its RAM labels by name or description, and add them with
+  address, size, sign, factor, offset, unit and bitmask filled in. Optionally
+  load the A2L's own binary (master) and yours, and NoDiCE ports each address
+  to your software by matching the code that uses it, with a confidence.
+  Check ported values on the car.
 - A **Live Log** tab, plus an **output folder** and **Start / Stop Logging** to
   record a timestamped CSV.
 
