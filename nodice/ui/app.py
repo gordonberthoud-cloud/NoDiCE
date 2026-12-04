@@ -1141,7 +1141,7 @@ class NoDiceApp(ctk.CTk):
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
             tags = () if prm.enabled else ("disabled",)
-            if prm.enabled and prm.match in ("low", "edited"):
+            if prm.enabled and prm.match in ("low", "layout", "edited"):
                 tags = ("match_low",)
             self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
 
@@ -1229,7 +1229,7 @@ class NoDiceApp(ctk.CTk):
     def _sort_by(self, col):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
                    "source": lambda p: p.source_addr if p.source_addr is not None else -1,
-                   "match": lambda p: ("low", "medium", "high", "as A2L", "edited", "").index(p.match) if p.match in ("low", "medium", "high", "as A2L", "edited", "") else 9,
+                   "match": lambda p: ("low", "layout", "medium", "high", "as A2L", "edited", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "as A2L", "edited", "") else 9,
                    "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:

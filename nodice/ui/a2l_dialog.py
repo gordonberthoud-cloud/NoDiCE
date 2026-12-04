@@ -25,6 +25,19 @@ class A2LState:
         self.master_path = ""
         self.target = None
         self.target_path = ""
+        self._porter = None
+
+    def porter(self):
+        """One Porter per master/target pair, so its work is reused."""
+        if self.master is None or self.target is None:
+            return None
+        p = self._porter
+        if p is None or p.master is not self.master or p.target is not self.target:
+            p = self._porter = xref.Porter(self.master, self.target)
+        return p
+
+    def known_addresses(self):
+        return sorted({m.address for m in self.a2l.measurements}) if self.a2l else []
 
 
 class A2LPicker(ctk.CTkToplevel):
@@ -194,20 +207,25 @@ class A2LPicker(ctk.CTkToplevel):
             self._busy("Select one or more rows first (Ctrl/Shift-click for several).")
             return
         s = self._st
-        port = s.master is not None and s.target is not None
+        porter = s.porter()
+        port = porter is not None
+        if port:
+            self._busy("Porting addresses (the first one takes a few seconds)…")
+            known = s.known_addresses()
         added, missed = [], []
         for m in picks:
             prm = m.to_parameter()
             if port:
-                res = xref.find(s.master, s.target, m.address)
+                res = porter.port(m.address, known)
                 conf = xref.confidence(res)
                 if res["address"] is None:
                     missed.append(f"{m.name} ({conf})")
                     continue
                 prm.addr = res["address"]
                 prm.match = conf.split(":")[0]
-                prm.description = (prm.description + " " if prm.description else "") + \
-                    f"[ported: {res['votes']} code matches]"
+                how = (f"{res['votes']} code matches" if res["votes"] else
+                       f"placed by layout between 0x{res['layout'][0]:06X} and 0x{res['layout'][1]:06X}")
+                prm.description = (prm.description + " " if prm.description else "") + f"[ported: {how}]"
             added.append(prm)
         self.result += added
         text = f"Added {len(added)} parameter(s)."

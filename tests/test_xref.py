@@ -63,5 +63,27 @@ class Xref(unittest.TestCase):
         self.assertIn("never uses", xref.confidence(res))
 
 
+class Layout(unittest.TestCase):
+    """A label the code never uses is placed by its neighbours' move."""
+
+    def test_bracketed_label_follows_neighbours(self):
+        master_vars = {"nmot_w": 0x7FB79E, "rl_w": 0x7FB7AC, "tmot": 0x804576}
+        target_vars = {"nmot_w": 0x7FB3BC, "rl_w": 0x7FB3CA, "tmot": 0x804451}
+        master = xref.Binary(build(0x7FFFF0, master_vars, 0))
+        target = xref.Binary(build(0x7FFFF0, target_vars, 37))
+        porter = xref.Porter(master, target)
+        known = sorted([0x7FB79E, 0x7FB7A4, 0x7FB7AC, 0x804576])
+        res = porter.port(0x7FB7A4, known)          # unused, between nmot_w and rl_w
+        self.assertEqual(res["address"], 0x7FB7A4 - 0x7FB79E + 0x7FB3BC)
+        self.assertTrue(xref.confidence(res).startswith("layout"))
+        self.assertEqual(porter.port(0x7FB79E, known)["address"], 0x7FB3BC)
+
+    def test_unbracketed_label_stays_unfound(self):
+        master = xref.Binary(build(0x7FFFF0, {"nmot_w": 0x7FB79E, "rl_w": 0x7FBC6C, "tmot": 0x804576}, 0))
+        target = xref.Binary(build(0x7FFFF0, {"nmot_w": 0x7FB3BC, "rl_w": 0x7FB992, "tmot": 0x804451}, 37))
+        res = xref.Porter(master, target).port(0x7FA000, [0x7FA000, 0x7FB79E])
+        self.assertIsNone(res["address"])
+
+
 if __name__ == "__main__":
     unittest.main()

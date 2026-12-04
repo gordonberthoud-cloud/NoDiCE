@@ -72,6 +72,7 @@ class Binary:
         m[op == 18] &= np.uint32(0xFC000003)      # b / bl
         m[op == 16] &= np.uint32(0xFFFF0003)      # bc
         self.masked = m.astype(np.uint64)
+        self.op = op.astype(np.uint8)
         self.hashes = {k: self._window_hash(self.masked, k) for k in WINDOWS}
 
     @staticmethod
@@ -121,15 +122,165 @@ class Binary:
         return np.nonzero(self.ea == address)[0]
 
 
-def find(master, target, address):
+ANCHOR_REACH = 400       # instructions: how far an anchor may be from the use it helps place
+ANCHOR_SLACK = 3         # look this many instructions either side of the predicted spot
+LAYOUT_SPAN = 0x40       # bytes: how far apart two neighbours may be to bracket a label
+
+
+def _anchors(master, target):
+    """Code positions that appear exactly once in each binary (same 15-instruction
+    fingerprint), as two arrays sorted by master position. They line the two
+    binaries up, so code between two anchors can be compared one-to-one."""
+    k = WINDOWS[0]
+    hm, ht = master.hashes[k], target.hashes[k]
+    um, im, cm = np.unique(hm, return_index=True, return_counts=True)
+    ut, it, ct = np.unique(ht, return_index=True, return_counts=True)
+    um, im = um[cm == 1], im[cm == 1]
+    ut, it = ut[ct == 1], it[ct == 1]
+    common, a, b = np.intersect1d(um, ut, assume_unique=True, return_indices=True)
+    keep = common != 0
+    mi, ti = im[a][keep], it[b][keep]
+    order = np.argsort(mi)
+    return mi[order], ti[order]
+
+
+def _same_instr(master, target, r, q):
+    """Same instruction apart from the address/offset bits?"""
+    if master.masked[r] == target.masked[q]:
+        return True
+    mw, tw = int(master.w[r]), int(target.w[q])
+    return (mw >> 26) == (tw >> 26) and ((mw >> 16) & 31) == ((tw >> 16) & 31)  # same op, same base reg
+
+
+FUZZY_MIN = 11           # of 15 instructions around a use, how many must be the same kind
+FUZZY_SPAN = 600         # instructions: largest stretch searched between two anchors
+
+
+def _fuzzy_score(master, target, r, q):
+    k = WINDOWS[0]
+    if r < k or q < k or r + k >= len(master.op) or q + k >= len(target.op):
+        return 0
+    return int(np.count_nonzero(master.op[r - k:r + k + 1] == target.op[q - k:q + k + 1]))
+
+
+def _anchor_spot(master, target, anchors, r):
+    """Where master instruction r sits in target, using the nearest anchors on
+    each side (code that appears once in both binaries).
+
+    If both anchors point to the same spot, the instruction there is taken.
+    If code was added or removed in between, the stretch between them is
+    searched for the most similar code: the same kind of instruction on the
+    same base register, with at least FUZZY_MIN of the 15 instructions around
+    it of the same kind, and clearly better than any other spot."""
+    am, at = anchors
+    pos = int(np.searchsorted(am, r))
+    spots = []
+    for j in (pos - 1, pos):
+        if 0 <= j < len(am) and abs(int(am[j]) - int(r)) <= ANCHOR_REACH:
+            spots.append(int(at[j]) + int(r) - int(am[j]))
+    if len(spots) < 2:
+        return None
+    if abs(spots[0] - spots[1]) <= ANCHOR_SLACK:
+        for off in sorted(range(-ANCHOR_SLACK, ANCHOR_SLACK + 1), key=abs):
+            q = spots[0] + off
+            if 0 <= q < len(target.ea) and target.ea[q] >= 0 and _same_instr(master, target, r, q):
+                return q
+    lo, hi = min(spots) - ANCHOR_SLACK, max(spots) + ANCHOR_SLACK
+    if hi - lo > FUZZY_SPAN or lo < 0 or hi >= len(target.ea):
+        return None
+    scored = sorted(((_fuzzy_score(master, target, r, q), q) for q in range(lo, hi + 1)
+                     if target.ea[q] >= 0 and _same_instr(master, target, r, q)), reverse=True)
+    if not scored or scored[0][0] < FUZZY_MIN:
+        return None
+    if len(scored) > 1 and scored[1][0] >= scored[0][0] - 1 and \
+            target.ea[scored[1][1]] != target.ea[scored[0][1]]:
+        return None
+    return scored[0][1]
+
+
+class Porter:
+    """Ports RAM addresses from master to target, remembering what it worked out."""
+
+    def __init__(self, master, target):
+        self.master, self.target = master, target
+        self._anchors = None
+        self._cache = {}
+
+    @property
+    def anchors(self):
+        if self._anchors is None:
+            self._anchors = _anchors(self.master, self.target)
+        return self._anchors
+
+    def find(self, address):
+        if address not in self._cache:
+            self._cache[address] = find(self.master, self.target, address, self.anchors)
+        return self._cache[address]
+
+    def port(self, address, known):
+        """find(), plus a layout guess when the code can't place it.
+
+        `known` is every label address in the A2L, sorted. Variables of one
+        software module sit together and move together, so if the nearest
+        well-placed labels on both sides moved by the same amount, this one
+        very likely moved by that amount too.
+        """
+        res = self.find(address)
+        if confidence(res).split(":")[0] in ("high", "medium"):
+            return res
+        guess = self._layout(address, known)
+        if guess is None:
+            return res
+        new, lo, hi = guess
+        if res["address"] == new:            # code and layout agree: trust it more
+            out = dict(res)
+            out["layout"] = (lo, hi)
+            out["agrees"] = True
+            return out
+        if res["address"] is None:
+            out = dict(res)
+            out.update(address=new, votes=0, layout=(lo, hi), agrees=False)
+            return out
+        return res                             # code and layout disagree: keep the code's low answer
+
+    def _layout(self, address, known):
+        import bisect
+        i = bisect.bisect_left(known, address)
+        sides = []
+        for rng in (range(i - 1, -1, -1), range(i + 1, len(known))):
+            found = None
+            for j in rng:
+                a = known[j]
+                if a == address:
+                    continue
+                if abs(a - address) > LAYOUT_SPAN:
+                    break
+                r = self.find(a)
+                if confidence(r).split(":")[0] in ("high", "medium"):
+                    found = (a, r["address"] - a)
+                    break
+            if found is None:
+                return None
+            sides.append(found)
+        (lo, d1), (hi, d2) = sides
+        if d1 != d2:
+            return None
+        return address + d1, lo, hi
+
+
+def find(master, target, address, anchors=None):
     """Where is master's RAM `address` in target?
 
     Returns {"address": best or None, "votes": n, "refs": master refs,
     "candidates": [(address, votes), ...]}.
+    Each use of the address in master votes for the address the same code
+    uses in target. A use whose surrounding code changed can still vote when
+    `anchors` (from Porter) line the two binaries up around it.
     """
     refs = master.refs(address)
     votes = {}
     for r in refs:
+        placed = False
         for k in WINDOWS:
             q = master.hashes[k][r]
             if q == 0:
@@ -144,7 +295,13 @@ def find(master, target, address):
                 if a >= 0 and a not in seen:
                     seen.add(a)
                     votes[a] = votes.get(a, 0) + weight
+            placed = True
             break
+        if not placed and anchors is not None:
+            q = _anchor_spot(master, target, anchors, r)
+            if q is not None:
+                a = int(target.ea[q])
+                votes[a] = votes.get(a, 0) + 1
     cands = sorted(votes.items(), key=lambda kv: -kv[1])
     best = cands[0] if cands else (None, 0)
     return {"address": best[0], "votes": best[1], "refs": len(refs), "candidates": cands[:5],
@@ -152,7 +309,9 @@ def find(master, target, address):
 
 
 def confidence(result):
-    """Plain-English confidence for a find() result."""
+    """Plain-English confidence for a find() / Porter.port() result."""
+    if result.get("layout") and result.get("agrees") is False:
+        return "layout: no code match; placed between neighbours that moved together"
     if result["address"] is None:
         if result["refs"] == 0:
             return "not found: the master code never uses this address directly"
@@ -163,4 +322,6 @@ def confidence(result):
         return "high"
     if result["votes"] >= 3 and share >= 0.6:
         return "medium"
+    if result.get("agrees") and share >= 0.6:
+        return "medium: few code matches, but its neighbours moved the same way"
     return "low: few matches or they disagree"
