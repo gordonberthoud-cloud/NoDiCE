@@ -6,6 +6,7 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
+from .treeutil import enable_autosize
 from ..can import traffic
 from ..paths import can_log_dir, open_in_explorer
 from .icon import apply_popup_icon
@@ -45,6 +46,7 @@ class CanLogDialog(ctk.CTkToplevel):
             self._list.column(c, width=w, anchor="w", stretch=False)
         self._list.pack(fill="y", expand=True, padx=4, pady=4)
         self._list.bind("<<TreeviewSelect>>", lambda _e: self._show())
+        enable_autosize(self._list)
 
         right = ctk.CTkFrame(body, fg_color="transparent")
         right.pack(side="left", fill="both", expand=True, padx=(8, 0))

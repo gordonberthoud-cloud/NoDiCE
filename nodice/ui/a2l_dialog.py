@@ -19,6 +19,7 @@ from .. import autoport, share, xref
 from ..platforms import registry as platforms
 from ..paths import xref_cache_dir
 from ..xref import parse_proven
+from .treeutil import enable_autosize
 from .icon import apply_popup_icon
 
 COLS = ("name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
@@ -330,6 +331,7 @@ class A2LPicker(ctk.CTkToplevel):
         self.tree.grid(row=0, column=0, sticky="nsew"); vsb.grid(row=0, column=1, sticky="ns")
         frame.grid_rowconfigure(0, weight=1); frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Double-Button-1>", lambda _e: self._add())
+        enable_autosize(self.tree)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", padx=14, pady=(4, 12))
@@ -356,10 +358,10 @@ class A2LPicker(ctk.CTkToplevel):
             st.set(key, value)
             st.save()
 
-    def _open(self, **kw):
-        """Open dialog that starts in (and remembers) NoDiCE's last used folder."""
+    def _open(self, key=None, **kw):
+        """Open dialog that starts in (and remembers) this button's own last folder."""
         ask = getattr(self.master, "_ask_open", None)
-        return ask(parent=self, **kw) if ask else filedialog.askopenfilename(parent=self, **kw)
+        return ask(key, parent=self, **kw) if ask else filedialog.askopenfilename(parent=self, **kw)
 
     def _bin_row(self, parent, row, text, cmd):
         ctk.CTkLabel(parent, text=text, width=160, anchor="w").grid(row=row, column=0, sticky="w", padx=10, pady=4)
@@ -415,7 +417,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._search()
 
     def _load_a2l(self, path=None):
-        path = path or self._open(filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
+        path = path or self._open("a2l:a2l", filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the A2L (a few seconds for a big one)…")
@@ -431,7 +433,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._search()
 
     def _load_bin(self, attr, path=None):
-        path = path or self._open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
+        path = path or self._open(f"a2l:{attr}", filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the binary…")

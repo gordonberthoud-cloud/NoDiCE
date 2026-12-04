@@ -43,6 +43,7 @@ from .a2l_dialog import A2LPicker, A2LState
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
+from .treeutil import enable_autosize
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
@@ -559,8 +560,7 @@ class NoDiceApp(ctk.CTk):
         except ValueError as exc:
             self._log(self.cs_log, f"  {exc}"); self._status("Nothing saved."); return
         stem, ext = os.path.splitext(os.path.basename(path))
-        out = self._ask_save(title="Save the corrected copy",
-                                           initialdir=os.path.dirname(path),
+        out = self._ask_save("checksum:save", title="Save the corrected copy",
                                            initialfile=f"{stem}_checksum{ext or '.bin'}",
                                            defaultextension=".bin", filetypes=[("Binary", "*.bin")])
         if not out:
@@ -671,9 +671,10 @@ class NoDiceApp(ctk.CTk):
         def file_entry(r, save, types, on_pick=None):
             e = ctk.CTkEntry(r)
             e.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            key = f"flasher:{'save' if save else 'open'}:{types[0][0]}"
             def browse():
-                path = (self._ask_save(filetypes=types, defaultextension=".bin") if save
-                        else self._ask_open(filetypes=types))
+                path = (self._ask_save(key, filetypes=types, defaultextension=".bin") if save
+                        else self._ask_open(key, filetypes=types))
                 if path:
                     e.delete(0, "end"); e.insert(0, path)
                     if on_pick:
@@ -869,6 +870,7 @@ class NoDiceApp(ctk.CTk):
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        enable_autosize(self.tree)
         self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_tree_drop, add="+")
 
@@ -918,9 +920,10 @@ class NoDiceApp(ctk.CTk):
         row = ctk.CTkFrame(parent, fg_color="transparent"); row.pack(fill="x", pady=3)
         ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
         entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
+        key = f"row:{label}"
         def browse():
-            path = (self._ask_save(filetypes=types) if save
-                    else self._ask_open(filetypes=types))
+            path = (self._ask_save(key, filetypes=types) if save
+                    else self._ask_open(key, filetypes=types))
             if path:
                 entry.delete(0, "end"); entry.insert(0, path)
         ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
@@ -1466,7 +1469,7 @@ class NoDiceApp(ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = self._ask_open(filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open("ecu:load", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -1487,7 +1490,7 @@ class NoDiceApp(ctk.CTk):
         save_parameters(self.ecu_path, self.params); self._status("Saved.")
 
     def _save_params_as(self):
-        path = self._ask_save(defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save("ecu:save", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
@@ -1655,7 +1658,7 @@ class NoDiceApp(ctk.CTk):
                 messagebox.showinfo("Your .bin", parent=self,
                                     message="Pick a read of YOUR ECU (.bin). NoDiCE looks up each label by name "
                                             "in the A2L and finds where it lives in your software.")
-                path = self._ask_open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
+                path = self._ask_open("logger:match_bin", filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
                 if not path:
                     return
             try:
@@ -1877,7 +1880,7 @@ class NoDiceApp(ctk.CTk):
     # first if needed), Stop pauses, and Save Log merges every session into one
     # Datalog_NNN.csv and removes the temp files.
     def _current_log_folder(self):
-        return self._last_dir()
+        return self._dir_for("logger:datalog")
 
     def _next_temp_path(self):
         self._log_session_n += 1
@@ -1982,7 +1985,7 @@ class NoDiceApp(ctk.CTk):
         if not sessions:
             messagebox.showinfo("No data", parent=self, message="No log data to save yet.")
             return
-        path = self._ask_save(title="Save log as…",
+        path = self._ask_save("logger:datalog", title="Save log as…",
                                             initialfile=self._next_datalog_name(),
                                             defaultextension=".csv",
                                             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
@@ -2029,8 +2032,14 @@ class NoDiceApp(ctk.CTk):
         d = self.settings.get("last_dir")
         return d if d and os.path.isdir(d) else DEFAULT_LOG_FOLDER
 
-    def _ask(self, save, **kw):
-        kw.setdefault("initialdir", self._last_dir())
+    # Every Browse button remembers its own folder ("key"); one it hasn't used
+    # yet starts in the last folder used anywhere.
+    def _dir_for(self, key):
+        d = (self.settings.get("browse_dirs") or {}).get(key) if key else None
+        return d if d and os.path.isdir(d) else self._last_dir()
+
+    def _ask(self, save, key=None, **kw):
+        kw.setdefault("initialdir", self._dir_for(key))
         if save:
             try:
                 os.makedirs(kw["initialdir"], exist_ok=True)
@@ -2038,14 +2047,19 @@ class NoDiceApp(ctk.CTk):
                 pass
         path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=kw.pop("parent", self), **kw)
         if path:
-            self._remember("last_dir", os.path.dirname(path))
+            folder = os.path.dirname(path)
+            if key:
+                dirs = dict(self.settings.get("browse_dirs") or {})
+                dirs[key] = folder
+                self.settings.set("browse_dirs", dirs)
+            self._remember("last_dir", folder)
         return path
 
-    def _ask_open(self, **kw):
-        return self._ask(False, **kw)
+    def _ask_open(self, key=None, **kw):
+        return self._ask(False, key, **kw)
 
-    def _ask_save(self, **kw):
-        return self._ask(True, **kw)
+    def _ask_save(self, key=None, **kw):
+        return self._ask(True, key, **kw)
 
     def _reset_minmax(self):
         self._minmax = {}
