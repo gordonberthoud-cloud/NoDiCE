@@ -10,10 +10,13 @@ Each Read and Flash writes one plain-text file to
          0.004200 --  step 3/6: Erasing
 
 Status messages are written in between, so it's easy to see which step a
-frame belongs to. A whole-flash read sends several frames per byte, so its
-log can run to a few hundred MB: only the newest KEEP files are kept.
+frame belongs to. A whole read sends millions of frames, so a recorder can be
+given `max_frames`: it then keeps the first half of that many frames as they
+come, and only the newest other half (written at the end, with a note of how
+many were left out). Only the newest KEEP files are kept.
 """
 
+import collections
 import datetime
 import os
 import time
@@ -74,7 +77,10 @@ def tail(path, max_lines=3000):
 class TrafficRecorder:
     """Writes frames and notes to one log file. Safe to call after close()."""
 
-    def __init__(self, kind, folder=None, keep=KEEP):
+    def __init__(self, kind, folder=None, keep=KEEP, max_frames=None):
+        self._head_left = None if max_frames is None else max_frames // 2
+        self._tail = None if max_frames is None else collections.deque(maxlen=max_frames - max_frames // 2)
+        self._skipped = 0
         folder = folder or can_log_dir()
         os.makedirs(folder, exist_ok=True)
         _prune(folder, keep - 1)
@@ -95,20 +101,50 @@ class TrafficRecorder:
     def frame(self, direction, bus, frame):
         if self._fh is None:
             return
-        data = " ".join(f"{b:02X}" for b in frame.data)
-        self._fh.write(f"{self._t():13.6f} {direction}  {bus:<4} {frame.can_id:08X}  {data}\n")
+        if self._head_left is not None:
+            if self._head_left > 0:
+                self._head_left -= 1
+            else:
+                if len(self._tail) == self._tail.maxlen:
+                    self._skipped += 1
+                self._tail.append((self._t(), direction, bus, frame.can_id, bytes(frame.data)))
+                return
+        self._write_frame(self._t(), direction, bus, frame.can_id, frame.data)
+
+    def _write_frame(self, t, direction, bus, can_id, data):
+        data = " ".join(f"{b:02X}" for b in data)
+        self._fh.write(f"{t:13.6f} {direction}  {bus:<4} {can_id:08X}  {data}\n")
 
     def note(self, text):
         if self._fh is None:
             return
+        if self._head_left == 0:      # past the kept start: notes go with the newest frames
+            self._tail.append((self._t(), "--", None, None, str(text)))
+            return
+        self._write_note(self._t(), text)
+
+    def _write_note(self, t, text):
         for line in str(text).splitlines() or [""]:
-            self._fh.write(f"{self._t():13.6f} --  {line}\n")
+            self._fh.write(f"{t:13.6f} --  {line}\n")
+
+    def _flush_tail(self):
+        if not self._tail:
+            return
+        if self._skipped:
+            self._fh.write(f"{self._t():13.6f} --  ({self._skipped} frames in the middle not kept)\n")
+        for t, direction, bus, can_id, data in self._tail:
+            if direction == "--":
+                self._write_note(t, data)
+            else:
+                self._write_frame(t, direction, bus, can_id, data)
+        self._tail.clear()
 
     def close(self, error=None):
         if self._fh is None:
             return
         if error is not None:
             self.note(f"ERROR: {error}")
+        self._flush_tail()
         self.note("log closed")
         self._fh.close()
         self._fh = None
