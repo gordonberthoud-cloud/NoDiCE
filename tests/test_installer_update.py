@@ -43,10 +43,11 @@ class AssetChoice(unittest.TestCase):
         self.assertEqual(res["kind"], "installer")
         self.assertEqual(res["api_url"], "https://api/asset/setup")
 
-    def test_portable_copy_wants_exe(self):
+    def test_portable_copy_also_uses_the_installer(self):
+        # Releases carry only NoDiCE-Setup.exe since v0.4.0.
         res = self._check(False)
-        self.assertEqual(res["kind"], "portable")
-        self.assertEqual(res["api_url"], "https://api/asset/exe")
+        self.assertEqual(res["kind"], "installer")
+        self.assertNotEqual(res["api_url"], "https://api/asset/exe")
 
 
 class InstallerApply(unittest.TestCase):
@@ -87,7 +88,8 @@ class AutoRelease(unittest.TestCase):
         wf = open(os.path.join(root, ".github", "workflows", "build-exe.yml"), encoding="utf-8").read()
         self.assertIn("branches: [main]", wf)
         self.assertIn("gh release create $tag", wf)
-        self.assertIn('"dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe"', wf)
+        self.assertIn('gh release create $tag "dist/NoDiCE-Setup.exe" `', wf)
+        self.assertNotIn('"dist/NoDiCE.exe"', wf)          # only the installer is published
         self.assertIn("gh release view $tag", wf)  # never re-publishes an existing version
 
 

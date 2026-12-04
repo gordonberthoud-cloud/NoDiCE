@@ -223,6 +223,29 @@ class J2534Channel:
         with self._lock:
             self._dll.PassThruIoctl(self.channel_id, c.CLEAR_TX_BUFFER, None, None)
 
+    def write_many(self, frames, timeout=200):
+        """Send several raw CAN frames in ONE PassThruWriteMsgs call.
+
+        `frames` = [(can_id, payload, extended), ...]. Like the old tool's
+        batch send: one USB transfer instead of one per frame. With a timeout
+        the call returns once all were sent; 0 queues them and returns.
+        """
+        if not frames:
+            return
+        arr = (PASSTHRU_MSG * len(frames))()
+        for msg, (can_id, payload, extended) in zip(arr, frames):
+            msg.ProtocolID = self.protocol_id
+            msg.TxFlags = self.tx_flags | (c.CAN_29BIT_ID if extended else 0)
+            data = bytes([(can_id >> 24) & 0xFF, (can_id >> 16) & 0xFF,
+                          (can_id >> 8) & 0xFF, can_id & 0xFF]) + bytes(payload)
+            msg.DataSize = len(data)
+            for i, b in enumerate(data):
+                msg.Data[i] = b
+        num = ctypes.c_ulong(len(frames))
+        with self._lock:
+            rc = self._dll.PassThruWriteMsgs(self.channel_id, arr, ctypes.byref(num), timeout)
+        check(rc, self._lib, "PassThruWriteMsgs")
+
     def write(self, can_id, payload, extended=True, timeout=200):
         """Send one raw CAN frame."""
         msg = PASSTHRU_MSG()

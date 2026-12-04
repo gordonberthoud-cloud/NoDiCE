@@ -175,6 +175,16 @@ class RecordingChannel(CanChannel):
             self._rec.note(f"send failed: {exc}")
             raise
 
+    def send_many(self, frames, timeout_ms=200):
+        frames = list(frames)
+        for f in frames:
+            self._rec.frame("TX", self._bus, f)
+        try:
+            self._inner.send_many(frames, timeout_ms)
+        except Exception as exc:
+            self._rec.note(f"send failed: {exc}")
+            raise
+
     def receive(self, max_frames=16, timeout_ms=100):
         frames = self._inner.receive(max_frames, timeout_ms)
         for f in frames:

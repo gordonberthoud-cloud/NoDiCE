@@ -181,7 +181,9 @@ def _release_check():
         return {"status": "error", "message": f"Update check failed: {exc}"}
 
     tag = data.get("tag_name") or data.get("name") or ""
-    want = SETUP_ASSET_NAME if is_installed() else ASSET_NAME
+    # Releases carry only the installer (v0.4.0+). A portable copy updates by
+    # running it too, which installs NoDiCE properly.
+    want = SETUP_ASSET_NAME
     asset = next((a for a in data.get("assets", []) if a.get("name") == want), None)
     if not asset:
         return {"status": "error", "message":
@@ -193,7 +195,7 @@ def _release_check():
     return {"status": "available", "version": tag,
             "api_url": asset.get("url"),
             "browser_url": asset.get("browser_download_url"),
-            "kind": "installer" if want == SETUP_ASSET_NAME else "portable",
+            "kind": "installer",
             "message": f"Update found ({tag}), installing…"}
 
 

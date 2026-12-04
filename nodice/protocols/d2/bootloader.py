@@ -463,9 +463,15 @@ def _wait_b1(channel, ecu_id, timeout_ms=1000):
     return None
 
 
+# Read requests are queued without waiting for the adapter to confirm they
+# went out (J2534 WriteMsgs timeout 0): that confirmation is an extra USB
+# round trip per byte. The answer (or its absence) is what we check anyway.
+READ_SEND_TIMEOUT_MS = 0
+
+
 def _b4(channel, ecu_id, end, timeout_ms=1000):
     """Running sum from the current anchor up to `end` (exclusive)."""
-    channel.send(_frame(ecu_id, [0xB4] + _u32(end)), timeout_ms)
+    channel.send(_frame(ecu_id, [0xB4] + _u32(end)), READ_SEND_TIMEOUT_MS)
     return _wait_b1(channel, ecu_id, timeout_ms)
 
 
@@ -476,7 +482,7 @@ def _exact_byte(channel, ecu_id, addr, timeout_ms=1000):
     the B1 answer can replace the echo before it goes out. Only B1 matters.
     """
     channel.send_many([_frame(ecu_id, [0x9C] + _u32(addr)),
-                       _frame(ecu_id, [0xB4] + _u32(addr + 1))], timeout_ms)
+                       _frame(ecu_id, [0xB4] + _u32(addr + 1))], READ_SEND_TIMEOUT_MS)
     return _wait_b1(channel, ecu_id, timeout_ms)
 
 

@@ -191,6 +191,8 @@ class NoDiceApp(ctk.CTk):
         self._on_device_for_vbatt()
         self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._awake_held = False
+        self.after(1000, self._awake_tick)
         self.after(120, self._drain)
 
     # -- icon -----------------------------------------------------------------
@@ -268,6 +270,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
                      text_color="gray60").pack(fill="x")
 
+        self._update_untested_banner()
         self._show("connection")
         self._resize_after = None
         self._last_size = None
@@ -414,8 +417,25 @@ class NoDiceApp(ctk.CTk):
         operations.HS_BAUDRATE = self.selected_baud()
         self._remember("baud", v if v.isdigit() else "")
 
+    def _update_untested_banner(self):
+        banner = getattr(self, "_untested_banner", None)
+        if banner is None:
+            return
+        plat = self.selected_platform()
+        if platforms.tested(plat):
+            banner.pack_forget()
+        else:
+            banner.configure(text=f"\u26a0  NEVER BEFORE TESTED on {plat}   \u24d8")
+            banner.pack(fill="x", padx=14, pady=(12, 0), before=self._flasher_title)
+
+    def _explain_untested(self):
+        plat = self.selected_platform()
+        messagebox.showwarning(f"{plat}: never before tested", parent=self,
+                               message=platforms.UNTESTED_TEXT.format(p=plat))
+
     def _on_platform_change(self):
         plat = self.selected_platform()
+        self._update_untested_banner()
         if hasattr(self, "_baud_om"):
             if not self.baud_var.get().isdigit():
                 self.baud_var.set(self._baud_default_label())
@@ -607,7 +627,13 @@ class NoDiceApp(ctk.CTk):
     def _build_flasher(self):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["flasher"] = f
-        ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        # Big, hard-to-miss banner for platforms never tested on a car (click for why).
+        self._untested_banner = ctk.CTkButton(
+            f, text="", height=46, corner_radius=8, fg_color="#b3261e", hover_color="#8c1d18",
+            text_color="white", font=ctk.CTkFont(size=18, weight="bold"),
+            command=self._explain_untested)
+        self._flasher_title = ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold"))
+        self._flasher_title.pack(anchor="w", padx=18, pady=(14, 2))
         self._flasher_sub = ctk.CTkLabel(f, text="", text_color="gray60")
         self._flasher_sub.pack(anchor="w", padx=18)
 
@@ -930,7 +956,7 @@ class NoDiceApp(ctk.CTk):
             return False
         self._count_use()
         self.busy = True
-        power.keep_awake(True)           # PC sleep would cut the adapter mid-job
+        self._update_awake()             # PC sleep would cut the adapter mid-job
         self.stop_flag.clear()
         self.pause_flag.clear()
         self._job_kind = kind
@@ -960,6 +986,25 @@ class NoDiceApp(ctk.CTk):
             extra = f"  -  {pct:.1f}%"
         return f"\u23f3 {self._job_status}   (working {elapsed}{extra})"
 
+    # -- keep the PC awake ----------------------------------------------------------
+    AWAKE_REFRESH_MS = 30000
+
+    def _needs_awake(self):
+        can = getattr(self, "canbus", None)
+        return bool(self.busy or self._connected or (can is not None and can.connected))
+
+    def _update_awake(self):
+        """Hold the PC (and screen) awake while anything talks to the car."""
+        need = self._needs_awake()
+        if need or self._awake_held:
+            power.keep_awake(need)
+        self._awake_held = need
+
+    def _awake_tick(self):
+        # Re-asserted every 30 s: some laptops forget a request made long ago.
+        self._update_awake()
+        self.after(self.AWAKE_REFRESH_MS, self._awake_tick)
+
     def _tick_job(self):
         """Once a second while a job runs: show what it's doing + elapsed time."""
         if not self.busy:
@@ -969,7 +1014,7 @@ class NoDiceApp(ctk.CTk):
 
     def _job_finished(self):
         self.busy = False
-        power.keep_awake(False)
+        self.after(50, self._update_awake)
         self._job_kind = None
         self.pause_flag.clear()
         if self._vbatt_dialog is not None:
@@ -1122,6 +1167,8 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
+        if not self._read_time_ok(total):
+            self._status("Read not started."); return
         if not self._battery_ok_to_start("read"):
             self._status("Read not started."); return
         self._run(work, kind="read")
@@ -1244,6 +1291,26 @@ class NoDiceApp(ctk.CTk):
 
     def _vbatt_dialog_closed(self):
         self._vbatt_dialog = None
+
+    def _read_time_ok(self, nbytes):
+        """Before every read: say it's long (with a measured time where we have one)
+        and strongly recommend a battery charger."""
+        plat = self.selected_platform()
+        mins = platforms.estimate_read_minutes(plat, nbytes)
+        if mins is not None:
+            took = (f"On {plat} this read takes about {mins} minutes"
+                    + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
+                       if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
+        else:
+            took = "Reading an ECU is a long process: expect it to take a long time."
+        return messagebox.askokcancel(
+            "Reading takes a long time", parent=self, icon="info",
+            message=(f"{took}\n\n"
+                     "CONNECT A BATTERY CHARGER before you start. The ignition stays on the whole time "
+                     "and the battery drains; if the voltage drops too far the read fails and must be "
+                     "started again.\n\n"
+                     "Keep the laptop plugged in. NoDiCE keeps it awake while it reads.\n\n"
+                     "Start the read?"))
 
     def _battery_ok_to_start(self, job):
         """Before a Read/Flash: suggest a charger if the battery is below the threshold."""
@@ -1623,6 +1690,7 @@ class NoDiceApp(ctk.CTk):
         self._recording = False
         self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
         self._update_log_status()
+        self._update_awake()
 
     def _toggle_connection(self):
         if self._connected:
@@ -1663,6 +1731,7 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = threading.Thread(target=work, daemon=True)
         self._logger_thread.start()
         self._update_log_status()
+        self._update_awake()
 
     # Works like the v1.5.0 wrapper: Connect shows live values only (min/max in
     # memory). Start Logging records a session to tempLog_NNN.csv (connecting

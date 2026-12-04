@@ -168,3 +168,30 @@ class BaudRate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _WriteDll:
+    def __init__(self):
+        self.calls = []
+
+    def PassThruWriteMsgs(self, ch, arr, pnum, timeout):
+        n = ctypes.cast(pnum, ctypes.POINTER(ctypes.c_ulong))[0]
+        msgs = ctypes.cast(arr, ctypes.POINTER(api.PASSTHRU_MSG))
+        self.calls.append((n, timeout, [bytes(msgs[i].Data[:msgs[i].DataSize]) for i in range(n)]))
+        return 0
+
+
+class BatchWrite(unittest.TestCase):
+    def test_batch_goes_out_in_one_call_like_the_old_tool(self):
+        from nodice.can.channel import J2534CanChannel
+        from nodice.can.frame import CanFrame
+        dll = _WriteDll()
+        lib = api.J2534Library("x.dll")
+        lib._dll = dll
+        ch = J2534CanChannel(api.J2534Channel(lib, 1, c.CAN, c.CAN_29BIT_ID, 500000))
+        frames = [CanFrame(0xFFFFE, bytes([0x7A, 0xAE, i, 0, 0, 0, 0, 0]), extended=True) for i in range(10)]
+        ch.send_many(frames, 50000)
+        self.assertEqual(len(dll.calls), 1)
+        n, timeout, data = dll.calls[0]
+        self.assertEqual((n, timeout), (10, 50000))
+        self.assertEqual(data[3], bytes([0, 0x0F, 0xFF, 0xFE, 0x7A, 0xAE, 3, 0, 0, 0, 0, 0]))

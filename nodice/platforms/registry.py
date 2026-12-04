@@ -11,6 +11,11 @@ PLATFORMS = [
 ]
 DEFAULT = "P1"
 SUPPORTED = {"P1"}
+# Platforms where NoDiCE's read AND flash have been proven on a real car.
+TESTED = {"P1"}
+# Measured whole-flash read time (minutes) on a real car, per platform.
+READ_MINUTES = {"P1": 49}      # P1 ME9.0, v0.3.8, 2026-12-04
+READ_BYTES = {"P1": 0x1D0000}  # the bytes that read covers
 # Platforms with an A2L built into NoDiCE (see nodice/autoport.py).
 BUILTIN_A2L = {"P1"}
 
@@ -22,6 +27,25 @@ DEFAULT_BAUD = {"P2_250": 250000, "P80": 250000}
 
 def default_baud(platform):
     return DEFAULT_BAUD.get(platform, 500000)
+
+
+def tested(platform):
+    return platform in TESTED
+
+
+UNTESTED_TEXT = ("NoDiCE has NEVER been tested on {p}.\n\n"
+                 "Its protocol for this platform comes from other open-source work and has not been "
+                 "tried AT ALL on a {p} car: not a read, not a flash. It may not work, and a flash that "
+                 "goes wrong can leave the ECU unable to start until it's recovered.\n\n"
+                 "Only use it with a backup ECU or a proven recovery method.")
+
+
+def estimate_read_minutes(platform, nbytes):
+    """Rough read time from a measured whole read, or None if never measured."""
+    mins, full = READ_MINUTES.get(platform), READ_BYTES.get(platform)
+    if not mins or not full:
+        return None
+    return max(1, round(mins * nbytes / full))
 
 
 def supported(platform):
