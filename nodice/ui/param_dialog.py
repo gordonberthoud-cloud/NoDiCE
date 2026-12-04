@@ -86,7 +86,11 @@ class ParamDialog(ctk.CTkToplevel):
             factor=vals["factor"], offset=vals["offset"],
             description=vals["description"],
             enabled=(self._param.enabled if self._param else True),
+            source_addr=self._param.source_addr if self._param else None,
+            match=self._param.match if self._param else "",
         )
+        if self._param and vals["addr"] != self._param.addr and self._param.source_addr is not None:
+            self.result.match = "edited"     # address typed over the A2L / ported one
         self.destroy()
 
     def show(self):

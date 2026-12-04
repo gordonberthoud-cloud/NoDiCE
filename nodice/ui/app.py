@@ -709,6 +709,7 @@ class NoDiceApp(ctk.CTk):
             self.tree.heading(col, text=hdr, command=lambda c=col: self._sort_by(c))
             self.tree.column(col, width=w, minwidth=30, anchor=anchor, stretch=False)
         self.tree.tag_configure("disabled", foreground=theme.TREE_DISABLED_FG)
+        self.tree.tag_configure("match_low", foreground="#e5a50a")   # low-confidence port: check it
         vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -1144,8 +1145,10 @@ class NoDiceApp(ctk.CTk):
         for idx, prm in enumerate(self.params):
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
-            self.tree.insert("", "end", iid=iid, values=self._row_values(prm),
-                             tags=() if prm.enabled else ("disabled",))
+            tags = () if prm.enabled else ("disabled",)
+            if prm.enabled and prm.match in ("low", "edited"):
+                tags = ("match_low",)
+            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
 
     def _row_values(self, prm):
         live = self._live.get(prm.name, "")
@@ -1154,7 +1157,9 @@ class NoDiceApp(ctk.CTk):
         return (
             "☑" if prm.enabled else "☐", prm.name,
             f"{live:.3f}" if isinstance(live, float) else live, mmtxt, prm.unit,
-            f"0x{prm.addr:X}", prm.size, f"0x{prm.bitmask:X}",
+            f"0x{prm.addr:X}",
+            f"0x{prm.source_addr:X}" if prm.source_addr is not None else "",
+            prm.match, prm.size, f"0x{prm.bitmask:X}",
             1 if prm.is_signed else 0, 1 if prm.is_inverse else 0,
             prm.factor, prm.offset, prm.description,
         )
@@ -1228,6 +1233,8 @@ class NoDiceApp(ctk.CTk):
 
     def _sort_by(self, col):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
+                   "source": lambda p: p.source_addr if p.source_addr is not None else -1,
+                   "match": lambda p: ("low", "medium", "high", "as A2L", "edited", "").index(p.match) if p.match in ("low", "medium", "high", "as A2L", "edited", "") else 9,
                    "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:

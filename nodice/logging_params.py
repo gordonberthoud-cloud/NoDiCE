@@ -29,6 +29,8 @@ class LogParameter:
     offset: float = 0.0
     description: str = ""
     enabled: bool = True
+    source_addr: int = None      # address in the A2L it came from (None: typed in by hand)
+    match: str = ""              # how sure the cross-reference is: "", "same", "high", "medium", "low"
 
     def format_value(self, raw):
         """Convert a raw integer (as read from the ECU) to the real value."""
@@ -71,7 +73,7 @@ def _to_float(text, default=0.0):
 
 
 CSV_COLUMNS = ["Name", "Address", "Size", "DataType", "Bitmask", "Unit",
-               "Signed", "I", "Factor", "Offset", "Comment"]
+               "Signed", "I", "Factor", "Offset", "Comment", "SourceAddress", "Match"]
 
 
 def save_parameters(path, params):
@@ -91,6 +93,7 @@ def save_parameters(path, params):
                 f"0x{p.bitmask:X}", p.unit,
                 1 if p.is_signed else 0, 1 if p.is_inverse else 0,
                 p.factor, p.offset, p.description,
+                f"0x{p.source_addr:X}" if p.source_addr is not None else "", p.match,
             ])
 
 
@@ -127,6 +130,8 @@ def load_parameters(path):
                     offset=_to_float(row.get("Offset"), 0.0),
                     description=row.get("Comment", "").strip(),
                     enabled=enabled,
+                    source_addr=_to_int(row.get("SourceAddress"), 0) if (row.get("SourceAddress") or "").strip() else None,
+                    match=(row.get("Match") or "").strip(),
                 )
             )
     return params

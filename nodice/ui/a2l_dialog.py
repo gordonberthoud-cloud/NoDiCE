@@ -200,8 +200,9 @@ class A2LPicker(ctk.CTkToplevel):
                     missed.append(f"{m.name} ({conf})")
                     continue
                 prm.addr = res["address"]
+                prm.match = conf.split(":")[0]
                 prm.description = (prm.description + " " if prm.description else "") + \
-                    f"[ported from A2L 0x{m.address:06X}, {res['votes']} matches, confidence {conf.split(':')[0]}]"
+                    f"[ported: {res['votes']} code matches]"
             added.append(prm)
         self.result += added
         text = f"Added {len(added)} parameter(s)."

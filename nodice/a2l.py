@@ -67,7 +67,8 @@ class Measurement:
             name=self.name, addr=self.address or 0, size=self.size,
             data_type="float" if self.data_type == "FLOAT32_IEEE" else "int",
             bitmask=self.bitmask, unit=self.unit, is_signed=self.signed,
-            factor=self.factor, offset=self.offset, description=note)
+            factor=self.factor, offset=self.offset, description=note,
+            source_addr=self.address, match="as A2L")
 
 
 @dataclass

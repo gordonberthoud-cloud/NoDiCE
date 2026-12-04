@@ -141,3 +141,18 @@ class A2L(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceColumns(unittest.TestCase):
+    def test_save_load_keeps_source_and_match(self):
+        import os, tempfile
+        from nodice.logging_params import load_parameters, save_parameters, LogParameter
+        p = a2l.parse(SAMPLE).get("nmot_w").to_parameter()
+        self.assertEqual((p.source_addr, p.match), (0x7FB79E, "as A2L"))
+        p.addr, p.match = 0x7FB3AA, "high"
+        hand = LogParameter(name="manual", addr=0x7FA000)
+        path = os.path.join(tempfile.mkdtemp(), "x.ecu")
+        save_parameters(path, [p, hand])
+        back = load_parameters(path)
+        self.assertEqual((back[0].addr, back[0].source_addr, back[0].match), (0x7FB3AA, 0x7FB79E, "high"))
+        self.assertEqual((back[1].source_addr, back[1].match), (None, ""))
