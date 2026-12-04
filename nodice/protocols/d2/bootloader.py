@@ -124,10 +124,23 @@ def wake_up(channels):
         ch.send(CanFrame(D2_CAN_ID, bytes([0xFF, 0xC8, 0, 0, 0, 0, 0, 0]), extended=True), 200)
 
 
-def start_pbl(channel, ecu_id):
-    """Start the primary bootloader (0xC0 -> expect 0xC6)."""
-    if not write_and_check(channel, _frame(ecu_id, [0xC0]), [0xC6]):
-        raise RuntimeError("ECU did not enter primary bootloader (0xC0/0xC6)")
+PBL_TRIES = 3
+
+
+def start_pbl(channel, ecu_id, on_retry=None, tries=PBL_TRIES):
+    """Start the primary bootloader (0xC0 -> expect 0xC6), asking up to 3 times."""
+    for attempt in range(1, tries + 1):
+        if write_and_check(channel, _frame(ecu_id, [0xC0]), [0xC6]):
+            return
+        if attempt < tries:
+            if on_retry:
+                on_retry(f"No answer from ECU 0x{ecu_id:02X} to 'enter bootloader' (try {attempt}/{tries}), "
+                         "asking again...")
+            time.sleep(1.0)
+    raise RuntimeError(
+        f"ECU 0x{ecu_id:02X} didn't enter its bootloader (0xC0, no 0xC6 answer after {tries} tries). "
+        "Check the ignition is ON (engine off), then try again. If it keeps happening, turn the "
+        "ignition off for 30 seconds and back on.")
 
 
 def start_routine(channel, ecu_id, addr, on_retry=None):
@@ -299,6 +312,9 @@ def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_
               pause_point=None):
     """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk.
 
+    Whole 1 KB pieces that are blank (0xFF) in the file are skipped: the
+    erase already left them 0xFF, and the verify still checks them.
+
     `pause_point()` runs between batches, after the SBL has finished the
     previous one; it may block (user pressed Pause). The SBL has no idle
     timeout -- its main loop just waits and feeds its watchdog -- and each
@@ -307,15 +323,54 @@ def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_
     """
     progress_cb = progress_cb or (lambda n: None)
     for write_offset, data in chunks:
-        set_address(channel, ecu_id, write_offset, on_status)
-        channel.clear_rx()
-        for batch in _write_data_batches(ecu_id, data, 0, len(data)):
-            channel.send_many(batch, 50000)
-            _drain_flow(channel, ecu_id)
-            progress_cb(sum(f.data[1] - 0xA8 for f in batch))
-            if pause_point is not None:
-                pause_point()
+        written = 0
+        for lo, hi in nonblank_segments(write_offset, data):
+            skipped = lo - written
+            if skipped:
+                progress_cb(skipped)      # already 0xFF after the erase
+            set_address(channel, ecu_id, write_offset + lo, on_status)
+            channel.clear_rx()
+            for batch in _write_data_batches(ecu_id, data, lo, hi):
+                channel.send_many(batch, 50000)
+                _drain_flow(channel, ecu_id)
+                progress_cb(sum(f.data[1] - 0xA8 for f in batch))
+                if pause_point is not None:
+                    pause_point()
+            written = hi
+        if len(data) > written:
+            progress_cb(len(data) - written)
+        # Verify the WHOLE region, skipped parts included: they must read 0xFF.
         verify_me9(channel, ecu_id, write_offset, data, on_status, verify_timeout_ms)
+
+
+SKIP_BLANK = True
+BLANK_PIECE = 0x400    # skip only whole, aligned 1 KB pieces that are all 0xFF
+
+
+def nonblank_segments(write_offset, data, piece=BLANK_PIECE):
+    """[(lo, hi)] offsets into `data` that need writing.
+
+    Erased flash already reads 0xFF, so whole 1 KB pieces (aligned to the
+    flash address) that are all 0xFF in the file don't need sending. Pieces
+    are word-aligned, so every segment starts and ends on a whole 4-byte
+    flash word. Each segment is started with its own 0x9C, the same way a
+    second region is.
+    """
+    if not SKIP_BLANK:
+        return [(0, len(data))] if data else []
+    out = []
+    first_edge = (-write_offset) % piece            # first aligned boundary inside data
+    edges = [0] + list(range(first_edge or piece, len(data), piece)) + [len(data)]
+    edges = sorted(set(e for e in edges if 0 <= e <= len(data)))
+    for a, b in zip(edges, edges[1:]):
+        blank = (b - a == piece) and data[a:b] == b"\xFF" * piece
+        if blank:
+            continue
+        if out and out[-1][1] == a:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return out
 
 
 def _send_read_one(channel, frame, timeout_ms=3000):

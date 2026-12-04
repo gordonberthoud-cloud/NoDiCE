@@ -602,7 +602,7 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
                 step("Putting the network to sleep")
                 _sleep_buses(conn, on_status)
                 step(f"Entering the bootloader of ECU 0x{ecu_addr:02X}")
-                d2.bootloader.start_pbl(can, ecu_addr)
+                d2.bootloader.start_pbl(can, ecu_addr, on_status)
 
                 if sbl is not None:
                     where = ", ".join(f"0x{a:X}" for a, _ in sbl.chunks)
@@ -774,7 +774,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
 
                 on_state("start_pbl")
                 step(f"Entering the bootloader of ECU 0x{ecu_addr:02X}")
-                d2.bootloader.start_pbl(can, ecu_addr)
+                d2.bootloader.start_pbl(can, ecu_addr, on_status)
 
                 on_state("load_sbl")
                 if sbl is not None:
