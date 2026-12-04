@@ -129,8 +129,19 @@ def blocks(data):
     return out
 
 
+EXTRA_TAIL = 0x1000   # BDM dumps (.bdc) carry a small block of extra data after the 2 MB flash
+
+
+def _flash_part(data):
+    """The 2 MB flash image inside `data` (a .bdc's trailing extra data is left out)."""
+    if IMAGE_SIZE < len(data) <= IMAGE_SIZE + EXTRA_TAIL:
+        return data[:IMAGE_SIZE]
+    return data
+
+
 def problem(data):
     """Plain-English reason this file can't be checked, or None."""
+    data = _flash_part(data)
     if len(data) != IMAGE_SIZE:
         return (f"This file is {len(data):,} bytes. Checksums can only be checked on a full "
                 f"2 MB ({IMAGE_SIZE:,} byte) P1 ME9.0 read.")
@@ -147,7 +158,7 @@ def problem(data):
 def check(data):
     """{"ok", "problem", "blocks"} for a whole image."""
     why = problem(data)
-    found = [] if why else blocks(data)
+    found = [] if why else blocks(_flash_part(data))
     return {"ok": why is None and all(b.ok for b in found if not b.unknown), "problem": why,
             "blocks": found, "unchecked": sum(1 for b in found if b.unknown)}
 
@@ -161,6 +172,8 @@ def correct(data):
     why = problem(data)
     if why:
         raise ValueError(why)
+    tail = bytes(data[IMAGE_SIZE:])          # a .bdc's extra data is kept as it was
+    data = _flash_part(data)
     out = bytearray(data)
     for _ in range(FIX_ROUNDS):
         for b in blocks(out):
@@ -183,4 +196,4 @@ def correct(data):
     if blocks(out) and [(b.where, b.start, b.end) for b in blocks(out)] != \
             [(b.where, b.start, b.end) for b in blocks(data)]:
         raise ValueError("The checksum tables changed shape while correcting, so nothing was saved.")
-    return bytes(out)
+    return bytes(out) + tail

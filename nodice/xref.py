@@ -147,7 +147,8 @@ def find(master, target, address):
             break
     cands = sorted(votes.items(), key=lambda kv: -kv[1])
     best = cands[0] if cands else (None, 0)
-    return {"address": best[0], "votes": best[1], "refs": len(refs), "candidates": cands[:5]}
+    return {"address": best[0], "votes": best[1], "refs": len(refs), "candidates": cands[:5],
+            "total": sum(votes.values())}
 
 
 def confidence(result):
@@ -156,10 +157,10 @@ def confidence(result):
         if result["refs"] == 0:
             return "not found: the master code never uses this address directly"
         return "not found: the code around it changed in the other binary"
-    c = result["candidates"]
-    runner = c[1][1] if len(c) > 1 else 0
-    if result["votes"] >= 4 and runner == 0:
+    total = result.get("total") or sum(v for _, v in result["candidates"])
+    share = result["votes"] / total if total else 0.0
+    if result["votes"] >= 6 and share >= 0.8:
         return "high"
-    if result["votes"] > 2 * runner:
+    if result["votes"] >= 3 and share >= 0.6:
         return "medium"
-    return "low: matches disagree"
+    return "low: few matches or they disagree"
