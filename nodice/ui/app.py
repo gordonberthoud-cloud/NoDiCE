@@ -1162,6 +1162,9 @@ class NoDiceApp(ctk.CTk):
         self._refill_tree()
         self._params_status.configure(text=os.path.basename(path))
         self._status("Parameters loaded.")
+        # Every label the A2L knows is looked up there and found in your .bin;
+        # labels you typed in yourself ("manual" / "edited") keep their address.
+        self._match_to_a2l(auto=True)
 
     def _save_params(self):
         if not self.ecu_path:
@@ -1244,11 +1247,14 @@ class NoDiceApp(ctk.CTk):
             self.params.extend(picked); self._refill_tree()
             self._status(f"Added {len(picked)} parameter(s) from the A2L.")
 
-    def _match_to_a2l(self):
+    KEEP_OWN = ("manual", "edited")
+
+    def _match_to_a2l(self, auto=False):
         """Look up every loaded label by name in the A2L and find it in your .bin.
 
-        Labels the A2L doesn't have are yours: they're marked "manual" and left
-        exactly as they are."""
+        Labels the A2L doesn't have, and ones you typed yourself ("manual" /
+        "edited"), keep their address. With auto=True (after loading a .ecu)
+        found addresses are used without asking."""
         if self._params_locked() or self._matching:
             return
         if not self.params:
@@ -1301,13 +1307,16 @@ class NoDiceApp(ctk.CTk):
             self._matching = False
             if box["error"] is not None:
                 self._status(f"Finding labels failed: {box['error']}"); return
-            self._apply_a2l_matches(st)
+            self._apply_a2l_matches(st, auto)
         threading.Thread(target=work, daemon=True).start()
         poll()
 
-    def _apply_a2l_matches(self, st):
+    def _apply_a2l_matches(self, st, auto=False):
         found, differ, missing, manual = [], [], [], 0
         for prm in self.params:
+            if prm.match in self.KEEP_OWN:
+                manual += 1
+                continue
             m = st.a2l.get(prm.name)
             if m is None:
                 prm.match, prm.source_addr = "manual", None
@@ -1322,7 +1331,7 @@ class NoDiceApp(ctk.CTk):
             if res["address"] != prm.addr:
                 differ.append((prm, res))
         use_found = True
-        if differ:
+        if differ and not auto:
             sample = "\n".join(f"  {p.name}: yours 0x{p.addr:06X}, found 0x{r['address']:06X} ({r['match']})"
                                for p, r in differ[:8]) + ("\n  …" if len(differ) > 8 else "")
             use_found = messagebox.askyesno(
@@ -1347,7 +1356,7 @@ class NoDiceApp(ctk.CTk):
         if missing:
             text += f"; {len(missing)} not found in your .bin (kept as they were)"
         if manual:
-            text += f"; {manual} not in the A2L (kept, marked manual)"
+            text += f"; {manual} typed in by you or not in the A2L (kept as they were)"
         self._status(text + ". Save the .ecu to keep it.")
 
     def _edit_param(self):

@@ -177,10 +177,11 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   then remembered. You can also load another A2L plus the binary it belongs
   to. Labels you type in yourself show "manual" and are never touched.
   Check found values on the car.
-- **Match to A2L…** — for a loaded .ecu: looks each label up by name in the
-  A2L, finds it in your .bin and fills the A2L address and Match columns. If
-  your address differs from the one found, it asks which to keep. Labels the
-  A2L doesn't have stay exactly as they are ("manual").
+- **Loading a .ecu** looks every label up by name in the A2L and finds it in
+  your .bin (the A2L address and Match columns fill in). Labels you typed in
+  yourself ("manual" or "edited") and labels the A2L doesn't have keep their
+  address. **Match to A2L…** does the same again on demand, and asks before
+  replacing an address that differs.
 - A **Live Log** tab, plus **Start / Stop Logging** and **Save Log…** to
   record a timestamped CSV.
 
