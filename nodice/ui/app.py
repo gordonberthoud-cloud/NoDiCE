@@ -26,6 +26,7 @@ import customtkinter as ctk
 from .. import __version__
 from .. import checksums
 from .. import operations
+from .. import fast_ops
 from .. import updater
 from ..platforms import p1
 from ..platforms import registry as platforms
@@ -632,6 +633,8 @@ class NoDiceApp(ctk.CTk):
                       command=lambda: open_in_explorer(self.settings.path)).pack(side="left")
 
     # ---- Flasher ------------------------------------------------------------
+    LOADERS = ("Volvo (stock)", "NoDiCE fast (experimental)")
+
     READ_AREAS = (
         ("Whole flash, both areas (2 MB file)", "whole"),
         ("Maps only 0x1C2000-0x1DFFFF", (0x1C2000, 0x1E0000)),
@@ -694,6 +697,10 @@ class NoDiceApp(ctk.CTk):
         self.read_addr = ctk.CTkEntry(cr, width=110); self.read_addr.insert(0, "0x20000"); self.read_addr.pack(side="left")
         ctk.CTkLabel(cr, text="Size:", width=40, anchor="e").pack(side="left", padx=(8, 4))
         self.read_size = ctk.CTkEntry(cr, width=110); self.read_size.insert(0, "0x1000"); self.read_size.pack(side="left")
+        lr = row(rd, "Loader:")
+        self.loader_var = tk.StringVar(value=self.LOADERS[0])
+        ctk.CTkOptionMenu(lr, variable=self.loader_var, values=list(self.LOADERS),
+                          command=lambda _v: self._on_loader()).pack(side="left", fill="x", expand=True)
         self._read_save_row = row(rd, "Save to:")
         self.read_out = file_entry(self._read_save_row, True, [("Binary", "*.bin")])
         self._read_btn = ctk.CTkButton(rd, text="\U0001f4d6  Read ECU", width=160, command=self._on_read)
@@ -711,11 +718,30 @@ class NoDiceApp(ctk.CTk):
                                                  command=lambda _v: self._on_start_choice())
         self._flash_start_om.pack(side="left", fill="x", expand=True)
         self.flash_custom = ctk.CTkEntry(srow, width=110, placeholder_text="0x1C0000")
+        self._flash_start_row = srow
+        lr = row(fl, "Loader:")
+        self._flash_loader_row = lr
+        ctk.CTkOptionMenu(lr, variable=self.loader_var, values=list(self.LOADERS),
+                          command=lambda _v: self._on_loader()).pack(side="left", fill="x", expand=True)
+        self._fast_opts = ctk.CTkFrame(fl, fg_color="transparent")
+        self.allow_boot_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(self._fast_opts, text="Allow boot area writes (0x0-0x1FFFF, 0x90000-0x9FFFF)",
+                        variable=self.allow_boot_var, text_color=theme.RED,
+                        command=self._on_allow_boot).pack(anchor="w", padx=14, pady=(2, 0))
+        ctk.CTkLabel(self._fast_opts, text="NoDiCE fast: reads all 2 MB; flashing only rewrites the blocks "
+                     "that differ from the file. Experimental -- try it on a spare ECU first.",
+                     text_color="#e5a50a", wraplength=420, justify="left").pack(anchor="w", padx=14)
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
-        ctk.CTkButton(fl, text="⚡  Flash ECU (writes)", width=160,
+        brow = ctk.CTkFrame(fl, fg_color="transparent")
+        brow.pack(anchor="w", padx=14, pady=(8, 12))
+        self._flash_btns = brow
+        ctk.CTkButton(brow, text="⚡  Flash ECU (writes)", width=160,
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
-                      command=self._on_flash).pack(anchor="w", padx=14, pady=(8, 12))
+                      command=self._on_flash).pack(side="left")
+        self._compare_btn = ctk.CTkButton(brow, text="⇄  Compare ECU to file", width=170,
+                                          fg_color="gray35", hover_color="gray45",
+                                          command=self._on_compare)
 
         # Tools row + Advanced
         tools = ctk.CTkFrame(f, fg_color="transparent")
@@ -751,6 +777,7 @@ class NoDiceApp(ctk.CTk):
         self.ecu_var.trace_add("write", lambda *_a: self._refresh_start_choices())
         self._refresh_start_choices()
         self._on_read_area()
+        self._on_loader()
 
     def _toggle_advanced(self):
         self._adv_open = not self._adv_open
@@ -760,6 +787,37 @@ class NoDiceApp(ctk.CTk):
         else:
             self._adv.pack_forget()
             self._adv_btn.configure(text="⚙  Advanced ▸")
+
+    def _fast_loader(self):
+        """True when the Flasher page's Loader is NoDiCE's own fast loader."""
+        return self.loader_var.get() == self.LOADERS[1]
+
+    def _on_loader(self):
+        fast = self._fast_loader()
+        if fast:
+            self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
+            self._compare_btn.pack(side="left", padx=(10, 0))
+            self._flash_start_row.pack_forget()
+        else:
+            self._fast_opts.pack_forget()
+            self._compare_btn.pack_forget()
+            self.allow_boot_var.set(False)
+            if not self._flash_start_row.winfo_ismapped():
+                self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
+
+    def _on_allow_boot(self):
+        if not self.allow_boot_var.get():
+            return
+        ok = messagebox.askyesno("Allow boot area writes?", parent=self, icon="warning", message=(
+            "The boot area (0x0-0x1FFFF) holds the ECU's own bootloader, and the 0x90000 block holds "
+            "flash code the boot area uses.\n\n"
+            "If writing either one goes wrong or is cut short, the ECU can't be reached over OBD "
+            "again. It then has to be opened and fixed on the bench.\n\n"
+            "Only blocks that differ from your file are written, and only if your file really "
+            "contains them (a read made with the Volvo loader doesn't).\n\n"
+            "Use this on a spare ECU on the bench first. Allow boot area writes for the next flash?"))
+        if not ok:
+            self.allow_boot_var.set(False)
 
     def _on_read_area(self):
         if self._read_area() == "custom":
@@ -1220,17 +1278,29 @@ class NoDiceApp(ctk.CTk):
             regions = [area]
         total = sum(hi - lo for lo, hi in regions)
         sbl = self.read_sbl.get().strip() or None
+        fast = self._fast_loader()
+        if fast:
+            if area == "whole":
+                regions = [fast_ops.FULL]          # all 2 MB, boot + 0x90000 included
+            elif any(lo % 0x100 or hi % 0x100 or hi > 0x200000 for lo, hi in regions):
+                self._status("With NoDiCE fast, read inside the 2 MB flash in 0x100-byte steps "
+                             "(e.g. start 0x20000, size 0x1000)."); return
+            total = sum(hi - lo for lo, hi in regions)
         def work():
             inc = self._cb_progress(total)
             operations.last_traffic_log = None
             try:
-                n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
-                                            on_status=self._cb_status(), on_progress=inc,
-                                            should_stop=self._should_stop_or_pause)
+                if fast:
+                    n = fast_ops.fast_read(d, ecu, out, regions, pins=p, on_status=self._cb_status(),
+                                           on_progress=inc, should_stop=self._should_stop_or_pause)
+                else:
+                    n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
+                                                on_status=self._cb_status(), on_progress=inc,
+                                                should_stop=self._should_stop_or_pause)
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
-        if not self._read_time_ok(total):
+        if not self._read_time_ok(total, fast=fast):
             self._status("Read not started."); return
         if not self._battery_ok_to_start("read"):
             self._status("Read not started."); return
@@ -1257,6 +1327,8 @@ class NoDiceApp(ctk.CTk):
                 return
             if choice != PROCEED:
                 self._status("Flash cancelled."); return
+        if self._fast_loader():
+            self._fast_flash(d, p, ecu, fw, compare_only=False); return
         try:
             start = self._flash_start()
         except ValueError as exc:
@@ -1314,6 +1386,62 @@ class NoDiceApp(ctk.CTk):
             self._status("Flash not started."); return
         self._run(work, kind="flash")
 
+    def _on_compare(self):
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        fw = self.flash_fw.get().strip()
+        if not fw:
+            self._status("Choose a firmware file (Flash tab)."); return
+        self._fast_flash(d, p, ecu, fw, compare_only=True)
+
+    def _fast_flash(self, d, p, ecu, fw, compare_only):
+        """Flash (or just compare) with NoDiCE's fast loader."""
+        try:
+            image = fast_ops.load_full_image(fw)
+        except (ValueError, OSError) as exc:
+            messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
+            self._status("Not started -- see the message."); return
+        allow_boot = bool(self.allow_boot_var.get()) and not compare_only
+        if not compare_only:
+            cs = checksums.check(image)
+            if not cs["ok"]:
+                messagebox.showwarning("Checksums", parent=self, message=(
+                    (cs["problem"] or "Some checksum blocks in this file are wrong, so the car would not start.")
+                    + "\n\nOpen the Checksum page, check this file and save a corrected copy, then flash that."))
+                self._status("Flash not started -- checksums."); return
+            if not messagebox.askyesno("Confirm fast flash", parent=self, message=(
+                    f"This WRITES to ECU 0x{ecu:02X} with NoDiCE's own fast loader.\n\n"
+                    f"File: {os.path.basename(fw)}\n\n"
+                    "NoDiCE first compares every flash block with the file, then erases and rewrites "
+                    "only the blocks that differ (and the block holding the 'software valid' marker, last). "
+                    + ("Boot area writes are ALLOWED for this flash.\n\n" if allow_boot else
+                       "The boot area and the 0x90000 block are never touched.\n\n")
+                    + "If the flash stops part-way, the ECU waits in its bootloader: just flash again.\n\n"
+                    "The fast loader is experimental and hasn't run on a car yet. Proceed?")):
+                self._status("Flash cancelled."); return
+        def work():
+            bar = {"inc": lambda n: None}
+            def planned(total):
+                bar["inc"] = self._cb_progress(total)
+            operations.last_traffic_log = None
+            try:
+                res = fast_ops.fast_flash(d, ecu, fw, pins=p, allow_boot=allow_boot,
+                                          compare_only=compare_only, on_status=self._cb_status(),
+                                          on_progress=lambda n: bar["inc"](n), on_plan=planned,
+                                          should_stop=self._should_stop_or_pause,
+                                          pause_point=self._flash_pause_point)
+                if compare_only:
+                    self._post("log", ("flasher", f"  Compare finished: {len(res['steps'])} block(s) differ."))
+                else:
+                    self._post("log", ("flasher", f"  Fast flash finished: wrote 0x{res['bytes']:X} bytes "
+                                                  f"in {len(res['steps'])} block(s)."))
+            finally:
+                self._note_traffic_log()
+        kind = "read" if compare_only else "flash"
+        if not self._battery_ok_to_start(kind):
+            self._status("Not started."); return
+        if self._run(work, kind=kind) and allow_boot:
+            self.allow_boot_var.set(False)      # boot writes are allowed for one flash only
+
     # -- battery voltage -----------------------------------------------------------
     def _on_device_for_vbatt(self):
         d = self.selected_device()
@@ -1355,12 +1483,15 @@ class NoDiceApp(ctk.CTk):
     def _vbatt_dialog_closed(self):
         self._vbatt_dialog = None
 
-    def _read_time_ok(self, nbytes):
+    def _read_time_ok(self, nbytes, fast=False):
         """Before every read: say it's long (with a measured time where we have one)
         and strongly recommend a battery charger."""
         plat = self.selected_platform()
-        mins = platforms.estimate_read_minutes(plat, nbytes)
-        if mins is not None:
+        mins = None if fast else platforms.estimate_read_minutes(plat, nbytes)
+        if fast:
+            took = ("NoDiCE's fast loader should read the whole ECU in a few minutes, but it hasn't "
+                    "been timed on a real car yet, so it may take longer.")
+        elif mins is not None:
             took = (f"On {plat} this read takes about {mins} minutes"
                     + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
                        if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
