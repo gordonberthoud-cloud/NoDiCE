@@ -17,8 +17,10 @@ full backup of the target regions first and expects the UI to have confirmed.
 Ported faithfully from the old P1/D2 code and UNVERIFIED on a real car.
 """
 
+import copy
 import csv
 import os
+import threading
 import time
 
 from .can.frame import CanFrame
@@ -337,6 +339,35 @@ class LoggerSession:
         self.device = device
         self.pins = pins
         self.parameters = [p for p in parameters if p.enabled]
+        self._pending = None            # new list to register, set from the UI thread
+        self._pending_lock = threading.Lock()
+        self.polls = 0                  # successful polls so far (UI works out the rate)
+
+    @staticmethod
+    def _signature(params):
+        return [(p.name, p.addr, p.size) for p in params]
+
+    def set_parameters(self, parameters):
+        """Change what is polled while connected. The poll loop re-registers
+        the new list with the ECU before its next read (no reconnect). Returns
+        True if anything the ECU needs to know changed."""
+        new = [copy.copy(p) for p in parameters if p.enabled]
+        with self._pending_lock:
+            current = self._pending if self._pending is not None else self.parameters
+            if self._signature(new) == self._signature(current):
+                # Same addresses: just pick up new scaling / names at once.
+                if self._pending is None:
+                    self.parameters = new
+                else:
+                    self._pending = new
+                return False
+            self._pending = new
+            return True
+
+    def _take_pending(self):
+        with self._pending_lock:
+            new, self._pending = self._pending, None
+            return new
 
     # Matches the old Logger::logFunction(): a fixed 50 ms schedule, and up to
     # 10 failed reads in a row are tolerated before giving up.
@@ -395,6 +426,15 @@ class LoggerSession:
                 errors = 0
                 last_error = None
                 while not should_stop():
+                    # A parameter change from the UI: re-register, but never in
+                    # the middle of a CSV (its header names the old columns).
+                    if writer is None and self._pending is not None:
+                        new = self._take_pending()
+                        if new is not None:
+                            on_status(f"Updating the ECU's list: {len(new)} parameter(s)...")
+                            self.parameters = new
+                            self._register(conn.can)
+                            on_status("Connected. Reading live values.")
                     try:
                         # The old loop cleared both buffers before every read.
                         conn.can.clear_rx()
@@ -412,15 +452,17 @@ class LoggerSession:
                         if errors:
                             on_status("Connected. Reading live values.")
                         errors = 0
+                        self.polls += 1
                         t = time.monotonic() - start
+                        params = self.parameters
                         values = {}
-                        for i, param in enumerate(self.parameters):
+                        for i, param in enumerate(params):
                             raw = raw_values[i] if i < len(raw_values) else 0
                             values[param.name] = param.format_value(raw)
                         on_values(values)
                         switch_csv(csv_control())
                         if writer:
-                            writer.writerow(self.csv_row(t, [values[p.name] for p in self.parameters]))
+                            writer.writerow(self.csv_row(t, [values[p.name] for p in params]))
                             csv_file.flush()
                     # Wait for the next 50 ms slot (no wait if we're behind).
                     delay = start + tick * self.POLL_PERIOD_S - time.monotonic()

@@ -62,6 +62,7 @@ DEFAULT_LOG_FOLDER = default_datalog_folder()
 
 def merge_csv_files(sources, dest):
     """Join session CSVs into one file, keeping only the first header (old UI)."""
+    header = None
     with open(dest, "w", newline="", encoding="utf-8") as out:
         first = True
         for src in sources:
@@ -69,8 +70,12 @@ def merge_csv_files(sources, dest):
                 continue
             with open(src, newline="", encoding="utf-8") as inp:
                 for j, line in enumerate(inp):
-                    if j == 0 and not first:
-                        continue
+                    if j == 0:
+                        if not first and line == header:
+                            continue
+                        if not first:
+                            out.write("\n")    # parameters changed: new header block
+                        header = line
                     out.write(line)
             first = False
 
@@ -153,6 +158,9 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = None
         self._connected = False
         self._recording = False
+        self._logger_session = None      # running LoggerSession while connected
+        self._rate = None                # polls-per-second measurement
+        self._page = None
         self._matching = False
         self._csv_active = None          # temp session file while recording
         self._log_temp_files = []        # recorded sessions not yet saved
@@ -320,6 +328,7 @@ class NoDiceApp(ctk.CTk):
         return b
 
     def _show(self, name):
+        self._page = name
         for f in self.frames.values():
             f.pack_forget()
         for key, btn in self._nav.items():
@@ -804,6 +813,7 @@ class NoDiceApp(ctk.CTk):
                       hover_color="gray25", command=self._reset_minmax).pack(side="right", padx=8)
 
         tabs = ctk.CTkTabview(f, anchor="nw")
+        self._logger_tabs = tabs
         tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
         tabs.add("Parameters"); tabs.add("Live Plot"); tabs.add("Live Log")
         self._build_params_tab(tabs.tab("Parameters"))
@@ -813,14 +823,20 @@ class NoDiceApp(ctk.CTk):
         bottom = ctk.CTkFrame(f, fg_color="transparent")
         bottom.pack(fill="x", padx=18, pady=(0, 10))
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
-        self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
-                                            hover_color=theme.GREEN_HOVER, command=self._start_logging)
-        self._start_log_btn.pack(side="left")
-        ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
-                      command=self._stop_logging).pack(side="left", padx=8)
-        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, command=self._save_log).pack(side="left")
-        self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • No log started", text_color="gray55")
-        self._log_status.pack(side="right", padx=6)
+        # One big Start/Stop button (Space toggles it too, for logging on the road).
+        self._log_btn = ctk.CTkButton(ctrl, text="", width=250, height=46,
+                                      font=ctk.CTkFont(size=17, weight="bold"),
+                                      command=self._toggle_logging)
+        self._log_btn.pack(side="left")
+        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
+                      command=self._save_log).pack(side="left", padx=10)
+        info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
+        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color="gray55", anchor="e")
+        self._log_status.pack(anchor="e")
+        self._poll_info = ctk.CTkLabel(info, text="Space starts / stops logging", text_color="gray55", anchor="e")
+        self._poll_info.pack(anchor="e")
+        self._update_log_button()
+        self.bind_all("<KeyPress-space>", self._on_space, add="+")
 
     def _build_params_tab(self, tab):
         file_row = ctk.CTkFrame(tab, fg_color="transparent"); file_row.pack(fill="x", pady=(4, 6))
@@ -848,6 +864,8 @@ class NoDiceApp(ctk.CTk):
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
+        self.tree.bind("<ButtonRelease-1>", self._on_tree_drop, add="+")
 
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
         ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
@@ -857,7 +875,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
         ctk.CTkButton(act, text="Disable All", width=90, fg_color="gray35", command=lambda: self._set_all(False)).pack(side="left")
-        ctk.CTkLabel(act, text="Click On to toggle  •  double-click row to edit",
+        ctk.CTkLabel(act, text="Drag rows to reorder  •  double-click to edit",
                      text_color="gray55").pack(side="right", padx=6)
 
     def _build_plot_tab(self, tab):
@@ -1049,7 +1067,11 @@ class NoDiceApp(ctk.CTk):
         path = _write_error_log(exc)
         if path:
             self._post("log", (log, f"  (details saved to {path})"))
-        self._post("status", f"{prefix} -- see the Output box above.")
+        first = (str(exc).strip().splitlines() or [""])[0]
+        if len(first) > 160:
+            first = first[:157] + "..."
+        self._post("status", f"{prefix}: {first}  (full text in the Output box)" if first
+                   else f"{prefix} -- see the Output box above.")
 
     def _cb_status(self):
         return lambda m: self._post("status", m)
@@ -1445,6 +1467,27 @@ class NoDiceApp(ctk.CTk):
             if prm.enabled and prm.match in ("low", "layout", "edited"):
                 tags = ("match_low",)
             self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
+        self._push_params_live()
+
+    def _push_params_live(self):
+        """While connected, hand parameter changes to the running session: it
+        re-registers with the ECU between polls, no reconnect needed."""
+        session = getattr(self, "_logger_session", None)
+        if not self._connected or session is None:
+            return
+        if self._recording:
+            return                      # params are locked while recording anyway
+        problem = self._param_problem()
+        if problem:
+            self._status(problem.replace("Can't connect", "Not sent to the ECU"))
+            return
+        if not any(p.enabled for p in self.params):
+            self._status("No parameters enabled: still polling the old list. Enable one, or Disconnect.")
+            return
+        if session.set_parameters(self.params):
+            self._status("Sending your parameter changes to the ECU (no reconnect needed)...")
+        self._sync_plots()
+        self._update_poll_info()
 
     def _row_values(self, prm):
         live = self._live.get(prm.name, "")
@@ -1467,6 +1510,13 @@ class NoDiceApp(ctk.CTk):
             return None
 
     def _on_tree_click(self, event):
+        self._drag = None
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                self._drag = {"iid": iid, "moved": False,
+                              "by_iid": {i: self.params[n] for n, i in enumerate(self.tree.get_children())
+                                         if n < len(self.params)}}
         if self.tree.identify_region(event.x, event.y) == "cell":
             if self.tree.identify_column(event.x) == "#1":  # On column
                 iid = self.tree.identify_row(event.y)
@@ -1477,6 +1527,37 @@ class NoDiceApp(ctk.CTk):
                     self.params[idx].enabled = not self.params[idx].enabled
                     self._refill_tree()
                     return "break"
+
+    # Drag a row up or down to reorder the list (not while recording).
+    def _on_tree_drag(self, event):
+        d = getattr(self, "_drag", None)
+        if not d:
+            return
+        target = self.tree.identify_row(event.y)
+        if not target or target == d["iid"]:
+            return
+        if not d["moved"]:
+            if self._recording:
+                self._drag = None
+                self._params_locked()
+                return
+            self.tree.configure(cursor="sb_v_double_arrow")
+        d["moved"] = True
+        self.tree.move(d["iid"], "", self.tree.index(target))
+        self.tree.selection_set(d["iid"])
+
+    def _on_tree_drop(self, event):
+        d, self._drag = getattr(self, "_drag", None), None
+        self.tree.configure(cursor="")
+        if not d or not d["moved"]:
+            return
+        order = [d["by_iid"][i] for i in self.tree.get_children() if i in d["by_iid"]]
+        if len(order) == len(self.params):
+            self.params = order
+        moved = d["by_iid"].get(d["iid"])
+        self._refill_tree()
+        if moved is not None:
+            self.tree.selection_set(self._row_by_name.get(moved.name, ""))
 
     def _on_tree_double(self, event):
         if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
@@ -1670,6 +1751,7 @@ class NoDiceApp(ctk.CTk):
         names = [p.name for p in self.params if p.enabled]
         for i in range(self._plot_count):
             self._plot_slots[i].sync_parameters(names)
+            self._plot_slots[i].update_values(self._live)
 
     def _on_window_change(self, val):
         sec = float(val.rstrip("s"))
@@ -1689,6 +1771,7 @@ class NoDiceApp(ctk.CTk):
         self._csv_active = None
         self._recording = False
         self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
+        self._logger_session = None
         self._update_log_status()
         self._update_awake()
 
@@ -1701,6 +1784,12 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected."); return
         if not any(p.enabled for p in self.params):
             self._status("Load/enable some parameters first."); return
+        problem = self._param_problem()
+        if problem:
+            self._status(problem)
+            self._log(self.live_log, problem)
+            messagebox.showwarning("Check your parameters", parent=self, message=problem)
+            return
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
         if self._can_tab_connected():
@@ -1715,6 +1804,8 @@ class NoDiceApp(ctk.CTk):
         self._sync_plots()
         self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
         session = operations.LoggerSession(device, self.params, pins=self.selected_pins())
+        self._logger_session = session
+        self._rate = {"t": time.time(), "polls": 0, "hz": None}
         def work():
             try:
                 session.run(on_values=lambda vals: self._post("values", vals),
@@ -1785,6 +1876,56 @@ class NoDiceApp(ctk.CTk):
         self._recording = False
         self._update_log_status()
 
+    def _toggle_logging(self):
+        if self._recording:
+            self._stop_logging()
+        else:
+            self._start_logging()
+
+    def _on_space(self, event):
+        """Space toggles logging on the Logger page, unless you're typing."""
+        if getattr(self, "_page", None) != "logger":
+            return None
+        w = event.widget
+        try:
+            if w.winfo_toplevel() is not self:
+                return None             # a popup has focus
+            cls = w.winfo_class()
+        except Exception:
+            return None
+        if cls in ("Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox", "Listbox"):
+            return None
+        now = time.monotonic()
+        if now - getattr(self, "_last_space", 0.0) < 0.4:
+            return "break"              # held key: ignore the auto-repeat
+        self._last_space = now
+        self._toggle_logging()
+        return "break"
+
+    def _update_log_button(self):
+        if self._recording:
+            self._log_btn.configure(text="⏹  Stop Logging", fg_color=theme.RED, hover_color=theme.RED_HOVER)
+        else:
+            self._log_btn.configure(text="▶  Start Logging", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
+
+    def _param_problem(self):
+        """A plain message if an enabled parameter can't be logged, else None."""
+        bad = []
+        for p in self.params:
+            if not p.enabled:
+                continue
+            if p.addr <= 0:
+                bad.append(f"{p.name}: address is 0x0")
+            elif p.addr > 0xFFFFFF:
+                bad.append(f"{p.name}: address 0x{p.addr:X} is too long (max 6 hex digits)")
+            elif p.size not in (1, 2, 4):
+                bad.append(f"{p.name}: size {p.size} (must be 1, 2 or 4 bytes)")
+        if not bad:
+            return None
+        more = f" (+{len(bad) - 3} more)" if len(bad) > 3 else ""
+        return ("Can't connect: fix or disable " + ("this parameter" if len(bad) == 1 else "these parameters")
+                + ": " + "; ".join(bad[:3]) + more + ".")
+
     def _save_log(self):
         if self._recording:
             messagebox.showwarning("Still recording", parent=self, message="Stop logging before saving the log file.")
@@ -1833,8 +1974,6 @@ class NoDiceApp(ctk.CTk):
             messagebox.showwarning("Recording active", parent=self,
                                    message="Stop logging before modifying or toggling parameters.")
             return True
-        if self._connected:
-            self._status("Parameter changes apply the next time you Connect.")
         return False
 
     # -- file dialogs that remember the last folder ------------------------------
@@ -1880,6 +2019,21 @@ class NoDiceApp(ctk.CTk):
         else:
             rec = "No log started"
         self._log_status.configure(text=f"{conn} • {rec}", text_color=color)
+        self._update_log_button()
+        self._update_poll_info()
+
+    def _update_poll_info(self):
+        session = getattr(self, "_logger_session", None)
+        if not self._connected or session is None:
+            self._poll_info.configure(text="Space starts / stops logging")
+            return
+        params = session.parameters
+        nbytes = sum(p.size for p in params)
+        hz = (getattr(self, "_rate", None) or {}).get("hz")
+        rate = "measuring…" if hz is None else f"{hz:.1f} samples/s ({hz * nbytes:.0f} bytes/s)"
+        self._poll_info.configure(
+            text=f"Polling {len(params)} parameter{'s' if len(params) != 1 else ''} "
+                 f"({nbytes} bytes) • {rate}")
 
     # -- updater --------------------------------------------------------------
     def _on_check_updates(self):
@@ -2007,6 +2161,14 @@ class NoDiceApp(ctk.CTk):
         self.after(120, self._drain)
 
     def _apply_values(self, values):
+        r = getattr(self, "_rate", None)
+        if r is not None:
+            r["polls"] += 1
+            dt = time.time() - r["t"]
+            if dt >= 1.0:
+                r["hz"] = r["polls"] / dt
+                r["t"], r["polls"] = time.time(), 0
+                self._update_poll_info()
         now = time.time() - (self._plot_start or time.time())
         for name, val in values.items():
             self._live[name] = val
@@ -2019,6 +2181,8 @@ class NoDiceApp(ctk.CTk):
                 idx = self._param_index_from_iid(iid)
                 if idx is not None and 0 <= idx < len(self.params):
                     self.tree.item(iid, values=self._row_values(self.params[idx]))
+        for i in range(self._plot_count):
+            self._plot_slots[i].update_values(self._live)
         if not self._pause_var.get():
             for i in range(self._plot_count):
                 self._plot_slots[i].redraw()
