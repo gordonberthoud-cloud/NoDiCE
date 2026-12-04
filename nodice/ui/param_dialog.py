@@ -91,6 +91,8 @@ class ParamDialog(ctk.CTkToplevel):
         )
         if self._param and vals["addr"] != self._param.addr and self._param.source_addr is not None:
             self.result.match = "edited"     # address typed over the A2L / ported one
+        if self.result.source_addr is None:
+            self.result.match = "manual"     # typed in by hand: used as-is, never cross-referenced
         self.destroy()
 
     def show(self):

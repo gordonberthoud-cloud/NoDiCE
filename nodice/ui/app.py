@@ -1256,7 +1256,7 @@ class NoDiceApp(ctk.CTk):
     def _sort_by(self, col):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
                    "source": lambda p: p.source_addr if p.source_addr is not None else -1,
-                   "match": lambda p: ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "") else 9,
+                   "match": lambda p: ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "") else 9,
                    "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:

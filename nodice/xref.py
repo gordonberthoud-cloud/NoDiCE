@@ -65,7 +65,18 @@ class Binary:
             jj, ii, hh = j[ok], lis[ok], hi[ok]
             sel = dform[jj] & (ra[jj] == rd[ii]) & (ra[jj] != 0) & (ea[jj] < 0)
             ea[jj[sel]] = (hh[sel] + d[jj[sel]]) & 0xFFFFFFFF
+        # addi rX,<base>,d (address of a variable or struct) then lo(rX):
+        # base + offset loads, e.g. a field of a struct in RAM.
+        addr_of = np.nonzero((op == 14) & (ea >= 0))[0]
+        for k in range(1, LIS_LOOKAHEAD + 1):
+            j = addr_of + k
+            ok = j < n
+            jj, ii = j[ok], addr_of[ok]
+            sel = dform[jj] & (ra[jj] == rd[ii]) & (ra[jj] != 0) & (ea[jj] < 0) & (op[jj] != 14)
+            ea[jj[sel]] = ea[ii[sel]] + d[jj[sel]]
         self.ea = ea
+        order = np.argsort(ea, kind="stable")
+        self._ea_sorted, self._ea_order = ea[order], order
 
         m = w.copy()
         m[np.isin(op, _MASK16)] &= np.uint32(0xFFFF0000)
@@ -118,8 +129,10 @@ class Binary:
         return h
 
     def refs(self, address):
-        """Instruction indexes that use `address`."""
-        return np.nonzero(self.ea == address)[0]
+        """Instruction indexes that use `address` (read, write, address-of, base+offset)."""
+        lo = np.searchsorted(self._ea_sorted, address, "left")
+        hi = np.searchsorted(self._ea_sorted, address, "right")
+        return np.sort(self._ea_order[lo:hi])
 
 
 ANCHOR_REACH = 400       # instructions: how far an anchor may be from the use it helps place
@@ -199,6 +212,40 @@ def _anchor_spot(master, target, anchors, r):
     return scored[0][1]
 
 
+CONTEXT = 24             # instructions either side whose known labels describe a use
+CONTEXT_MAX_USES = 400   # labels used more often than this say little about one spot
+
+
+def _context_candidates(master, target, r, address, known, taken):
+    """{target address: number of known labels supporting it} for master use r.
+
+    Looks at the KNOWN labels the code within CONTEXT instructions of r
+    touches, finds where target uses those labels, and collects the
+    addresses that the same kind of instruction uses near there."""
+    lo, hi = max(0, r - CONTEXT), min(len(master.ea), r + CONTEXT + 1)
+    neigh = set(int(a) for a in master.ea[lo:hi] if a >= 0) - {int(address)}
+    mapped = {known[a] for a in neigh if a in known}
+    if not mapped:
+        return {}
+    mw = int(master.w[r])
+    op_r, ra_r = mw >> 26, (mw >> 16) & 31
+    span = np.arange(-CONTEXT, CONTEXT + 1)
+    n = len(target.ea)
+    support = {}
+    for b in mapped:
+        uses = target.refs(b)
+        if len(uses) == 0 or len(uses) > CONTEXT_MAX_USES:
+            continue
+        q = np.unique(np.clip(uses[:, None] + span, 0, n - 1).ravel())
+        tw = target.w[q]
+        ok = (target.ea[q] >= 0) & ((tw >> 26) == op_r) & (((tw >> 16) & 31) == ra_r)
+        for a in np.unique(target.ea[q[ok]]):
+            a = int(a)
+            if a not in taken:
+                support[a] = support.get(a, 0) + 1
+    return support
+
+
 class Porter:
     """Ports RAM addresses from master to target, remembering what it worked out."""
 
@@ -210,6 +257,81 @@ class Porter:
         self.confirmed = dict(confirmed or {})
         self._anchors = None
         self._cache = {}
+        self._known = dict(self.confirmed)
+        self.prepared = False
+
+    def prepare(self, addresses, on_status=None):
+        """Port every label once, then again using what the first pass proved.
+
+        Pass 2 lines the binaries up at every high-confidence use too, and
+        places the rest by the known labels around each use. Takes ~30 s for
+        a full A2L, once per pair of binaries."""
+        say = on_status or (lambda m: None)
+        say("Cross-referencing: first pass…")
+        for a in addresses:
+            self.find(a)
+        strong = [(a, r["address"]) for a, r in self._cache.items()
+                  if confidence(r).split(":")[0] in ("high", "confirmed")]
+        say("Cross-referencing: second pass, using what the first one found…")
+        self.learn(strong)
+        self._known = dict(strong)
+        self._known.update(self.confirmed)
+        self._cache = {a: r for a, r in self._cache.items() if confidence(r).split(":")[0] == "high"}
+        for a in addresses:
+            self.find(a)
+        self._drop_context_clashes(sorted(addresses))
+        self.prepared = True
+
+    def _fits_layout(self, address, target_address, known, skip=()):
+        """Does the nearest placed neighbour on either side (not one of `skip`)
+        move by the same amount as this guess?"""
+        import bisect
+        i = bisect.bisect_left(known, address)
+        for rng in (range(i - 1, -1, -1), range(i + 1, len(known))):
+            for j in rng:
+                a = known[j]
+                if a == address or a in skip:
+                    continue
+                if abs(a - address) > LAYOUT_SPAN:
+                    break
+                r = self._cache.get(a)
+                if r and r["address"] is not None:
+                    if r["address"] - a == target_address - address:
+                        return True
+                    break
+        return False
+
+    def _drop_context_clashes(self, known):
+        """Two labels can't live at one address. A context-only placement
+        that clashes with another label's answer is dropped (if two context
+        placements clash, the one with clearly more support stays)."""
+        claims = {}
+        for a, r in self._cache.items():
+            if r["address"] is not None:
+                claims.setdefault(r["address"], []).append(a)
+        for addr, labels in claims.items():
+            if len(labels) < 2:
+                continue
+            ctx = [a for a in labels if self._cache[a].get("context")]
+            if not ctx:
+                continue
+            others = [a for a in labels if a not in ctx]
+            if any(confidence(self._cache[a]).split(":")[0] != "low" for a in others):
+                losers = ctx                # a stronger answer owns this address
+            else:
+                weak = ctx + others         # only weak guesses: keep the one the layout backs
+                fits = [a for a in weak if self._fits_layout(a, addr, known, skip=weak)]
+                if len(fits) == 1:
+                    losers = [a for a in weak if a != fits[0]]
+                else:
+                    ranked = sorted(weak, key=lambda a: -self._cache[a]["votes"])
+                    clear = self._cache[ranked[0]]["votes"] > self._cache[ranked[1]]["votes"]
+                    losers = ranked[1:] if clear else weak
+            for a in losers:
+                if True:
+                    out = dict(self._cache[a])
+                    out.update(address=None, votes=0, context=False, clash=True)
+                    self._cache[a] = out
 
     @property
     def anchors(self):
@@ -259,7 +381,7 @@ class Porter:
             return {"address": self.confirmed[address], "votes": 0, "refs": len(self.master.refs(address)),
                     "candidates": [], "total": 0, "confirmed": True}
         if address not in self._cache:
-            res = find(self.master, self.target, address, self.anchors)
+            res = find(self.master, self.target, address, self.anchors, self._known)
             self._cache[address] = self._not_taken(res)
         return self._cache[address]
 
@@ -334,7 +456,7 @@ class Porter:
         return sides
 
 
-def find(master, target, address, anchors=None):
+def find(master, target, address, anchors=None, known=None):
     """Where is master's RAM `address` in target?
 
     Returns {"address": best or None, "votes": n, "refs": master refs,
@@ -345,6 +467,7 @@ def find(master, target, address, anchors=None):
     """
     refs = master.refs(address)
     votes = {}
+    unplaced, context = [], False
     for r in refs:
         placed = False
         for k in WINDOWS:
@@ -368,10 +491,32 @@ def find(master, target, address, anchors=None):
             if q is not None:
                 a = int(target.ea[q])
                 votes[a] = votes.get(a, 0) + 1
+                placed = True
+        if not placed and known:
+            unplaced.append(r)
+    if unplaced and not votes:
+        # The code changed too much to match it directly. Each use still
+        # points to target addresses used near the same KNOWN labels; an
+        # address that several uses (or several known labels) agree on wins.
+        taken = set(known.values())
+        score, backers = {}, {}
+        for r in unplaced:
+            for a, n in _context_candidates(master, target, r, address, known, taken).items():
+                score[a] = score.get(a, 0) + n
+                backers[a] = backers.get(a, 0) + 1
+        # Rank by how many uses agree first, then by how many known labels back it.
+        ranked = sorted(((backers[a], score[a], a) for a in score), reverse=True)
+        if ranked:
+            nb, best, a = ranked[0]
+            runner = ranked[1][:2] if len(ranked) > 1 else (0, 0)
+            enough = nb >= 2 if len(unplaced) > 1 else best >= 2
+            if enough and (nb, best) > runner:
+                votes[a] = best
+                context = True
     cands = sorted(votes.items(), key=lambda kv: -kv[1])
     best = cands[0] if cands else (None, 0)
     return {"address": best[0], "votes": best[1], "refs": len(refs), "candidates": cands[:5],
-            "total": sum(votes.values())}
+            "total": sum(votes.values()), "context": context}
 
 
 def confidence(result):
@@ -381,11 +526,15 @@ def confidence(result):
     if result.get("layout") and result.get("agrees") is False:
         return "layout: no code match; placed between neighbours that moved together"
     if result["address"] is None:
+        if result.get("clash"):
+            return "not found: its best guess is another label's address"
         if result.get("taken"):
             return "not found: the code points to an address you proved is another label"
         if result["refs"] == 0:
             return "not found: the master code never uses this address directly"
         return "not found: the code around it changed in the other binary"
+    if result.get("context"):
+        return "low: placed by the known labels its code touches (code itself differs)"
     total = result.get("total") or sum(v for _, v in result["candidates"])
     share = result["votes"] / total if total else 0.0
     if result["votes"] >= 6 and share >= 0.8:

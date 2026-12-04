@@ -30,7 +30,7 @@ class LogParameter:
     description: str = ""
     enabled: bool = True
     source_addr: int = None      # address in the A2L it came from (None: typed in by hand)
-    match: str = ""              # how sure the cross-reference is: "", "same", "high", "medium", "low"
+    match: str = ""              # "manual" (typed in), "as A2L", or how sure the cross-reference is
 
     def format_value(self, raw):
         """Convert a raw integer (as read from the ECU) to the real value."""

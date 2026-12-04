@@ -104,5 +104,16 @@ class Proven(unittest.TestCase):
         self.assertEqual(bad, ["nonsense"])
 
 
+class BaseOffset(unittest.TestCase):
+    def test_struct_field_through_address_of(self):
+        lbz = lambda rd, ra, d: (34 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+        words = [lis(13, (0x7FFFF0 + 0x8000) >> 16), addi(13, 13, 0x7FFFF0 & 0xFFFF)]
+        words += [add(3, 4, 5)] * 10 + [addi(9, 13, 0x7FB580 - 0x7FFFF0), add(3, 4, 5), lbz(3, 9, 5)]
+        words += [0] * (0x400 - len(words))
+        b = xref.Binary(struct.pack(">%dI" % len(words), *words))
+        self.assertEqual(len(b.refs(0x7FB585)), 1)     # struct base 0x7FB580 + field 5
+        self.assertEqual(len(b.refs(0x7FB580)), 1)     # the address-of itself
+
+
 if __name__ == "__main__":
     unittest.main()

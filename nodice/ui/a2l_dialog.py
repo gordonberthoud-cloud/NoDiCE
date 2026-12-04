@@ -45,6 +45,38 @@ class ProvenDialog(ctk.CTkToplevel):
         self._text = self._box.get("1.0", "end")
         self.destroy()
 
+    def _prepare(self, porter, known):
+        """First port for this pair of binaries: cross-reference every label
+        (about half a minute) on a worker thread, then add the picks."""
+        import threading
+        if getattr(self, "_preparing", False):
+            return
+        self._preparing = True
+        state = {"msg": "Cross-referencing every label (about 30 s, once per pair of binaries)…", "done": False,
+                 "error": None}
+
+        def work():
+            try:
+                porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                state["error"] = exc
+            state["done"] = True
+
+        def poll():
+            if not self.winfo_exists():
+                return
+            self._busy(state["msg"])
+            if not state["done"]:
+                self.after(250, poll)
+                return
+            self._preparing = False
+            if state["error"] is not None:
+                self._busy(f"Cross-referencing failed: {state['error']}")
+            else:
+                self._add()
+        threading.Thread(target=work, daemon=True).start()
+        poll()
+
     def show(self):
         self.grab_set()
         self.wait_window()
@@ -293,8 +325,10 @@ class A2LPicker(ctk.CTkToplevel):
         porter = s.porter()
         port = porter is not None
         if port:
-            self._busy("Porting addresses (the first one takes a few seconds)…")
             known = s.known_addresses()
+            if not porter.prepared:
+                self._prepare(porter, known)
+                return
         added, missed = [], []
         for m in picks:
             prm = m.to_parameter()
@@ -320,6 +354,38 @@ class A2LPicker(ctk.CTkToplevel):
         if missed:
             text += " Not added (couldn't port): " + ", ".join(missed[:6]) + ("…" if len(missed) > 6 else "")
         self._busy(text)
+
+    def _prepare(self, porter, known):
+        """First port for this pair of binaries: cross-reference every label
+        (about half a minute) on a worker thread, then add the picks."""
+        import threading
+        if getattr(self, "_preparing", False):
+            return
+        self._preparing = True
+        state = {"msg": "Cross-referencing every label (about 30 s, once per pair of binaries)…", "done": False,
+                 "error": None}
+
+        def work():
+            try:
+                porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                state["error"] = exc
+            state["done"] = True
+
+        def poll():
+            if not self.winfo_exists():
+                return
+            self._busy(state["msg"])
+            if not state["done"]:
+                self.after(250, poll)
+                return
+            self._preparing = False
+            if state["error"] is not None:
+                self._busy(f"Cross-referencing failed: {state['error']}")
+            else:
+                self._add()
+        threading.Thread(target=work, daemon=True).start()
+        poll()
 
     def show(self):
         self.grab_set()
