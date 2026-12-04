@@ -132,6 +132,36 @@ class Me9Plan(unittest.TestCase):
             operations.flash_plan(0x7A, self._bin(0x1000))
         self.assertIn("2 MB", str(cm.exception))
 
+    def test_block_1e0000_writes_only_that_block(self):
+        plan = operations.flash_plan(0x7A, self._bin(0x200000), start=0x1E0000)
+        self.assertEqual(plan["regions"], [(0x1E0000, 0x1F0000)])
+        self.assertFalse(plan["expect_refusal"])
+
+    def test_custom_start_is_flagged_for_stock_sbl(self):
+        plan = operations.flash_plan(0x7A, self._bin(0x200000), start=0x1C0000)
+        self.assertEqual(plan["regions"], [(0x1C0000, 0x200000)])
+        self.assertTrue(plan["expect_refusal"])
+        with self.assertRaises(ValueError):
+            operations.flash_plan(0x7A, self._bin(0x200000), start=0x95000)  # the gap
+
+    def test_start_choices_for_built_in_sbl(self):
+        self.assertEqual([a for _, a in operations.start_choices(0x7A)], [0x020000, 0x1E0000])
+
+    def test_custom_refusal_is_reported_and_nothing_erased(self):
+        ecu = FakeMe9()
+        ecu.mem = {0x1C0000: 0x55}
+        with self.assertRaises(RuntimeError) as cm:
+            bl.erase_me9(ecu, 0x7A, address=0x1C0000)
+        self.assertIn("refused", str(cm.exception))
+        self.assertIn("Nothing was erased", str(cm.exception))
+        self.assertFalse(ecu.erased)
+        self.assertEqual(ecu.mem, {0x1C0000: 0x55})
+
+    def test_cut_chunks(self):
+        chunks = [(0x1D0000, b"a" * 0x10000), (0x1E0000, b"b" * 0x20000)]
+        self.assertEqual(p1.cut_chunks(chunks, [(0x1E0000, 0x1F0000)]), [(0x1E0000, b"b" * 0x10000)])
+        self.assertIsNone(p1.cut_chunks(chunks, [(0x20000, 0x90000)]))
+
     def test_vbf_coverage(self):
         self.assertTrue(p1.me9_vbf_covers_flash([(0x20000, b"x" * 0x70000), (0xA0000, b"x" * 0x160000)]))
         self.assertFalse(p1.me9_vbf_covers_flash([(0x19AA00, b"x" * 0x100)]))

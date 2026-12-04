@@ -174,15 +174,30 @@ def transfer_data(channel, ecu_id, chunks, progress_cb=None, on_retry=None):
             raise RuntimeError("Flash verify failed: checksums not equal")
 
 
-def erase_flash(channel, ecu_id, chunks):
-    """Erase the memory regions covered by `chunks`. Port of eraseFlash()."""
+def erase_flash(channel, ecu_id, chunks, timeout_s=120):
+    """Erase the memory regions covered by `chunks` (one F8 per block start).
+
+    Like the old eraseFlash(), but F9 02 is a refusal, not a success (the old
+    tool accepted either).
+    """
     for write_offset, data in chunks:
         set_address(channel, ecu_id, write_offset)
         time.sleep(1.0)
-        if not write_and_check_any(
-            channel, _frame(ecu_id, [0xF8]), [[0xF9, 0x00], [0xF9, 0x02]], count=30
-        ):
-            raise RuntimeError("Could not erase memory (0xF8/0xF9)")
+        channel.clear_rx()
+        channel.send(_frame(ecu_id, [0xF8]), 3000)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Erase at 0x{write_offset:X} didn't finish (no F9 00 from the ECU)")
+            resp = channel.receive_one(1000)
+            if resp is None or len(resp.data) < 3 or resp.data[0] != ecu_id or resp.data[1] != 0xF9:
+                continue
+            if resp.data[2] == 0x02:
+                raise RuntimeError(
+                    f"The bootloader refused to erase at 0x{write_offset:X} (it answered F9 02). "
+                    "Nothing was erased there.")
+            if resp.data[2] == 0x00:
+                break
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +237,10 @@ def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60,
             continue
         code = resp.data[2]
         if code == 0x02:
-            raise RuntimeError(f"The bootloader refused to erase at 0x{address:X} (F9 02)")
+            raise RuntimeError(
+                f"The bootloader refused to erase at 0x{address:X} (it answered F9 02). "
+                "Nothing was erased or written, so the ECU is as it was. The stock P1 ME9.0 "
+                "bootloader only erases at 0x020000 or 0x1E0000.")
         if code == 0x01:
             deadline = min(hard_deadline, time.monotonic() + quiet_s)
             if not started:

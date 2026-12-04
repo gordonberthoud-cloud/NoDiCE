@@ -137,6 +137,11 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   backup read (**Go to Read** or **Acknowledge and Proceed**; tick *Don't show
   again* to hide it, and turn it back on in Settings). A P1 ME9.0 `.bin` must
   also pass its checksum check, or NoDiCE won't flash it.
+  **Start (erase) address:** for the P1 ME9.0, `0x020000` (whole program
+  area) or `0x1E0000` (only the 64 KB block `0x1E0000`-`0x1EFFFF`); those are
+  the only two the stock bootloader accepts. **Custom** shows a box to type
+  any address; the stock bootloader refuses others (F9 02), and NoDiCE stops
+  and says so with nothing erased.
   Before writing, it **automatically backs up** the regions it will overwrite
   and asks you to confirm.
 - **Read** — dump ECU memory to a `.bin` (give a start address and size).

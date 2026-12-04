@@ -471,24 +471,56 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 # Flash (writes!) -- with auto-backup first
 # ---------------------------------------------------------------------------
 
-def _me9_plan(firmware_path, base_address):
+def _me9_plan(firmware_path, base_address, start=None):
     """Chunks to write with the ME9.0 SBL, or ValueError explaining why not."""
+    start = d2.bootloader.ME9_ERASE_ALL if start is None else start
+    regions = p1.me9_regions_for(start)
     fw = load_firmware(firmware_path, base_address=base_address)
     if fw.source == "bin":
         with open(firmware_path, "rb") as fh:
-            return p1.me9_flash_chunks(fh.read(), base_address)
+            return p1.me9_flash_chunks(fh.read(), base_address, start)
     for write_offset, data in fw.chunks:
         problem = p1.me9_sbl_range_problem(write_offset, len(data))
         if problem:
             raise ValueError("Can't flash this file: " + problem)
-    if not p1.me9_vbf_covers_flash(fw.chunks):
-        raise ValueError("This .vbf doesn't cover the whole program area "
-                         "(0x20000-0x8FFFF and 0xA0000-0x1FFFFF). The bootloader erases "
-                         "all of it first, so the file must fill all of it.")
-    return fw.chunks
+    chunks = p1.cut_chunks(fw.chunks, regions)
+    if chunks is None:
+        want = " and ".join(f"0x{lo:X}-0x{hi - 1:X}" for lo, hi in regions)
+        raise ValueError(f"This .vbf doesn't cover {want}. The bootloader erases all of that "
+                         "first, so the file must fill all of it.")
+    return chunks
 
 
-def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
+def _generic_plan(firmware_path, base_address, start=None):
+    """Other bootloaders: every block of the file, or (custom start) just the
+    block that holds `start`, from there to its end."""
+    chunks = load_firmware(firmware_path, base_address=base_address).chunks
+    if start is None:
+        return chunks
+    for a, d in chunks:
+        if a <= start < a + len(d):
+            return [(start, bytes(d[start - a:]))]
+    raise ValueError(f"The file has no data at 0x{start:X}.")
+
+
+def start_choices(ecu_addr, sbl_path=None):
+    """(label, address) presets for the Flash start-address dropdown.
+
+    The built-in P1 ME9.0 SBL only erases at 0x020000 or 0x1E0000 (from its
+    code). For any other bootloader the file decides (address None).
+    Custom (a typed address) is always offered by the UI on top of these.
+    """
+    try:
+        sbl_path = resolve_sbl(ecu_addr, sbl_path)
+        sbl = load_firmware(sbl_path) if sbl_path else None
+    except (OSError, ValueError):
+        sbl = None
+    if _is_me9_sbl(sbl):
+        return list(p1.ME9_START_CHOICES)
+    return [("From the file (each block's own start)", None)]
+
+
+def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
     """Check a flash before anything touches the car.
 
     Returns {"bytes", "regions", "me9", "checksum"} ("checksum" is the
@@ -497,13 +529,16 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
     """
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
-    if _is_me9_sbl(sbl):
-        chunks = _me9_plan(firmware_path, base_address)
+    me9 = _is_me9_sbl(sbl)
+    if me9:
+        chunks = _me9_plan(firmware_path, base_address, start)
     else:
-        chunks = load_firmware(firmware_path, base_address=base_address).chunks
+        chunks = _generic_plan(firmware_path, base_address, start)
     plan = {"bytes": sum(len(d) for _, d in chunks),
             "regions": [(a, a + len(d)) for a, d in chunks],
-            "me9": _is_me9_sbl(sbl), "checksum": None}
+            "me9": me9, "checksum": None, "start": start,
+            # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.
+            "expect_refusal": me9 and start is not None and start not in p1.ME9_ERASE_TARGETS}
     if plan["me9"] and load_firmware(firmware_path, base_address=base_address).source == "bin":
         with open(firmware_path, "rb") as fh:
             plan["checksum"] = checksums.check(fh.read())
@@ -512,7 +547,7 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
 
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
-                   on_state=None, on_status=None, on_progress=None, should_stop=None):
+                   on_state=None, on_status=None, on_progress=None, should_stop=None, start=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
 
     Same outline as the old D2FlasherImpl: sleep the buses, start the PBL,
@@ -535,10 +570,11 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)
+    erase_at = d2.bootloader.ME9_ERASE_ALL if start is None else start
     if me9:
-        chunks = _me9_plan(firmware_path, base_address)      # checks before touching the car
+        chunks = _me9_plan(firmware_path, base_address, start)  # checks before touching the car
     else:
-        chunks = load_firmware(firmware_path, base_address=base_address).chunks
+        chunks = _generic_plan(firmware_path, base_address, start)
     total = sum(len(d) for _, d in chunks)
     step = _Steps(on_status, 7 if out_backup_path else 6)
 
@@ -587,7 +623,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
             on_state("erase")
             step("Erasing")
             if me9:
-                d2.bootloader.erase_me9(can, ecu_addr, on_status=on_status)
+                d2.bootloader.erase_me9(can, ecu_addr, address=erase_at, on_status=on_status)
             else:
                 d2.bootloader.erase_flash(can, ecu_addr, chunks)
 

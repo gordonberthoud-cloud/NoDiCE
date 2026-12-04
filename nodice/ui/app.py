@@ -487,9 +487,21 @@ class NoDiceApp(ctk.CTk):
         self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):")
         self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):")
         self.flash_base = self._entry_row(fl, "Base address (for .bin):", "0x0")
-        ctk.CTkLabel(fl, text="P1 ME9.0: use a full 2 MB .bin. The bootloader erases the whole program "
-                     "area (0x20000-0x1FFFFF) and NoDiCE writes it all back, then checks it. "
-                     "The file's checksums are checked first (fix them on the Checksum page).",
+        srow = ctk.CTkFrame(fl, fg_color="transparent"); srow.pack(fill="x", pady=3)
+        ctk.CTkLabel(srow, text="Start (erase) address:", width=210, anchor="w").pack(side="left")
+        self.flash_start_var = tk.StringVar()
+        self._flash_start_om = ctk.CTkOptionMenu(srow, variable=self.flash_start_var, values=[""], width=360,
+                                                 command=lambda _v: self._on_start_choice())
+        self._flash_start_om.pack(side="left", padx=4)
+        self.flash_custom = ctk.CTkEntry(srow, width=140, placeholder_text="e.g. 0x1C0000")
+        self._flash_start_choices = []
+        self.flash_sbl.bind("<FocusOut>", lambda _e: self._refresh_start_choices(), add="+")
+        self.ecu_var.trace_add("write", lambda *_a: self._refresh_start_choices())
+        self._refresh_start_choices()
+        ctk.CTkLabel(fl, text="P1 ME9.0: use a full 2 MB .bin. Start 0x020000 erases and rewrites the whole "
+                     "program area; 0x1E0000 only the 64 KB block 0x1E0000-0x1EFFFF. NoDiCE writes the "
+                     "matching part of the file and checks it. The file's checksums are checked first "
+                     "(fix them on the Checksum page).",
                      text_color="gray60", wraplength=900, justify="left").pack(anchor="w")
         ctk.CTkButton(fl, text="⚡  Flash ECU  (writes)",
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
@@ -882,9 +894,13 @@ class NoDiceApp(ctk.CTk):
                 return
             if choice != PROCEED:
                 self._status("Flash cancelled."); return
+        try:
+            start = self._flash_start()
+        except ValueError as exc:
+            self._status(str(exc)); return
         # Check the file first, so problems show up before anything is erased.
         try:
-            plan = operations.flash_plan(ecu, fw, base, sbl)
+            plan = operations.flash_plan(ecu, fw, base, sbl, start)
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
             self._status("Flash not started -- see the message."); return
@@ -902,9 +918,13 @@ class NoDiceApp(ctk.CTk):
             self._status("Flash not started -- checksums."); return
         backup = None
         regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
-        warn = ("\n\nThe bootloader ERASES the whole program area first. If the flash stops part-way, "
+        warn = ("\n\nThe bootloader ERASES these areas first. If the flash stops part-way, "
                 "the ECU won't start until a flash finishes (the boot area isn't touched, so you can "
                 "simply try again)." if plan["me9"] else "")
+        if plan.get("expect_refusal"):
+            warn += ("\n\nHeads up: the stock P1 ME9.0 bootloader only erases at 0x020000 or 0x1E0000, "
+                     f"so it will most likely refuse 0x{start:X}. If it does, NoDiCE stops and tells you; "
+                     "nothing is erased.")
         if not messagebox.askyesno("Confirm flash", parent=self, message=(
                 f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
                 f"File: {os.path.basename(fw)}\n"
@@ -916,11 +936,41 @@ class NoDiceApp(ctk.CTk):
         def work():
             inc = self._cb_progress(plan["bytes"])
             res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
-                                            on_status=self._cb_status(),
+                                            start=start, on_status=self._cb_status(),
                                             on_progress=inc, should_stop=self.stop_flag.is_set)
             self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                           + (f", backup in {res['backup']}" if res.get("backup") else "")))
         self._run(work)
+
+    # -- Flash start address ----------------------------------------------------
+    def _refresh_start_choices(self):
+        sbl = self.flash_sbl.get().strip() or None
+        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl) + [(p1.CUSTOM_LABEL, "custom")]
+        labels = [t for t, _ in self._flash_start_choices]
+        self._flash_start_om.configure(values=labels)
+        if self.flash_start_var.get() not in labels:
+            self.flash_start_var.set(labels[0])
+        self._on_start_choice()
+
+    def _on_start_choice(self):
+        if self.flash_start_var.get() == p1.CUSTOM_LABEL:
+            self.flash_custom.pack(side="left", padx=4)
+        else:
+            self.flash_custom.pack_forget()
+
+    def _flash_start(self):
+        """The chosen start address (int), None for "from the file"; raises ValueError."""
+        label = self.flash_start_var.get()
+        for text, value in self._flash_start_choices:
+            if text == label and value != "custom":
+                return value
+        raw = self.flash_custom.get().strip()
+        if not raw:
+            raise ValueError("Type a custom start address (for example 0x1C0000).")
+        try:
+            return int(raw, 0)
+        except ValueError:
+            raise ValueError(f"\"{raw}\" isn't an address. Use hex like 0x1C0000.") from None
 
     def _on_stop(self):
         self.stop_flag.set(); self._status("Stopping...")
