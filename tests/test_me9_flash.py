@@ -84,6 +84,32 @@ class Me9Write(unittest.TestCase):
         self.assertEqual(bytes(ecu.mem[0x19AA00 + i] for i in range(1000)), data)
         self.assertEqual(sum(done), 1000)
 
+    def test_verify_checks_each_64k_piece(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        data = bytes((i * 7) & 0xFF for i in range(0x24000))
+        bl.write_me9(ecu, 0x7A, [(0x20000, data)])
+        b4 = []
+        orig_send = ecu.send
+        def spy(frame, timeout_ms=200):
+            if frame.data[1] == 0xB4:
+                b4.append((ecu.addr, int.from_bytes(bytes(frame.data[2:6]), "big")))
+            orig_send(frame, timeout_ms)
+        ecu.send = spy
+        bl.verify_me9(ecu, 0x7A, 0x20000, data)
+        self.assertEqual(b4, [(0x20000, 0x30000), (0x30000, 0x40000), (0x40000, 0x44000)])
+
+    def test_silent_write_failure_is_caught(self):
+        # The SBL never reports a bad write; only the checksum shows it.
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        data = bytes((i * 7) & 0xFF for i in range(0x20000))
+        bl.write_me9(ecu, 0x7A, [(0x20000, data)])
+        ecu.mem[0x35000] ^= 0x01
+        with self.assertRaises(RuntimeError) as cm:
+            bl.verify_me9(ecu, 0x7A, 0x20000, data)
+        self.assertIn("0x30000-0x3FFFF", str(cm.exception))
+
     def test_write_without_erase_is_refused(self):
         with self.assertRaises(RuntimeError):
             bl.write_me9(FakeMe9(), 0x7A, [(0x20000, b"\x01" * 60)])

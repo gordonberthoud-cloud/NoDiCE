@@ -201,13 +201,20 @@ def erase_flash(channel, ecu_id, chunks):
 ME9_ERASE_ALL = 0x20000
 
 
-def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=240, on_status=None):
-    """Erase with the ME9.0 SBL and wait for it to finish (can take minutes)."""
+def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60, on_status=None):
+    """Erase with the ME9.0 SBL and wait for it to finish (can take minutes).
+
+    The SBL sends F9 01 when it starts and again for every sector, so a long
+    silence (``quiet_s``) means it stopped; ``timeout_s`` caps the whole erase.
+    It never reports a failed erase (F9 00 comes anyway), which is why every
+    write is verified by checksum afterwards.
+    """
     on_status = on_status or (lambda m: None)
     set_address(channel, ecu_id, address, on_status)
     channel.clear_rx()
     channel.send(_frame(ecu_id, [0xF8]), 3000)
-    deadline = time.monotonic() + timeout_s
+    hard_deadline = time.monotonic() + timeout_s
+    deadline = min(hard_deadline, time.monotonic() + quiet_s)
     started = False
     while time.monotonic() < deadline:
         resp = channel.receive_one(1000)
@@ -216,9 +223,11 @@ def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=240, on_status=N
         code = resp.data[2]
         if code == 0x02:
             raise RuntimeError(f"The bootloader refused to erase at 0x{address:X} (F9 02)")
-        if code == 0x01 and not started:
-            started = True
-            on_status("Erasing flash -- this can take a minute or two...")
+        if code == 0x01:
+            deadline = min(hard_deadline, time.monotonic() + quiet_s)
+            if not started:
+                started = True
+                on_status("Erasing flash -- this can take a minute or two...")
         if code == 0x00:
             return
     raise RuntimeError("Erase didn't finish in time (no F9 00 from the ECU)")
@@ -246,6 +255,28 @@ def _drain_flow(channel, ecu_id, wait_s=5.0):
             return
 
 
+ME9_VERIFY_STEP = 0x10000  # verify in 64 KB pieces: one 8-bit sum per piece, not per region
+
+
+def verify_me9(channel, ecu_id, write_offset, data, on_status=None, timeout_ms=20000, step=ME9_VERIFY_STEP):
+    """Ask the SBL for the checksum (B4) of each piece of what was just written.
+
+    The SBL never reports a failed erase or write, so this is the only proof
+    the flash took. It's only an 8-bit sum, so we check many small pieces
+    instead of one big region. Never skip it.
+    """
+    for pos in range(0, len(data), step):
+        piece = data[pos:pos + step]
+        start = write_offset + pos
+        end = start + len(piece)
+        set_address(channel, ecu_id, start, on_status)
+        cs = checksum8(piece, 0, len(piece))
+        if not write_and_check(channel, _frame(ecu_id, [0xB4] + _u32(end)), [0xB1, cs],
+                               count=50, timeout_ms=timeout_ms):
+            raise RuntimeError(
+                f"Verify failed for 0x{start:X}-0x{end - 1:X}: the flash doesn't match the file")
+
+
 def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_timeout_ms=20000):
     """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk."""
     progress_cb = progress_cb or (lambda n: None)
@@ -256,13 +287,7 @@ def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_
             channel.send_many(batch, 50000)
             _drain_flow(channel, ecu_id)
             progress_cb(sum(f.data[1] - 0xA8 for f in batch))
-        set_address(channel, ecu_id, write_offset, on_status)
-        end_offset = write_offset + len(data)
-        cs = checksum8(data, 0, len(data))
-        if not write_and_check(channel, _frame(ecu_id, [0xB4] + _u32(end_offset)), [0xB1, cs],
-                               count=50, timeout_ms=verify_timeout_ms):
-            raise RuntimeError(
-                f"Verify failed for 0x{write_offset:X}-0x{end_offset - 1:X}: checksum doesn't match")
+        verify_me9(channel, ecu_id, write_offset, data, on_status, verify_timeout_ms)
 
 
 def _send_read_one(channel, frame, timeout_ms=3000):
