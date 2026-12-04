@@ -1,6 +1,7 @@
 """Pick Logger parameters from an A2L, optionally porting addresses to your binary."""
 
 import os
+import re
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -8,11 +9,46 @@ import customtkinter as ctk
 
 from .. import a2l as a2l_mod
 from .. import xref
+from ..xref import parse_proven
 from .icon import apply_popup_icon
 
 COLS = ("name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
 HDRS = ("Name", "A2L address", "Size", "Signed", "Factor", "Offset", "Unit", "Description")
 WIDTHS = (170, 95, 45, 55, 95, 65, 70, 520)
+
+
+INPUT_HINT = re.compile(r"analog|analogue|\bCAN\b", re.I)
+
+
+class ProvenDialog(ctk.CTkToplevel):
+    """Edit the 'proven on your car' list: one 'name address' per line."""
+
+    def __init__(self, parent, text):
+        super().__init__(parent)
+        apply_popup_icon(self)
+        self.title("Labels proven on your car")
+        self.geometry("520x420")
+        self.transient(parent)
+        self._text = None
+        ctk.CTkLabel(self, text="One label per line: A2L name, then the address in YOUR binary\n"
+                                "that you've confirmed by logging it, e.g.  rpm_w 0x7FB1C4",
+                     justify="left", anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+        self._box = ctk.CTkTextbox(self, font=ctk.CTkFont(family="Consolas", size=13))
+        self._box.pack(fill="both", expand=True, padx=14, pady=4)
+        self._box.insert("1.0", text)
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(4, 12))
+        ctk.CTkButton(row, text="Cancel", width=90, fg_color="gray40", command=self.destroy).pack(side="right")
+        ctk.CTkButton(row, text="Save", width=90, command=self._save).pack(side="right", padx=8)
+
+    def _save(self):
+        self._text = self._box.get("1.0", "end")
+        self.destroy()
+
+    def show(self):
+        self.grab_set()
+        self.wait_window()
+        return self._text
 
 
 class A2LState:
@@ -26,14 +62,25 @@ class A2LState:
         self.target = None
         self.target_path = ""
         self._porter = None
+        self.proven = {}            # label name -> address in YOUR binary, proven on the car
+
+    def proven_pairs(self):
+        """{A2L address: your address} for proven labels the A2L knows."""
+        out = {}
+        for name, addr in self.proven.items():
+            m = self.a2l.get(name) if self.a2l else None
+            if m is not None:
+                out[m.address] = addr
+        return out
 
     def porter(self):
-        """One Porter per master/target pair, so its work is reused."""
+        """One Porter per master/target pair (and proven list), so its work is reused."""
         if self.master is None or self.target is None:
             return None
+        pairs = self.proven_pairs()
         p = self._porter
-        if p is None or p.master is not self.master or p.target is not self.target:
-            p = self._porter = xref.Porter(self.master, self.target)
+        if p is None or p.master is not self.master or p.target is not self.target or p.confirmed != pairs:
+            p = self._porter = xref.Porter(self.master, self.target, pairs)
         return p
 
     def known_addresses(self):
@@ -68,6 +115,10 @@ class A2LPicker(ctk.CTkToplevel):
                      text_color="gray65", wraplength=1100, justify="left").grid(row=1, column=0, columnspan=3, sticky="w", padx=10)
         self._master_lbl = self._bin_row(port, 2, "Master .bin (matches the A2L):", self._load_master)
         self._target_lbl = self._bin_row(port, 3, "Your .bin:", self._load_target)
+        ctk.CTkLabel(port, text="Proven on your car:", width=220, anchor="w").grid(row=4, column=0, sticky="w", padx=10, pady=(4, 8))
+        ctk.CTkButton(port, text="Edit…", width=80, command=self._edit_proven).grid(row=4, column=1, padx=4, pady=(4, 8))
+        self._proven_lbl = ctk.CTkLabel(port, text="", text_color="gray65", anchor="w")
+        self._proven_lbl.grid(row=4, column=2, sticky="w", padx=6, pady=(4, 8))
         port.grid_columnconfigure(2, weight=1)
 
         srow = ctk.CTkFrame(self, fg_color="transparent")
@@ -158,8 +209,40 @@ class A2LPicker(ctk.CTkToplevel):
     def _load_target(self):
         self._load_bin("target")
 
+    def _settings(self):
+        return getattr(self.master, "settings", None)
+
+    def _edit_proven(self):
+        current = "\n".join(f"{n} 0x{a:06X}" for n, a in self._st.proven.items())
+        text = ProvenDialog(self, current).show()
+        if text is None:
+            return
+        proven, bad = parse_proven(text)
+        self._st.proven = proven
+        st = self._settings()
+        if st is not None:
+            st.set("xref_proven", {n: f"0x{a:06X}" for n, a in proven.items()})
+            st.save()
+        self._refresh_labels()
+        unknown = [n for n in proven if self._st.a2l and not self._st.a2l.get(n)]
+        msg = []
+        if bad:
+            msg.append("Couldn't read: " + ", ".join(bad[:5]))
+        if unknown:
+            msg.append("Not in this A2L: " + ", ".join(unknown[:5]))
+        self._busy("  ".join(msg))
+
     def _refresh_labels(self):
         s = self._st
+        if not s.proven:
+            st = self._settings()
+            saved = st.get("xref_proven") if st is not None else None
+            if isinstance(saved, dict):
+                s.proven, _bad = parse_proven("\n".join(f"{k} {v}" for k, v in saved.items()))
+        self._proven_lbl.configure(
+            text=(", ".join(f"{n} = 0x{a:06X}" for n, a in s.proven.items()) if s.proven else
+                  "none yet. Add labels you've checked by logging them; they anchor the matching "
+                  "and are used as given."))
         if s.a2l:
             a = s.a2l
             self._a2l_lbl.configure(text=f"{os.path.basename(s.a2l_path)}  -  {a.project}  {a.ecu}  -  "
@@ -223,7 +306,10 @@ class A2LPicker(ctk.CTkToplevel):
                     continue
                 prm.addr = res["address"]
                 prm.match = conf.split(":")[0]
-                how = (f"{res['votes']} code matches" if res["votes"] else
+                if prm.match in ("high", "medium") and INPUT_HINT.search(m.description or ""):
+                    prm.description += " [sensor/CAN input: the wiring can differ between cars, check it]"
+                how = ("proven on your car" if res.get("confirmed") else
+                       f"{res['votes']} code matches" if res["votes"] else
                        f"placed by layout between 0x{res['layout'][0]:06X} and 0x{res['layout'][1]:06X}")
                 prm.description = (prm.description + " " if prm.description else "") + f"[ported: {how}]"
             added.append(prm)

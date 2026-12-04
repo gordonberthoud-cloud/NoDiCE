@@ -50,7 +50,8 @@ ECU_PRESETS = [
 ]
 
 
-from ..paths import error_log_path, log_dir, default_datalog_folder, open_in_explorer, temp_log_dir  # noqa: E402
+from ..can import traffic  # noqa: E402
+from ..paths import can_log_dir, error_log_path, log_dir, default_datalog_folder, open_in_explorer, temp_log_dir  # noqa: E402
 
 DEFAULT_LOG_FOLDER = default_datalog_folder()
 
@@ -473,6 +474,18 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(row, text="\U0001f4c4  View Error Log", command=self._on_error_log).pack(side="left")
         ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
                       command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
+
+        row = section("CAN traffic logs (Read and Flash)",
+                      "Every CAN frame sent and received during each Read and Flash, with the step it\n"
+                      f"belongs to. The newest {traffic.KEEP} are kept (a whole-flash read can be a few hundred MB):\n"
+                      + can_log_dir())
+        ctk.CTkButton(row, text="\U0001f4c4  View CAN Logs", command=self._on_can_logs).pack(side="left")
+        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
+                      command=lambda: open_in_explorer(can_log_dir())).pack(side="left", padx=8)
+        self.record_traffic_var = tk.BooleanVar(value=bool(self.settings.get("record_traffic")))
+        operations.RECORD_TRAFFIC = bool(self.record_traffic_var.get())
+        ctk.CTkSwitch(row, text="Record", variable=self.record_traffic_var,
+                      command=self._on_record_traffic).pack(side="left", padx=8)
 
         row = section("Flash warning",
                       "The \"Flashing failures can happen\" reminder shown when you click Flash.")
@@ -988,9 +1001,14 @@ class NoDiceApp(ctk.CTk):
         sbl = self.read_sbl.get().strip() or None
         def work():
             inc = self._cb_progress(total)
-            n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
-                                        on_status=self._cb_status(), on_progress=inc, should_stop=self.stop_flag.is_set)
-            self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
+            operations.last_traffic_log = None
+            try:
+                n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
+                                            on_status=self._cb_status(), on_progress=inc,
+                                            should_stop=self.stop_flag.is_set)
+                self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
+            finally:
+                self._note_traffic_log()
         self._run(work)
 
     def _on_flash(self):
@@ -1057,12 +1075,21 @@ class NoDiceApp(ctk.CTk):
             self._status("Flash cancelled."); return
         def work():
             inc = self._cb_progress(plan["bytes"])
-            res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
-                                            start=start, on_status=self._cb_status(),
-                                            on_progress=inc, should_stop=self.stop_flag.is_set)
-            self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
-                                          + (f", backup in {res['backup']}" if res.get("backup") else "")))
+            operations.last_traffic_log = None
+            try:
+                res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
+                                                start=start, on_status=self._cb_status(),
+                                                on_progress=inc, should_stop=self.stop_flag.is_set)
+                self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
+                                              + (f", backup in {res['backup']}" if res.get("backup") else "")))
+            finally:
+                self._note_traffic_log()
         self._run(work)
+
+    def _note_traffic_log(self):
+        if operations.last_traffic_log:
+            self._post("log", ("flasher", f"  CAN traffic saved to {operations.last_traffic_log} "
+                                          "(Settings → CAN traffic logs)"))
 
     # -- Flash start address ----------------------------------------------------
     def _refresh_start_choices(self):
@@ -1229,7 +1256,7 @@ class NoDiceApp(ctk.CTk):
     def _sort_by(self, col):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
                    "source": lambda p: p.source_addr if p.source_addr is not None else -1,
-                   "match": lambda p: ("low", "layout", "medium", "high", "as A2L", "edited", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "as A2L", "edited", "") else 9,
+                   "match": lambda p: ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "") else 9,
                    "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:
@@ -1389,6 +1416,15 @@ class NoDiceApp(ctk.CTk):
         self._log_session_n = 0
         self._log_save_counter += 1
         self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color="#4CAF50")
+
+    def _on_record_traffic(self):
+        on = bool(self.record_traffic_var.get())
+        operations.RECORD_TRAFFIC = on
+        self._remember("record_traffic", on)
+
+    def _on_can_logs(self):
+        from .canlog_dialog import CanLogDialog
+        CanLogDialog(self)
 
     def _on_error_log(self):
         from .errorlog_dialog import ErrorLogDialog

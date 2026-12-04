@@ -153,7 +153,8 @@ def _same_instr(master, target, r, q):
 
 
 FUZZY_MIN = 11           # of 15 instructions around a use, how many must be the same kind
-FUZZY_SPAN = 600         # instructions: largest stretch searched between two anchors
+FUZZY_SPAN = 600
+CONFIRMED_MIN = 5        # a proven pair's uses must share this much surrounding code         # instructions: largest stretch searched between two anchors
 
 
 def _fuzzy_score(master, target, r, q):
@@ -201,21 +202,79 @@ def _anchor_spot(master, target, anchors, r):
 class Porter:
     """Ports RAM addresses from master to target, remembering what it worked out."""
 
-    def __init__(self, master, target):
+    def __init__(self, master, target, confirmed=None):
+        """`confirmed`: {master address: target address} the user has proven
+        (e.g. logged on the car). They are taken as given, and the code that
+        uses them lines the two binaries up there too."""
         self.master, self.target = master, target
+        self.confirmed = dict(confirmed or {})
         self._anchors = None
         self._cache = {}
 
     @property
     def anchors(self):
         if self._anchors is None:
-            self._anchors = _anchors(self.master, self.target)
+            am, at = _anchors(self.master, self.target)
+            extra = self.pairs(self.confirmed.items())
+            if extra:
+                em, et = (np.array(x, dtype=am.dtype) for x in zip(*extra))
+                am, at = np.concatenate([am, em]), np.concatenate([at, et])
+                order = np.argsort(am, kind="stable")
+                am, at = am[order], at[order]
+            self._anchors = (am, at)
         return self._anchors
 
+    def pairs(self, address_pairs):
+        """Instruction pairs (master, target) that use two addresses known to
+        be the same variable: each master use is paired with the target use
+        whose surrounding code is most alike."""
+        out = []
+        for a, b in address_pairs:
+            trefs = self.target.refs(b)
+            if len(trefs) == 0:
+                continue
+            for r in self.master.refs(a):
+                best = max(((_fuzzy_score(self.master, self.target, r, q), int(q)) for q in trefs
+                            if _same_instr(self.master, self.target, r, q)), default=None)
+                if best is not None and best[0] >= CONFIRMED_MIN:
+                    out.append((int(r), best[1]))
+        return out
+
+    def learn(self, address_pairs):
+        """Use more proven pairs as anchors (e.g. a first pass's high results)."""
+        extra = self.pairs(address_pairs)
+        if not extra:
+            return 0
+        am, at = self.anchors
+        em, et = (np.array(x, dtype=am.dtype) for x in zip(*extra))
+        am, at = np.concatenate([am, em]), np.concatenate([at, et])
+        order = np.argsort(am, kind="stable")
+        self._anchors = (am[order], at[order])
+        self._cache = {a: r for a, r in self._cache.items()
+                       if confidence(r).split(":")[0] in ("high", "confirmed")}
+        return len(extra)
+
     def find(self, address):
+        if address in self.confirmed:
+            return {"address": self.confirmed[address], "votes": 0, "refs": len(self.master.refs(address)),
+                    "candidates": [], "total": 0, "confirmed": True}
         if address not in self._cache:
-            self._cache[address] = find(self.master, self.target, address, self.anchors)
+            res = find(self.master, self.target, address, self.anchors)
+            self._cache[address] = self._not_taken(res)
         return self._cache[address]
+
+    def _not_taken(self, res):
+        """A target address proven to belong to another label can't be this one."""
+        taken = set(self.confirmed.values())
+        if res["address"] is None or res["address"] not in taken:
+            return res
+        cands = [(a, v) for a, v in res["candidates"] if a not in taken]
+        out = dict(res)
+        out["candidates"] = cands
+        out["address"], out["votes"] = cands[0] if cands else (None, 0)
+        out["total"] = sum(v for _, v in cands)
+        out["taken"] = True
+        return out
 
     def port(self, address, known):
         """find(), plus a layout guess when the code can't place it.
@@ -226,24 +285,32 @@ class Porter:
         very likely moved by that amount too.
         """
         res = self.find(address)
-        if confidence(res).split(":")[0] in ("high", "medium"):
+        if confidence(res).split(":")[0] in ("high", "medium", "confirmed"):
             return res
-        guess = self._layout(address, known)
-        if guess is None:
+        if res["address"] is not None:
+            # Code found it, but weakly. If the nearest placed labels on both
+            # sides moved by exactly the same amount, the answer fits the layout.
+            near = self._sides(address, known, strong=False)
+            d = res["address"] - address
+            if near and all(delta == d for _a, delta, _s in near):
+                out = dict(res)
+                out["layout"] = (near[0][0], near[1][0])
+                out["agrees"] = True
+                return out
             return res
-        new, lo, hi = guess
-        if res["address"] == new:            # code and layout agree: trust it more
-            out = dict(res)
-            out["layout"] = (lo, hi)
-            out["agrees"] = True
-            return out
-        if res["address"] is None:
-            out = dict(res)
-            out.update(address=new, votes=0, layout=(lo, hi), agrees=False)
-            return out
-        return res                             # code and layout disagree: keep the code's low answer
+        for strong in (True, False):
+            near = self._sides(address, known, strong)
+            if near and near[0][1] == near[1][1] and any(s for _a, _d, s in near):
+                out = dict(res)
+                out.update(address=address + near[0][1], votes=0,
+                           layout=(near[0][0], near[1][0]), agrees=False)
+                return out
+        return res
 
-    def _layout(self, address, known):
+    def _sides(self, address, known, strong):
+        """Nearest placed label below and above (within LAYOUT_SPAN) as
+        [(address, delta, is_strong), ...], or None if a side has none.
+        strong=True only accepts high / medium / confirmed ones."""
         import bisect
         i = bisect.bisect_left(known, address)
         sides = []
@@ -256,16 +323,15 @@ class Porter:
                 if abs(a - address) > LAYOUT_SPAN:
                     break
                 r = self.find(a)
-                if confidence(r).split(":")[0] in ("high", "medium"):
-                    found = (a, r["address"] - a)
+                level = confidence(r).split(":")[0]
+                is_strong = level in ("high", "medium", "confirmed")
+                if r["address"] is not None and (is_strong or not strong):
+                    found = (a, r["address"] - a, is_strong)
                     break
             if found is None:
                 return None
             sides.append(found)
-        (lo, d1), (hi, d2) = sides
-        if d1 != d2:
-            return None
-        return address + d1, lo, hi
+        return sides
 
 
 def find(master, target, address, anchors=None):
@@ -310,9 +376,13 @@ def find(master, target, address, anchors=None):
 
 def confidence(result):
     """Plain-English confidence for a find() / Porter.port() result."""
+    if result.get("confirmed"):
+        return "confirmed: you proved this one"
     if result.get("layout") and result.get("agrees") is False:
         return "layout: no code match; placed between neighbours that moved together"
     if result["address"] is None:
+        if result.get("taken"):
+            return "not found: the code points to an address you proved is another label"
         if result["refs"] == 0:
             return "not found: the master code never uses this address directly"
         return "not found: the code around it changed in the other binary"
@@ -325,3 +395,19 @@ def confidence(result):
     if result.get("agrees") and share >= 0.6:
         return "medium: few code matches, but its neighbours moved the same way"
     return "low: few matches or they disagree"
+
+
+def parse_proven(text):
+    """'name address' per line -> ({name: address}, [lines it couldn't read])."""
+    out, bad = {}, []
+    for line in text.splitlines():
+        parts = line.replace("=", " ").replace(",", " ").split()
+        if not parts:
+            continue
+        try:
+            if len(parts) != 2:
+                raise ValueError
+            out[parts[0]] = int(parts[1], 16)
+        except ValueError:
+            bad.append(line.strip())
+    return out, bad

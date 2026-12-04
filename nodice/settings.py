@@ -18,6 +18,8 @@ DEFAULTS = {
     "ecu": "",
     "sort": SORT_USED,
     "flash_warning": True,
+    "record_traffic": True,
+    "xref_proven": {},
     "last_dir": "",          # folder of the last file opened or saved (every Browse/Save starts there)   # the "Flashing failures can happen" popup
     "usage": {"device": {}, "pins": {}, "ecu": {}},
 }

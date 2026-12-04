@@ -85,5 +85,24 @@ class Layout(unittest.TestCase):
         self.assertIsNone(res["address"])
 
 
+class Proven(unittest.TestCase):
+    def test_proven_label_is_used_as_given_and_blocks_its_address(self):
+        mv = {"nmot_w": 0x7FB79E, "rl_w": 0x7FBC6C, "tmot": 0x804576}
+        tv = {"nmot_w": 0x7FB3BC, "rl_w": 0x7FB992, "tmot": 0x804451}
+        master = xref.Binary(build(0x7FFFF0, mv, 0))
+        target = xref.Binary(build(0x7FFFF0, tv, 37))
+        porter = xref.Porter(master, target, {0x7FBC6C: 0x7FB3BC})   # user says rl_w is at nmot_w's spot
+        res = porter.find(0x7FBC6C)
+        self.assertEqual(res["address"], 0x7FB3BC)
+        self.assertTrue(xref.confidence(res).startswith("confirmed"))
+        other = porter.find(0x7FB79E)                               # nmot_w can't take that address now
+        self.assertNotEqual(other["address"], 0x7FB3BC)
+
+    def test_parse_proven(self):
+        got, bad = xref.parse_proven("rpm_w 0x7FB1C4\ncluana = 7fb196\n\nnonsense")
+        self.assertEqual(got, {"rpm_w": 0x7FB1C4, "cluana": 0x7FB196})
+        self.assertEqual(bad, ["nonsense"])
+
+
 if __name__ == "__main__":
     unittest.main()
