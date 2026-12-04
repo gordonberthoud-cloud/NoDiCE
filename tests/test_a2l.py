@@ -1,0 +1,143 @@
+"""A2L reading: RAM labels, sizes, signedness and linear scaling."""
+
+import unittest
+
+from nodice import a2l
+
+SAMPLE = r'''
+ASAP2_VERSION 1 3
+/begin PROJECT P050F100 "ME90"
+  /begin MODULE DIM ""
+  /begin A2ML
+    block "IF_DATA" taggedunion if_data { "X" struct { char [101]; }; };
+  /end A2ML
+  /begin MOD_PAR "ME90"
+    EPK "54/1/ME90C/2/I525PFO3//P050F100/"
+    ECU "ME90C"
+  /end MOD_PAR
+  /begin MOD_COMMON ""
+    BYTE_ORDER MSB_FIRST
+  /end MOD_COMMON
+/begin MEASUREMENT
+    nmot_w
+    "engine speed"
+    UWORD
+    nmot_uw_q0p25
+    1
+    100
+    0.00
+    16383.75
+    FORMAT "%8.2"
+    ECU_ADDRESS 0x7FB79E
+    /begin IF_DATA ETK  KP_BLOB 0x7FB79E INTERN 0x2 /end IF_DATA
+/end MEASUREMENT
+/begin MEASUREMENT
+    tmot
+    "engine temperature ""coolant"""
+    UBYTE
+    tmot_q0p75_m48
+    1 100 -48 143.25
+    ECU_ADDRESS 0x804576
+/end MEASUREMENT
+/begin MEASUREMENT
+    zwout
+    "ignition angle"
+    SBYTE
+    lin_kw
+    1 100 -96 95.25
+    ECU_ADDRESS 0x7FBC50
+    ARRAY_SIZE 4
+/end MEASUREMENT
+/begin MEASUREMENT
+    B_kl15
+    "terminal 15"
+    UBYTE
+    B_TRUE
+    1 100 0 1
+    BIT_MASK 0x4
+    ECU_ADDRESS 0x7FB405
+/end MEASUREMENT
+/begin MEASUREMENT
+    noaddr
+    "no address"
+    UBYTE
+    B_TRUE
+    1 100 0 1
+/end MEASUREMENT
+/begin COMPU_METHOD
+    nmot_uw_q0p25
+    ""
+    RAT_FUNC
+    "%8.2"
+    "1/min"
+    COEFFS 0 4 0 0 0 1
+/end COMPU_METHOD
+/begin COMPU_METHOD
+    tmot_q0p75_m48
+    ""
+    RAT_FUNC
+    "%6.2"
+    "Grad C"
+    COEFFS 0 1.333333333 64 0 0 1
+/end COMPU_METHOD
+/begin COMPU_METHOD
+    lin_kw
+    ""
+    LINEAR
+    "%6.2"
+    "Grad KW"
+    COEFFS_LINEAR 0.75 0
+/end COMPU_METHOD
+/begin COMPU_METHOD
+    B_TRUE
+    ""
+    TAB_VERB
+    "%6.3"
+    ""
+    COMPU_TAB_REF B_TRUE
+/end COMPU_METHOD
+  /end MODULE
+/end PROJECT
+'''
+
+
+class A2L(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.a = a2l.parse(SAMPLE)
+
+    def test_header(self):
+        self.assertEqual(self.a.project, "P050F100")
+        self.assertEqual(self.a.ecu, "ME90C")
+        self.assertEqual(self.a.byte_order, "MSB_FIRST")
+        self.assertIn("P050F100", self.a.epk)
+
+    def test_labels_with_addresses_only(self):
+        self.assertEqual([m.name for m in self.a.measurements], ["B_kl15", "nmot_w", "tmot", "zwout"])
+
+    def test_scaling_and_types(self):
+        n = self.a.get("nmot_w")
+        self.assertEqual((n.address, n.size, n.signed, n.unit), (0x7FB79E, 2, False, "1/min"))
+        self.assertAlmostEqual(n.factor, 0.25)
+        t = self.a.get("tmot")
+        self.assertAlmostEqual(t.factor, 0.75, places=6)
+        self.assertAlmostEqual(t.offset, -48.0, places=4)
+        self.assertEqual(t.description, 'engine temperature "coolant"')
+        z = self.a.get("zwout")
+        self.assertTrue(z.signed); self.assertEqual(z.array_size, 4); self.assertAlmostEqual(z.factor, 0.75)
+        b = self.a.get("B_kl15")
+        self.assertEqual(b.bitmask, 0x4); self.assertEqual(b.factor, 1.0)
+
+    def test_to_parameter_fills_logger_fields(self):
+        p = self.a.get("tmot").to_parameter()
+        self.assertEqual((p.name, p.addr, p.size, p.is_signed, p.unit), ("tmot", 0x804576, 1, False, "Grad C"))
+        self.assertAlmostEqual(p.format_value(100), 27.0, places=3)
+        self.assertIn("first of 4", self.a.get("zwout").to_parameter().description)
+
+    def test_search(self):
+        self.assertEqual(self.a.search("nmot")[0].name, "nmot_w")
+        self.assertEqual([m.name for m in self.a.search("coolant")], ["tmot"])
+
+
+if __name__ == "__main__":
+    unittest.main()

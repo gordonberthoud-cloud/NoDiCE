@@ -35,6 +35,7 @@ from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
+from .a2l_dialog import A2LPicker, A2LState
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
@@ -623,6 +624,7 @@ class NoDiceApp(ctk.CTk):
 
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
         ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
+        ctk.CTkButton(act, text="\U0001f50e  Add from A2L…", width=140, command=self._add_from_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
@@ -1075,6 +1077,16 @@ class NoDiceApp(ctk.CTk):
         prm = ParamDialog(self, title="Add Parameter").show()
         if prm:
             self.params.append(prm); self._refill_tree()
+
+    def _add_from_a2l(self):
+        if self._params_locked():
+            return
+        if not hasattr(self, "_a2l_state"):
+            self._a2l_state = A2LState()
+        picked = A2LPicker(self, self._a2l_state).show()
+        if picked:
+            self.params.extend(picked); self._refill_tree()
+            self._status(f"Added {len(picked)} parameter(s) from the A2L.")
 
     def _edit_param(self):
         sel = self.tree.selection()

@@ -1,0 +1,67 @@
+"""Cross-referencing RAM addresses between two (synthetic) PowerPC binaries."""
+
+import random
+import struct
+import unittest
+
+from nodice import xref
+
+
+def lis(rd, imm): return (15 << 26) | (rd << 21) | (0 << 16) | (imm & 0xFFFF)
+def addi(rd, ra, imm): return (14 << 26) | (rd << 21) | (ra << 16) | (imm & 0xFFFF)
+def lhz(rd, ra, d): return (40 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+def stw(rs, ra, d): return (36 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+def bl(off): return (18 << 26) | (off & 0x03FFFFFC) | 1
+def add(rd, ra, rb): return (31 << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (266 << 1)
+
+
+def build(r13, var_addr, shift, seed=7, filler=None):
+    """Code with r13 set-up, then a few functions touching variables.
+
+    var_addr maps variable name -> RAM address. `shift` inserts extra words
+    before the functions (code moved), like a newer software version.
+    """
+    rnd = random.Random(seed)
+    words = [lis(13, (r13 + 0x8000) >> 16), addi(13, 13, r13 & 0xFFFF)]
+    words += [add(3, 4, 5)] * shift
+    for fn in range(40):
+        for name in ("nmot_w", "rl_w", "tmot"):
+            if rnd.random() < 0.5:
+                continue
+            body = [add(rnd.randrange(3, 12), rnd.randrange(3, 12), rnd.randrange(3, 12)) for _ in range(6)]
+            ref = lhz(3, 13, var_addr[name] - r13) if fn % 2 else stw(3, 13, var_addr[name] - r13)
+            words += body + [ref] + [bl(rnd.randrange(0, 0x1000) * 4)] + body[::-1]
+        # an absolute (lis/lo) access too
+        a = var_addr["tmot"]
+        words += [lis(9, (a + 0x8000) >> 16), add(4, 5, 6), lhz(3, 9, a & 0xFFFF), add(7, 8, 9)]
+    words += filler or []
+    words += [0] * (0x4000 - len(words))
+    return struct.pack(">%dI" % len(words), *words)
+
+
+class Xref(unittest.TestCase):
+    def setUp(self):
+        self.master_vars = {"nmot_w": 0x7FB79E, "rl_w": 0x7FBC6C, "tmot": 0x804576}
+        self.target_vars = {"nmot_w": 0x7FB3AA, "rl_w": 0x7FB90A, "tmot": 0x8045ED}
+        self.master = xref.Binary(build(0x7FFFF0, self.master_vars, 0))
+        self.target = xref.Binary(build(0x7FFFF8, self.target_vars, 37))
+
+    def test_finds_small_data_base(self):
+        self.assertEqual(self.master.bases.get(13), 0x7FFFF0)
+        self.assertEqual(self.target.bases.get(13), 0x7FFFF8)
+
+    def test_ports_each_variable(self):
+        for name, addr in self.master_vars.items():
+            res = xref.find(self.master, self.target, addr)
+            self.assertEqual(res["address"], self.target_vars[name], name)
+            self.assertGreater(res["refs"], 0)
+            self.assertIn(xref.confidence(res).split(":")[0], ("high", "medium"))
+
+    def test_unknown_address(self):
+        res = xref.find(self.master, self.target, 0x7FA000)
+        self.assertIsNone(res["address"])
+        self.assertIn("never uses", xref.confidence(res))
+
+
+if __name__ == "__main__":
+    unittest.main()
