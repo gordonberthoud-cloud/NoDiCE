@@ -1,0 +1,39 @@
+name: Fast loader
+
+# Builds NoDiCE's own ECU loader (firmware/fastloader) with a PowerPC
+# compiler, checks the copy shipped in nodice/data/fastloader is exactly what
+# the source builds, and runs the loader's protocol tests against the pretend
+# ECU (the real loader code running on Linux).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  fastloader:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the PowerPC compiler
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-powerpc-linux-gnu binutils-powerpc-linux-gnu
+
+      - name: Build the loader
+        working-directory: firmware/fastloader
+        run: make
+
+      - name: Shipped image matches the source
+        run: |
+          cmp firmware/fastloader/build/fastloader.bin nodice/data/fastloader/p1_me9_fastloader.bin \
+            || { echo "nodice/data/fastloader/p1_me9_fastloader.bin is out of date: run 'make install' in firmware/fastloader"; exit 1; }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test the loader against the pretend ECU
+        run: |
+          pip install pytest
+          python -m pytest tests/test_fastloader.py -q
