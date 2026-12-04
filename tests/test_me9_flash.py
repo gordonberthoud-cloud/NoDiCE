@@ -1,0 +1,115 @@
+"""Flashing through the P1 ME9.0 SBL, against a fake that follows its disassembly."""
+
+import os
+import tempfile
+import unittest
+
+from nodice import operations
+from nodice.can.frame import CanFrame
+from nodice.platforms import p1
+from nodice.protocols.d2 import bootloader as bl
+
+
+class FakeMe9(object):
+    """Erase only at 0x20000/0x1E0000 (F9 01 then F9 00, else F9 02); writes need an erase
+    (else A9 02); says A9 01 (busy) then A9 00 every 3rd batch; B4 -> B1 sum."""
+
+    def __init__(self):
+        self.mem, self.addr, self.ptr, self.erased = {}, None, None, False
+        self.queue, self.frames_in_batch, self.batches = [], 0, 0
+
+    def send(self, frame, timeout_ms=200):
+        d = bytes(frame.data)
+        if d[0] != 0x7A:
+            return
+        cmd, arg = d[1], int.from_bytes(d[2:6], "big")
+        if cmd == 0x9C and p1.me9_sbl_range_problem(arg, 1) is None:
+            self.addr = self.ptr = arg
+            self.queue.append(d)
+        elif cmd == 0xF8:
+            if self.addr in (0x20000, 0x1E0000):
+                self.erased = True
+                self.mem = {}
+                self.queue += [bytes([0x7A, 0xF9, 1, 0, 0, 0, 0, 0]), bytes([0x7A, 0xF9, 0, 0, 0, 0, 0, 0])]
+            else:
+                self.queue.append(bytes([0x7A, 0xF9, 2, 0, 0, 0, 0, 0]))
+        elif 0xA9 <= cmd <= 0xAE:
+            if not self.erased:
+                self.queue.append(bytes([0x7A, 0xA9, 2, 0, 0, 0, 0, 0]))
+                return
+            for b in d[2:2 + cmd - 0xA8]:
+                self.mem[self.ptr] = b
+                self.ptr += 1
+        elif cmd == 0xB4 and self.addr is not None:
+            total = 0
+            for a in range(self.addr, arg):
+                total += self.mem.get(a, 0xFF)
+                if total & 0xFFFF > 0xFF:
+                    total = (total & 0xFF) + 1
+            self.queue.append(bytes([0x7A, 0xB1, total & 0xFF, 0, 0, 0, 0, 0]))
+
+    def send_many(self, frames, timeout_ms=200):
+        for f in frames:
+            self.send(f)
+        self.batches += 1
+        if self.batches % 3 == 0:
+            self.queue += [bytes([0x7A, 0xA9, 1, 0, 0, 0, 0, 0]), bytes([0x7A, 0xA9, 0, 0, 0, 0, 0, 0])]
+
+    def receive_one(self, timeout_ms=1000):
+        return CanFrame(0x1, self.queue.pop(0), extended=True) if self.queue else None
+
+    def clear_rx(self):
+        self.queue.clear()
+
+
+class Me9Erase(unittest.TestCase):
+    def test_erase_all_waits_for_done(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        self.assertTrue(ecu.erased)
+
+    def test_refusal_is_an_error_not_success(self):
+        ecu = FakeMe9()
+        with self.assertRaises(RuntimeError):
+            bl.erase_me9(ecu, 0x7A, address=0x40000)
+
+
+class Me9Write(unittest.TestCase):
+    def test_write_and_verify(self):
+        ecu = FakeMe9()
+        bl.erase_me9(ecu, 0x7A)
+        data = bytes((i * 13) & 0xFF for i in range(1000))
+        done = []
+        bl.write_me9(ecu, 0x7A, [(0x19AA00, data)], done.append)
+        self.assertEqual(bytes(ecu.mem[0x19AA00 + i] for i in range(1000)), data)
+        self.assertEqual(sum(done), 1000)
+
+    def test_write_without_erase_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            bl.write_me9(FakeMe9(), 0x7A, [(0x20000, b"\x01" * 60)])
+
+
+class Me9Plan(unittest.TestCase):
+    def _bin(self, size):
+        path = os.path.join(tempfile.mkdtemp(), "fw.bin")
+        with open(path, "wb") as fh:
+            fh.write(bytes(i & 0xFF for i in range(size)))
+        return path
+
+    def test_full_image_is_cut_into_the_two_regions(self):
+        plan = operations.flash_plan(0x7A, self._bin(0x200000))
+        self.assertEqual(plan["regions"], [(0x20000, 0x90000), (0xA0000, 0x200000)])
+        self.assertEqual(plan["bytes"], 0x1D0000)
+
+    def test_partial_file_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            operations.flash_plan(0x7A, self._bin(0x1000))
+        self.assertIn("2 MB", str(cm.exception))
+
+    def test_vbf_coverage(self):
+        self.assertTrue(p1.me9_vbf_covers_flash([(0x20000, b"x" * 0x70000), (0xA0000, b"x" * 0x160000)]))
+        self.assertFalse(p1.me9_vbf_covers_flash([(0x19AA00, b"x" * 0x100)]))
+
+
+if __name__ == "__main__":
+    unittest.main()

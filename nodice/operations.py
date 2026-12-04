@@ -471,84 +471,133 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 # Flash (writes!) -- with auto-backup first
 # ---------------------------------------------------------------------------
 
-def flash_firmware(device, ecu_addr, firmware_path, out_backup_path,
+def _me9_plan(firmware_path, base_address):
+    """Chunks to write with the ME9.0 SBL, or ValueError explaining why not."""
+    fw = load_firmware(firmware_path, base_address=base_address)
+    if fw.source == "bin":
+        with open(firmware_path, "rb") as fh:
+            return p1.me9_flash_chunks(fh.read(), base_address)
+    for write_offset, data in fw.chunks:
+        problem = p1.me9_sbl_range_problem(write_offset, len(data))
+        if problem:
+            raise ValueError("Can't flash this file: " + problem)
+    if not p1.me9_vbf_covers_flash(fw.chunks):
+        raise ValueError("This .vbf doesn't cover the whole program area "
+                         "(0x20000-0x8FFFF and 0xA0000-0x1FFFFF). The bootloader erases "
+                         "all of it first, so the file must fill all of it.")
+    return fw.chunks
+
+
+def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None):
+    """Check a flash before anything touches the car.
+
+    Returns {"bytes", "regions", "me9"}; raises ValueError in plain English
+    if the file can't be flashed with this bootloader.
+    """
+    sbl_path = resolve_sbl(ecu_addr, sbl_path)
+    sbl = load_firmware(sbl_path) if sbl_path else None
+    if _is_me9_sbl(sbl):
+        chunks = _me9_plan(firmware_path, base_address)
+    else:
+        chunks = load_firmware(firmware_path, base_address=base_address).chunks
+    return {"bytes": sum(len(d) for _, d in chunks),
+            "regions": [(a, a + len(d)) for a, d in chunks],
+            "me9": _is_me9_sbl(sbl)}
+
+
+def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None):
-    """Write firmware to the ECU. Takes a backup of the target regions first.
+    """Write firmware to the ECU. WRITES -- the UI confirms first.
 
-    Sequence ported from D2FlasherImpl: fall asleep, start PBL, (upload + start
-    SBL), back up target regions, erase, write+verify, wake up.
+    Same outline as the old D2FlasherImpl: sleep the buses, start the PBL,
+    upload + start the SBL, erase, write + verify, and ALWAYS wake the buses
+    and set the DIM clock at the end.
 
-    WRITES to the ECU. The UI confirms before calling this. UNVERIFIED on a
-    real P1/ME9.0 car.
+    With the built-in P1 ME9.0 SBL this follows what that SBL actually does
+    (see protocols/d2/bootloader.py): one erase at 0x20000 wipes the whole
+    program area, so the file must be a full 2 MB image; writing honours the
+    SBL's busy signal and each region is verified by checksum.
+
+    `out_backup_path`: if given, the regions are read back first (slow,
+    byte by byte); None skips the backup.
     """
     on_state = on_state or (lambda s: None)
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
 
-    firmware = load_firmware(firmware_path, base_address=base_address)
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
-    if _is_me9_sbl(sbl):
-        for write_offset, data in firmware.chunks:
-            problem = p1.me9_sbl_range_problem(write_offset, len(data))
-            if problem:
-                raise ValueError("Can't flash this file: " + problem)
+    me9 = _is_me9_sbl(sbl)
+    if me9:
+        chunks = _me9_plan(firmware_path, base_address)      # checks before touching the car
+    else:
+        chunks = load_firmware(firmware_path, base_address=base_address).chunks
+    total = sum(len(d) for _, d in chunks)
+    step = _Steps(on_status, 7 if out_backup_path else 6)
 
     with D2Connection(device, pins, with_ms=True) as conn:
         can = conn.can
+        if conn.ms_error:
+            on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
         try:
             on_state("fall_asleep")
+            step("Putting the network to sleep")
             _sleep_buses(conn, on_status)
 
             on_state("start_pbl")
-            on_status("Entering primary bootloader...")
+            step(f"Entering the bootloader of ECU 0x{ecu_addr:02X}")
             d2.bootloader.start_pbl(can, ecu_addr)
 
+            on_state("load_sbl")
             if sbl is not None:
-                on_state("load_sbl")
-                on_status(f"Uploading secondary bootloader ({os.path.basename(sbl_path)})...")
+                step(f"Uploading the secondary bootloader ({os.path.basename(sbl_path)})")
                 d2.bootloader.transfer_data(can, ecu_addr, sbl.chunks, None, on_status)
                 if sbl.call:
                     on_state("start_sbl")
+                    on_status(f"Starting the secondary bootloader at 0x{sbl.call:X}...")
                     d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
+            else:
+                step("No secondary bootloader for this ECU")
 
-            # --- auto-backup the exact regions we are about to overwrite ---
-            on_state("backup")
-            on_status("Backing up current contents before writing...")
-            backup = bytearray()
-            for write_offset, data in firmware.chunks:
-                if sbl is not None:
-                    region = _sbl_read(can, ecu_addr, sbl, write_offset, len(data),
-                                       on_progress, should_stop, on_status)
-                else:
-                    region = d2.bootloader.read_memory_checksum(
-                        can, ecu_addr, write_offset, len(data), on_progress, should_stop
-                    )
-                backup.extend(region)
-            with open(out_backup_path, "wb") as fh:
-                fh.write(bytes(backup))
-            on_status(f"Backup saved to {out_backup_path} ({len(backup)} bytes).")
-
-            if should_stop():
-                on_status("Stopped before erase -- nothing was written.")
-                return {"written": False, "backup": out_backup_path}
+            if out_backup_path:
+                on_state("backup")
+                step("Backing up what's there now (slow)")
+                backup = bytearray()
+                for write_offset, data in chunks:
+                    if sbl is not None:
+                        backup += _sbl_read(can, ecu_addr, sbl, write_offset, len(data),
+                                            on_progress, should_stop, on_status)
+                    else:
+                        backup += d2.bootloader.read_memory_checksum(
+                            can, ecu_addr, write_offset, len(data), on_progress, should_stop)
+                with open(out_backup_path, "wb") as fh:
+                    fh.write(bytes(backup))
+                on_status(f"Backup saved to {out_backup_path} ({len(backup)} bytes).")
+                if should_stop():
+                    on_status("Stopped before erasing -- nothing was written.")
+                    return {"written": False, "backup": out_backup_path}
 
             on_state("erase")
-            on_status("Erasing flash...")
-            d2.bootloader.erase_flash(can, ecu_addr, firmware.chunks)
+            step("Erasing")
+            if me9:
+                d2.bootloader.erase_me9(can, ecu_addr, on_status=on_status)
+            else:
+                d2.bootloader.erase_flash(can, ecu_addr, chunks)
 
             on_state("write")
-            on_status("Writing firmware...")
-            d2.bootloader.transfer_data(can, ecu_addr, firmware.chunks, on_progress)
-
+            step(f"Writing 0x{total:X} bytes")
+            if me9:
+                d2.bootloader.write_me9(can, ecu_addr, chunks, on_progress, on_status)
+            else:
+                d2.bootloader.transfer_data(can, ecu_addr, chunks, on_progress, on_status)
+            on_status("Written and verified.")
             on_state("done")
-            on_status("Flash complete.")
         finally:
-            on_status("Waking the network...")
+            step("Waking the network")
             _wake_buses(conn, on_status)
-    return {"written": True, "backup": out_backup_path}
+    return {"written": True, "backup": out_backup_path, "bytes": total}
 
 
 # ---------------------------------------------------------------------------

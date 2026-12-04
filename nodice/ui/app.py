@@ -387,7 +387,13 @@ class NoDiceApp(ctk.CTk):
         self.flash_fw = self._file_row(fl, "Firmware (.bin/.vbf):")
         self.flash_sbl = self._file_row(fl, "Bootloader SBL (.vbf, optional):")
         self.flash_base = self._entry_row(fl, "Base address (for .bin):", "0x0")
-        ctk.CTkButton(fl, text="⚡  Flash ECU  (writes — backs up first)",
+        self.flash_backup = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(fl, text="Read a backup first (very slow: the ME9.0 bootloader reads one byte at a time)",
+                        variable=self.flash_backup).pack(anchor="w", pady=(4, 0))
+        ctk.CTkLabel(fl, text="P1 ME9.0: use a full 2 MB .bin. The bootloader erases the whole program "
+                     "area (0x20000-0x1FFFFF) and NoDiCE writes it all back, then checks it.",
+                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w")
+        ctk.CTkButton(fl, text="⚡  Flash ECU  (writes)",
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
                       command=self._on_flash).pack(anchor="w", pady=8)
 
@@ -767,22 +773,37 @@ class NoDiceApp(ctk.CTk):
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
-        backup = filedialog.asksaveasfilename(parent=self, title="Where to save the automatic backup",
-                                              defaultextension=".bin", initialfile="ecu-backup.bin",
-                                              filetypes=[("Binary", "*.bin")])
-        if not backup:
-            self._status("Flash cancelled (no backup location)."); return
-        if not messagebox.askyesno("Confirm flash", parent=self, message=f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
-                                   f"Firmware: {os.path.basename(fw)}\n"
-                                   f"Backup of overwritten regions -> {backup}\n\n"
-                                   "Sequence is ported from the old tool and UNVERIFIED on your car.\nProceed?"):
+        # Check the file first, so problems show up before anything is erased.
+        try:
+            plan = operations.flash_plan(ecu, fw, base, sbl)
+        except (ValueError, OSError) as exc:
+            messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
+            self._status("Flash not started -- see the message."); return
+        backup = None
+        if self.flash_backup.get():
+            backup = filedialog.asksaveasfilename(parent=self, title="Where to save the backup",
+                                                  defaultextension=".bin", initialfile="ecu-backup.bin",
+                                                  filetypes=[("Binary", "*.bin")])
+            if not backup:
+                self._status("Flash cancelled (no backup location)."); return
+        regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
+        warn = ("\n\nThe bootloader ERASES the whole program area first. If the flash stops part-way, "
+                "the ECU won't start until a flash finishes (the boot area isn't touched, so you can "
+                "simply try again)." if plan["me9"] else "")
+        if not messagebox.askyesno("Confirm flash", parent=self, message=(
+                f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
+                f"File: {os.path.basename(fw)}\n"
+                f"Writes: {regions} (0x{plan['bytes']:X} bytes)\n"
+                f"Backup first: {backup if backup else 'no'}"
+                f"{warn}\n\nNot yet tested on your car. Proceed?")):
             self._status("Flash cancelled."); return
         def work():
-            inc = self._cb_progress(0)
+            inc = self._cb_progress(plan["bytes"])
             res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
-                                            on_state=self._cb_status(), on_status=self._cb_status(),
+                                            on_status=self._cb_status(),
                                             on_progress=inc, should_stop=self.stop_flag.is_set)
-            self._post("log", ("flasher", f"  Flash result: {res}"))
+            self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
+                                          + (f", backup in {res['backup']}" if res.get("backup") else "")))
         self._run(work)
 
     def _on_stop(self):

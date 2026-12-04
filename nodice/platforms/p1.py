@@ -162,3 +162,36 @@ def me9_sbl_range_problem(start, size):
         return (f"The P1 ME9.0 bootloader blocks 0x{b_lo:X}-0x{b_hi - 1:X}. "
                 "Read the parts before and after it separately.")
     return None
+
+
+# Flashing with the ME9.0 SBL: one erase (at 0x20000) wipes both of these, so
+# a flash must always write the WHOLE program, never just a patch.
+ME9_FLASH_REGIONS = ((0x20000, 0x90000), (0xA0000, 0x200000))   # [start, end)
+ME9_FULL_IMAGE_SIZE = 0x200000
+
+
+def me9_vbf_covers_flash(chunks):
+    """True if a VBF's chunks fill both ME9.0 flash regions completely."""
+    have = sorted((a, a + len(d)) for a, d in chunks)
+    for lo, hi in ME9_FLASH_REGIONS:
+        pos = lo
+        for a, b in have:
+            if a <= pos < b:
+                pos = b
+        if pos < hi:
+            return False
+    return True
+
+
+def me9_flash_chunks(image, base_address=0):
+    """Cut a full 2 MB ME9.0 image (.bin) into the regions the SBL writes.
+
+    Raises ValueError (plain English) if the file isn't a full image.
+    """
+    if base_address != 0 or len(image) != ME9_FULL_IMAGE_SIZE:
+        raise ValueError(
+            "For the P1 ME9.0, flash a complete 2 MB (0x200000-byte) .bin that starts at "
+            f"address 0 -- this one is 0x{len(image):X} bytes at 0x{base_address:X}. The "
+            "bootloader erases the whole program area first, so a partial file would "
+            "leave the rest blank.")
+    return [(lo, bytes(image[lo:hi])) for lo, hi in ME9_FLASH_REGIONS]

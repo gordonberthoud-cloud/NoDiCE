@@ -128,6 +128,12 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 
 **Flasher** — five sub-tabs, matching your old tool:
 - **Flash** — write a firmware `.bin`/`.vbf` (with an optional bootloader SBL).
+  On the P1 ME9.0 the bootloader erases the whole program area
+  (`0x20000`-`0x8FFFF` and `0xA0000`-`0x1FFFFF`) in one go, so Flash needs a
+  full 2 MB `.bin`. NoDiCE checks the file before touching the car, waits for
+  the erase to finish, writes while respecting the bootloader's "busy" signal,
+  checks each region by checksum, and always wakes the buses afterwards.
+  Reading a backup first is optional (it's slow).
   Before writing, it **automatically backs up** the regions it will overwrite
   and asks you to confirm.
 - **Read** — dump ECU memory to a `.bin` (give a start address and size).
@@ -156,8 +162,8 @@ has two CAN channels; if a function finds nothing, switch this), and the **ECU**
   record a timestamped CSV.
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't
-harm an ECU. **Flash** is the only one that writes, and it backs up first and
-asks before doing anything.
+harm an ECU. **Flash** is the only one that writes; it checks the file and asks
+before doing anything, and can read a backup first if you tick the box.
 
 ### Keeping NoDiCE up to date
 
@@ -212,10 +218,10 @@ breaking the others. See `docs/ARCHITECTURE.md` for more.
 
 - Reading, logging, identifying, waking and testing are **read-only /
   listen-only** on the car side — they cannot damage an ECU.
-- **Flash** is the only action that *writes* to the ECU. It automatically backs
-  up the regions it will overwrite and asks you to confirm before doing
-  anything. Its on-car sequence is a faithful port of the old tool but has not
-  been proven on a real car yet (see *Status*).
+- **Flash** is the only action that *writes* to the ECU. It checks the file
+  and asks you to confirm before doing anything; a backup read first is
+  optional. Its P1 ME9.0 sequence follows the bootloader's own code but has
+  not been proven on a real car yet.
 - This is built for a **P1 / Bosch ME9.0** car. Other platforms are not
   supported yet and are not assumed to work.
 
