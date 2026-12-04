@@ -167,12 +167,16 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   Min/Max**).
 - A **Live Plot** tab with up to 4 scrolling plots, a selectable time window,
   per-parameter Y1/Y2 axis assignment, and Pause.
-- **Add from A2L…** — load an A2L (e.g. the Ford Focus RS ME9.0C P050F100
-  one), search its RAM labels by name or description, and add them with
-  address, size, sign, factor, offset, unit and bitmask filled in. Optionally
-  load the A2L's own binary (master) and yours, and NoDiCE ports each address
-  to your software by matching the code that uses it, with a confidence.
-  Check ported values on the car.
+- **Add from A2L…** — NoDiCE has a built-in A2L (Ford Focus RS ME9.0C
+  P050F100, 13,101 RAM labels). Search by name or description and add labels
+  with size, sign, factor, offset, unit and bitmask filled in. Load **your own
+  .bin** and NoDiCE finds each label in it by matching the code that uses it,
+  against its built-in Ford and Volvo P010BC00 masters, with a confidence
+  (Match column). Labels you've **proven on your car** are used as given and
+  help find the rest. The first search of a new .bin takes about 30 s and is
+  then remembered. You can also load another A2L plus the binary it belongs
+  to. Labels you type in yourself show "manual" and are never touched.
+  Check found values on the car.
 - A **Live Log** tab, plus **Start / Stop Logging** and **Save Log…** to
   record a timestamped CSV.
 
@@ -201,6 +205,21 @@ The same adapter detection and a listen-only CAN sniffer also exist as scripts
 need these — the window is the normal way in.
 
 ---
+
+## CAN tab
+
+Connect to watch every frame on the HS bus (and MS when your pins allow), as a
+running list or one row per ID with count and period. Filter by ID, pause,
+and save to CSV. Build a frame (ID, 29-bit or 11-bit, up to 8 data bytes) and
+send it once or repeat it every N ms; double-click a frame to copy it into the
+sender.
+
+## CAN traffic logs
+
+Every Read and Flash records each CAN frame it sends and receives, with the
+step it belongs to, in `%LOCALAPPDATA%\NoDiCE\can-logs` (newest 20 kept).
+Settings → **CAN traffic logs** shows them, opens the folder, or turns
+recording off. Send one along when a read or flash fails.
 
 ## How it's organised (plain overview)
 

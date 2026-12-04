@@ -21,6 +21,8 @@ for _pkg in ("customtkinter",):
 datas += [("assets/nodice.ico", "assets")]
 # Built-in P1 ME9.0 secondary bootloader, used by Read/Flash.
 datas += [("nodice/data/p1_me9_sbl.vbf", "nodice/data")]
+# Built-in A2L + master binaries for finding Logger labels in a user's own .bin.
+datas += [("nodice/data/xref", "nodice/data/xref")]
 
 block_cipher = None
 

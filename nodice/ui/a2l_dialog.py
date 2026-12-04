@@ -1,22 +1,29 @@
-"""Pick Logger parameters from an A2L, optionally porting addresses to your binary."""
+"""Pick Logger parameters from an A2L and find them in your own binary.
+
+With NoDiCE's built-in A2L (Ford Focus RS ME9.0C P050F100) you only load
+your own .bin: each label is found by matching the code that uses it against
+the built-in Ford and Volvo P010BC00 masters. With another A2L you also load
+the binary that A2L was made for (the "master").
+"""
 
 import os
 import re
+import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 import customtkinter as ctk
 
 from .. import a2l as a2l_mod
-from .. import xref
-from ..xref import parse_proven
+from .. import autoport, share, xref
 from ..paths import xref_cache_dir
+from ..xref import parse_proven
 from .icon import apply_popup_icon
 
 COLS = ("name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
 HDRS = ("Name", "A2L address", "Size", "Signed", "Factor", "Offset", "Unit", "Description")
 WIDTHS = (170, 95, 45, 55, 95, 65, 70, 520)
-
+BUILTIN = autoport.BUILTIN_A2L_NAME
 
 INPUT_HINT = re.compile(r"analog|analogue|\bCAN\b", re.I)
 
@@ -46,48 +53,48 @@ class ProvenDialog(ctk.CTkToplevel):
         self._text = self._box.get("1.0", "end")
         self.destroy()
 
-    def _prepare(self, porter, known):
-        """First port for this pair of binaries: cross-reference every label
-        (about half a minute) on a worker thread, then add the picks."""
-        import threading
-        if getattr(self, "_preparing", False):
-            return
-        self._preparing = True
-        state = {"msg": "Cross-referencing every label (about 30 s, once per pair of binaries)…", "done": False,
-                 "error": None}
-
-        def work():
-            try:
-                if porter.load_cache(xref_cache_dir(), known):
-                    return
-                porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
-                try:
-                    porter.save_cache(xref_cache_dir(), known)
-                except OSError:
-                    pass
-            except Exception as exc:  # noqa: BLE001 - shown to the user
-                state["error"] = exc
-            state["done"] = True
-
-        def poll():
-            if not self.winfo_exists():
-                return
-            self._busy(state["msg"])
-            if not state["done"]:
-                self.after(250, poll)
-                return
-            self._preparing = False
-            if state["error"] is not None:
-                self._busy(f"Cross-referencing failed: {state['error']}")
-            else:
-                self._add()
-        threading.Thread(target=work, daemon=True).start()
-        poll()
-
     def show(self):
         self.grab_set()
         self.wait_window()
         return self._text
+
+
+class ShareDialog(ctk.CTkToplevel):
+    """Asked once per new binary before it's cross-referenced (when sharing is set up)."""
+
+    TEXT = ("To expand NoDiCE's logging support, this file will be shared with NoDiCE: "
+            "the binary itself and the labels NoDiCE finds in it.\n\n"
+            "An ECU read is your car's software and can contain your VIN. Nothing else "
+            "about you or your computer is sent. You can still continue without sharing.")
+
+    def __init__(self, parent, file_name):
+        super().__init__(parent)
+        apply_popup_icon(self)
+        self.title("Share this binary with NoDiCE?")
+        self.geometry("560x300")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.choice = "skip"
+        self._remember = tk.BooleanVar(value=False)
+        ctk.CTkLabel(self, text=f"Share {file_name}?", font=ctk.CTkFont(size=16, weight="bold"),
+                     anchor="w").pack(fill="x", padx=18, pady=(16, 6))
+        ctk.CTkLabel(self, text=self.TEXT, wraplength=520, justify="left", anchor="w").pack(fill="x", padx=18)
+        ctk.CTkCheckBox(self, text="Remember my choice", variable=self._remember).pack(anchor="w", padx=18, pady=12)
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=(0, 14))
+        ctk.CTkButton(row, text="Share and continue", width=170,
+                      command=lambda: self._done("share")).pack(side="right")
+        ctk.CTkButton(row, text="Continue without sharing", width=190, fg_color="gray40",
+                      command=lambda: self._done("skip")).pack(side="right", padx=8)
+
+    def _done(self, choice):
+        self.choice = choice
+        self.destroy()
+
+    def show(self):
+        self.grab_set()
+        self.wait_window()
+        return self.choice, bool(self._remember.get())
 
 
 class A2LState:
@@ -96,12 +103,18 @@ class A2LState:
     def __init__(self):
         self.a2l = None
         self.a2l_path = ""
-        self.master = None
+        self.master = None            # only for an A2L that isn't the built-in one
         self.master_path = ""
-        self.target = None
+        self.target = None            # the user's own binary
         self.target_path = ""
-        self._porter = None
-        self.proven = {}            # label name -> address in YOUR binary, proven on the car
+        self.target_data = b""
+        self.proven = {}              # label name -> address in YOUR binary, proven on the car
+        self._engine = None
+        self.share_asked = set()      # file hashes already asked about this session
+
+    @property
+    def builtin(self):
+        return self.a2l_path == BUILTIN
 
     def proven_pairs(self):
         """{A2L address: your address} for proven labels the A2L knows."""
@@ -112,18 +125,53 @@ class A2LState:
                 out[m.address] = addr
         return out
 
-    def porter(self):
-        """One Porter per master/target pair (and proven list), so its work is reused."""
-        if self.master is None or self.target is None:
-            return None
-        pairs = self.proven_pairs()
-        p = self._porter
-        if p is None or p.master is not self.master or p.target is not self.target or p.confirmed != pairs:
-            p = self._porter = xref.Porter(self.master, self.target, pairs)
-        return p
-
     def known_addresses(self):
         return sorted({m.address for m in self.a2l.measurements}) if self.a2l else []
+
+    def engine(self):
+        """What finds labels in the user's .bin: an AutoPorter (built-in A2L and
+        no master of your own), a Porter (your A2L + its master), or None."""
+        if self.target is None or self.a2l is None:
+            return None
+        e = self._engine
+        if self.builtin and self.master is None:
+            if not isinstance(e, autoport.AutoPorter) or e.target is not self.target or e.proven != self.proven:
+                e = self._engine = autoport.AutoPorter(self.target, self.proven)
+            return e
+        if self.master is None:
+            return None
+        pairs = self.proven_pairs()
+        if not isinstance(e, xref.Porter) or e.master is not self.master or e.target is not self.target \
+                or e.confirmed != pairs:
+            e = self._engine = xref.Porter(self.master, self.target, pairs)
+        return e
+
+    def find(self, m):
+        """{"address", "match", "how"} for one label, with the engine prepared."""
+        e = self._engine
+        if isinstance(e, autoport.AutoPorter):
+            return e.port(m)
+        res = e.port(m.address, self.known_addresses())
+        conf = xref.confidence(res)
+        if res["address"] is None:
+            return {"address": None, "match": "not found", "how": conf.split(":", 1)[-1].strip()}
+        how = ("proven on your car" if res.get("confirmed") else
+               f"{res['votes']} code matches" if res["votes"] else
+               f"placed by layout between 0x{res['layout'][0]:06X} and 0x{res['layout'][1]:06X}")
+        return {"address": res["address"], "match": conf.split(":")[0], "how": how}
+
+    def prepare(self, on_status):
+        e = self._engine
+        if isinstance(e, autoport.AutoPorter):
+            e.prepare(xref_cache_dir(), on_status)
+            return
+        known = self.known_addresses()
+        if not e.load_cache(xref_cache_dir(), known):
+            e.prepare(known, on_status)
+            try:
+                e.save_cache(xref_cache_dir(), known)
+            except OSError:
+                pass
 
 
 class A2LPicker(ctk.CTkToplevel):
@@ -133,28 +181,35 @@ class A2LPicker(ctk.CTkToplevel):
         super().__init__(parent)
         apply_popup_icon(self)
         self.title("Add parameters from an A2L")
-        self.geometry("1180x700")
+        self.geometry("1180x720")
         self._st = state
         self.result = []
         self._shown = []
+        self._preparing = False
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=14, pady=(12, 4))
-        ctk.CTkButton(top, text="\U0001f4c2  Load A2L…", width=120, command=self._load_a2l).pack(side="left")
+        ctk.CTkLabel(top, text="A2L:", font=ctk.CTkFont(weight="bold")).pack(side="left")
         self._a2l_lbl = ctk.CTkLabel(top, text="", text_color="gray65", anchor="w")
         self._a2l_lbl.pack(side="left", padx=10, fill="x", expand=True)
+        if autoport.available():
+            ctk.CTkButton(top, text="Use built-in", width=100, fg_color="gray35", hover_color="gray45",
+                          command=self._use_builtin_a2l).pack(side="right", padx=(6, 0))
+        ctk.CTkButton(top, text="\U0001f4c2  Load another A2L…", width=160,
+                      command=self._load_a2l).pack(side="right")
 
         port = ctk.CTkFrame(self, corner_radius=8)
         port.pack(fill="x", padx=14, pady=4)
-        ctk.CTkLabel(port, text="Port addresses to your software (optional)",
-                     font=ctk.CTkFont(size=14, weight="bold")).grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
-        ctk.CTkLabel(port, text="An A2L's RAM addresses only fit the binary it was made for. Load that binary "
-                     "(master) and yours, and NoDiCE finds each label in yours by matching the code that uses it. "
-                     "Check ported values on the car before trusting them.",
-                     text_color="gray65", wraplength=1100, justify="left").grid(row=1, column=0, columnspan=3, sticky="w", padx=10)
-        self._master_lbl = self._bin_row(port, 2, "Master .bin (matches the A2L):", self._load_master)
-        self._target_lbl = self._bin_row(port, 3, "Your .bin:", self._load_target)
-        ctk.CTkLabel(port, text="Proven on your car:", width=220, anchor="w").grid(row=4, column=0, sticky="w", padx=10, pady=(4, 8))
+        ctk.CTkLabel(port, text="Find these labels in your software",
+                     font=ctk.CTkFont(size=14, weight="bold")).grid(row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(8, 0))
+        self._port_note = ctk.CTkLabel(port, text="", text_color="gray65", wraplength=1100, justify="left")
+        self._port_note.grid(row=1, column=0, columnspan=4, sticky="w", padx=10)
+        self._target_lbl = self._bin_row(port, 2, "Your .bin:", self._load_target)
+        self._master_lbl = self._bin_row(port, 3, "Master .bin:", self._load_master)
+        self._master_reset = ctk.CTkButton(port, text="Use built-in", width=100, fg_color="gray35",
+                                           hover_color="gray45", command=self._use_builtin_master)
+        self._master_reset.grid(row=3, column=3, padx=6, pady=4, sticky="e")
+        ctk.CTkLabel(port, text="Proven on your car:", width=160, anchor="w").grid(row=4, column=0, sticky="w", padx=10, pady=(4, 8))
         ctk.CTkButton(port, text="Edit…", width=80, command=self._edit_proven).grid(row=4, column=1, padx=4, pady=(4, 8))
         self._proven_lbl = ctk.CTkLabel(port, text="", text_color="gray65", anchor="w")
         self._proven_lbl.grid(row=4, column=2, sticky="w", padx=6, pady=(4, 8))
@@ -187,22 +242,33 @@ class A2LPicker(ctk.CTkToplevel):
         self._msg = ctk.CTkLabel(bottom, text="", text_color="gray70", anchor="w", justify="left", wraplength=800)
         self._msg.pack(side="left", fill="x", expand=True)
         ctk.CTkButton(bottom, text="Close", width=90, fg_color="gray40", command=self.destroy).pack(side="right")
-        ctk.CTkButton(bottom, text="＋  Add selected", width=140, command=self._add).pack(side="right", padx=8)
+        self._add_btn = ctk.CTkButton(bottom, text="＋  Add selected", width=140, command=self._add)
+        self._add_btn.pack(side="right", padx=8)
 
         self._after = None
+        self._load_proven()
         self._refresh_labels()
         self._search()
         entry.focus_set()
         self.after(150, self._reload_last)
 
-    # -- loading ----------------------------------------------------------------
+    # -- helpers -------------------------------------------------------------------
+    def _settings(self):
+        return getattr(self.master, "settings", None)
+
+    def _remember(self, key, value):
+        st = self._settings()
+        if st is not None:
+            st.set(key, value)
+            st.save()
+
     def _open(self, **kw):
         """Open dialog that starts in (and remembers) NoDiCE's last used folder."""
         ask = getattr(self.master, "_ask_open", None)
         return ask(parent=self, **kw) if ask else filedialog.askopenfilename(parent=self, **kw)
 
     def _bin_row(self, parent, row, text, cmd):
-        ctk.CTkLabel(parent, text=text, width=220, anchor="w").grid(row=row, column=0, sticky="w", padx=10, pady=4)
+        ctk.CTkLabel(parent, text=text, width=160, anchor="w").grid(row=row, column=0, sticky="w", padx=10, pady=4)
         ctk.CTkButton(parent, text="Browse…", width=80, command=cmd).grid(row=row, column=1, padx=4, pady=4)
         lbl = ctk.CTkLabel(parent, text="", text_color="gray65", anchor="w")
         lbl.grid(row=row, column=2, sticky="w", padx=6)
@@ -212,23 +278,35 @@ class A2LPicker(ctk.CTkToplevel):
         self._msg.configure(text=text)
         self.update_idletasks()
 
-    def _remember_path(self, key, path):
-        st = self._settings()
-        if st is not None:
-            st.set(key, path)
-            st.save()
-
+    # -- loading -------------------------------------------------------------------
     def _reload_last(self):
-        """Open the A2L and binaries used last time, so they needn't be picked again."""
+        """Open the A2L and binaries used last time (built-in A2L by default)."""
         st = self._settings()
+        last_a2l = (st.get("xref_a2l") if st is not None else "") or ""
+        if self._st.a2l is None:
+            if last_a2l and last_a2l != BUILTIN and os.path.isfile(last_a2l):
+                self._load_a2l(last_a2l)
+            elif autoport.available():
+                self._use_builtin_a2l()
         if st is None:
             return
-        if self._st.a2l is None and os.path.isfile(st.get("xref_a2l") or ""):
-            self._load_a2l(st.get("xref_a2l"))
         for attr in ("master", "target"):
             path = st.get("xref_" + attr) or ""
             if getattr(self._st, attr) is None and os.path.isfile(path):
                 self._load_bin(attr, path)
+
+    def _use_builtin_a2l(self):
+        self._busy("Reading the built-in A2L…")
+        try:
+            self._st.a2l = autoport.builtin_a2l()
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            self._busy(f"Couldn't read the built-in A2L: {exc}")
+            return
+        self._st.a2l_path = BUILTIN
+        self._remember("xref_a2l", BUILTIN)
+        self._busy("")
+        self._refresh_labels()
+        self._search()
 
     def _load_a2l(self, path=None):
         path = path or self._open(filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
@@ -238,7 +316,7 @@ class A2LPicker(ctk.CTkToplevel):
         try:
             self._st.a2l = a2l_mod.load(path)
             self._st.a2l_path = path
-            self._remember_path("xref_a2l", path)
+            self._remember("xref_a2l", path)
         except Exception as exc:  # noqa: BLE001 - shown to the user
             self._busy(f"Couldn't read that A2L: {exc}")
             return
@@ -254,9 +332,11 @@ class A2LPicker(ctk.CTkToplevel):
         try:
             with open(path, "rb") as fh:
                 data = fh.read()
-            setattr(self._st, attr, xref.Binary(data))
+            setattr(self._st, attr, xref.Binary(data[:0x200000]))
             setattr(self._st, attr + "_path", path)
-            self._remember_path("xref_" + attr, path)
+            if attr == "target":
+                self._st.target_data = data
+            self._remember("xref_" + attr, path)
         except Exception as exc:  # noqa: BLE001
             self._busy(f"Couldn't read that binary: {exc}")
             return
@@ -269,8 +349,18 @@ class A2LPicker(ctk.CTkToplevel):
     def _load_target(self):
         self._load_bin("target")
 
-    def _settings(self):
-        return getattr(self.master, "settings", None)
+    def _use_builtin_master(self):
+        self._st.master, self._st.master_path = None, ""
+        self._remember("xref_master", "")
+        self._refresh_labels()
+
+    def _load_proven(self):
+        if self._st.proven:
+            return
+        st = self._settings()
+        saved = st.get("xref_proven") if st is not None else None
+        if isinstance(saved, dict):
+            self._st.proven, _bad = parse_proven("\n".join(f"{k} {v}" for k, v in saved.items()))
 
     def _edit_proven(self):
         current = "\n".join(f"{n} 0x{a:06X}" for n, a in self._st.proven.items())
@@ -279,10 +369,7 @@ class A2LPicker(ctk.CTkToplevel):
             return
         proven, bad = parse_proven(text)
         self._st.proven = proven
-        st = self._settings()
-        if st is not None:
-            st.set("xref_proven", {n: f"0x{a:06X}" for n, a in proven.items()})
-            st.save()
+        self._remember("xref_proven", {n: f"0x{a:06X}" for n, a in proven.items()})
         self._refresh_labels()
         unknown = [n for n in proven if self._st.a2l and not self._st.a2l.get(n)]
         msg = []
@@ -294,28 +381,37 @@ class A2LPicker(ctk.CTkToplevel):
 
     def _refresh_labels(self):
         s = self._st
-        if not s.proven:
-            st = self._settings()
-            saved = st.get("xref_proven") if st is not None else None
-            if isinstance(saved, dict):
-                s.proven, _bad = parse_proven("\n".join(f"{k} {v}" for k, v in saved.items()))
-        self._proven_lbl.configure(
-            text=(", ".join(f"{n} = 0x{a:06X}" for n, a in s.proven.items()) if s.proven else
-                  "none yet. Add labels you've checked by logging them; they anchor the matching "
-                  "and are used as given."))
         if s.a2l:
             a = s.a2l
-            self._a2l_lbl.configure(text=f"{os.path.basename(s.a2l_path)}  -  {a.project}  {a.ecu}  -  "
-                                         f"{len(a.measurements):,} RAM labels")
+            name = BUILTIN if s.builtin else os.path.basename(s.a2l_path)
+            self._a2l_lbl.configure(text=f"{name}  -  {len(a.measurements):,} RAM labels")
         else:
             self._a2l_lbl.configure(text="No A2L loaded yet.")
-        for lbl, b, p in ((self._master_lbl, s.master, s.master_path), (self._target_lbl, s.target, s.target_path)):
-            if b is None:
-                lbl.configure(text="not loaded")
-            else:
-                r13 = b.bases.get(13)
-                lbl.configure(text=f"{os.path.basename(p)}" + (f"  (r13 = 0x{r13:X})" if r13 is not None else
-                                                                 "  (couldn't find r13 - porting may fail)"))
+        if s.builtin:
+            note = ("Load your own .bin and NoDiCE finds each label in it by matching the code that uses it, "
+                    "against its built-in Ford (this A2L's own software) and Volvo P010BC00 masters. "
+                    "Check found values on the car before trusting them.")
+        else:
+            note = ("This A2L's addresses only fit the binary it was made for. Load that binary (master) and "
+                    "yours, and NoDiCE finds each label in yours by matching the code that uses it.")
+        self._port_note.configure(text=note)
+        self._proven_lbl.configure(
+            text=(", ".join(f"{n} = 0x{a:06X}" for n, a in s.proven.items()) if s.proven else
+                  "none yet. Add labels you've checked by logging them; they're used as given and help find the rest."))
+
+        def describe(b, p):
+            r13 = b.bases.get(13)
+            return os.path.basename(p) + (f"  (r13 = 0x{r13:X})" if r13 is not None else
+                                          "  (couldn't find r13 - finding labels may fail)")
+        self._target_lbl.configure(text=describe(s.target, s.target_path) if s.target is not None else
+                                   "not loaded (labels are added with the A2L's own addresses)")
+        if s.master is not None:
+            self._master_lbl.configure(text=describe(s.master, s.master_path))
+            self._master_reset.grid()
+        else:
+            self._master_lbl.configure(text="built-in: Ford P050F100 + Volvo P010BC00" if s.builtin else
+                                       "needed: the binary this A2L was made for")
+            self._master_reset.grid_remove()
         if s.a2l and s.master is not None and s.a2l.epk:
             epk = s.a2l.epk.encode("latin-1", "replace")
             if epk not in s.master.data:
@@ -344,67 +440,79 @@ class A2LPicker(ctk.CTkToplevel):
                                        + (" (first 500, type more to narrow)" if len(self._shown) == 500 else ""))
 
     # -- add ----------------------------------------------------------------------
-    def _add(self):
-        picks = [self._shown[int(i)] for i in self.tree.selection()]
+    def _add(self, picks=None):
+        if self._preparing:
+            return
+        picks = picks if picks is not None else [self._shown[int(i)] for i in self.tree.selection()]
         if not picks:
             self._busy("Select one or more rows first (Ctrl/Shift-click for several).")
             return
         s = self._st
-        porter = s.porter()
-        port = porter is not None
-        if port:
-            known = s.known_addresses()
-            if not porter.prepared:
-                self._prepare(porter, known)
-                return
+        if s.target is not None and s.engine() is None:
+            self._busy("To find these labels in your .bin, load the master .bin this A2L was made for "
+                       "(or use the built-in A2L).")
+            return
+        engine = s.engine()
+        if engine is not None and not engine.prepared:
+            self._prepare(picks)
+            return
         added, missed = [], []
         for m in picks:
             prm = m.to_parameter()
-            if port:
-                res = porter.port(m.address, known)
-                conf = xref.confidence(res)
+            if engine is not None:
+                res = s.find(m)
                 if res["address"] is None:
-                    missed.append(f"{m.name} ({conf})")
+                    missed.append(f"{m.name} ({res['how'] or 'not found'})")
                     continue
                 prm.addr = res["address"]
-                prm.match = conf.split(":")[0]
+                prm.match = res["match"]
                 if prm.match in ("high", "medium") and INPUT_HINT.search(m.description or ""):
                     prm.description += " [sensor/CAN input: the wiring can differ between cars, check it]"
-                how = ("proven on your car" if res.get("confirmed") else
-                       f"{res['votes']} code matches" if res["votes"] else
-                       f"placed by layout between 0x{res['layout'][0]:06X} and 0x{res['layout'][1]:06X}")
-                prm.description = (prm.description + " " if prm.description else "") + f"[ported: {how}]"
+                prm.description = (prm.description + " " if prm.description else "") + f"[found: {res['how']}]"
             added.append(prm)
         self.result += added
         text = f"Added {len(added)} parameter(s)."
-        if port:
-            text += " Addresses were ported to your binary."
+        if engine is not None:
+            text += " Addresses were found in your binary."
         if missed:
-            text += " Not added (couldn't port): " + ", ".join(missed[:6]) + ("…" if len(missed) > 6 else "")
+            text += " Not added (not found): " + ", ".join(missed[:6]) + ("…" if len(missed) > 6 else "")
         self._busy(text)
 
-    def _prepare(self, porter, known):
-        """First port for this pair of binaries: cross-reference every label
-        (about half a minute) on a worker thread, then add the picks."""
-        import threading
-        if getattr(self, "_preparing", False):
-            return
+    # -- first cross-reference of a binary (+ optional sharing) --------------------
+    def _share_choice(self):
+        """'share' / 'skip' for the current binary, asking if needed."""
+        s = self._st
+        if not share.enabled() or not s.target_data:
+            return "skip"
+        st = self._settings()
+        saved = (st.get("share_choice") if st is not None else "") or ""
+        if saved in ("share", "skip"):
+            return saved
+        key = autoport.file_hash(s.target_data)
+        if key in s.share_asked:
+            return "skip"
+        s.share_asked.add(key)
+        choice, remember = ShareDialog(self, os.path.basename(s.target_path)).show()
+        if remember:
+            self._remember("share_choice", choice)
+        return choice
+
+    def _prepare(self, picks):
+        """Find every label in this binary once (about 30 s, then cached), then add the picks."""
+        s = self._st
+        sharing = self._share_choice() == "share"
         self._preparing = True
-        state = {"msg": "Cross-referencing every label (about 30 s, once per pair of binaries)…", "done": False,
-                 "error": None}
+        self._add_btn.configure(state="disabled")
+        state = {"msg": "Finding every label in your binary (about 30 s, only the first time)…",
+                 "done": False, "error": None}
 
         def work():
             try:
-                if porter.load_cache(xref_cache_dir(), known):
-                    return
-                porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
-                try:
-                    porter.save_cache(xref_cache_dir(), known)
-                except OSError:
-                    pass
+                s.prepare(lambda m: state.update(msg=m + " (about 30 s, only the first time)"))
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 state["error"] = exc
-            state["done"] = True
+            finally:
+                state["done"] = True
 
         def poll():
             if not self.winfo_exists():
@@ -414,12 +522,22 @@ class A2LPicker(ctk.CTkToplevel):
                 self.after(250, poll)
                 return
             self._preparing = False
+            self._add_btn.configure(state="normal")
             if state["error"] is not None:
-                self._busy(f"Cross-referencing failed: {state['error']}")
-            else:
-                self._add()
+                self._busy(f"Finding labels failed: {state['error']}")
+                return
+            if sharing:
+                self._share(s)
+            self._add(picks)
         threading.Thread(target=work, daemon=True).start()
         poll()
+
+    def _share(self, s):
+        names = {}
+        for m in s.a2l.measurements:
+            names.setdefault(m.name, m)
+        results = {n: s.find(m) for n, m in names.items()}
+        share.upload_in_background(os.path.basename(s.target_path), s.target_data, results)
 
     def show(self):
         self.grab_set()
