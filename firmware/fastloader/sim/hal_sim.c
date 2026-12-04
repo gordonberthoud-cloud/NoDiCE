@@ -1,0 +1,244 @@
+/*
+ * NoDiCE fast loader -- pretend ECU for testing on a PC.
+ *
+ * Runs the real protocol code (src/loader.c) against a simulated 2 MB
+ * M58BW016 flash chip and a simulated CAN controller. CAN frames are raw
+ * 8-byte records: read from stdin (PC -> ECU), written to stdout (ECU -> PC).
+ *
+ * Environment:
+ *   SIM_FLASH      file with the starting 2 MB flash contents (default: blank)
+ *   SIM_FLASH_OUT  where the flash is saved when the ECU resets
+ *   SIM_MARKER     address of the "software valid" marker (default 0x1FFFFC)
+ *   SIM_REORDER    1 = hand back buffered frames out of order (like the 13
+ *                  receive buffers can on the real chip)
+ *   SIM_DROP       drop the Nth frame the PC sends (once), to test resends
+ *   SIM_ERASE_MS   how long a block erase takes (default 30)
+ *   SIM_FAIL_PROGRAM  address whose programming fails (chip error)
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "hal.h"
+#include "protocol.h"
+
+#define FLASH_SIZE  0x200000u
+#define RAM_BASE    0x7F8000u
+#define RAM_SIZE    0x8000u
+#define CMF_BASE    0x400000u
+#define CMF_SIZE    0x80000u
+#define MAILBOXES   13
+
+static uint8_t  flash[FLASH_SIZE];
+static uint8_t  ram[RAM_SIZE];
+static uint8_t  cmf[CMF_SIZE];
+
+static uint8_t  queue[MAILBOXES][8];
+static int      queued;
+static int      reorder;
+static long     drop_at = -1, rx_count;
+static uint32_t erase_ms = 30;
+static long     fail_program = -1;
+
+static uint32_t erase_addr = 0xFFFFFFFFu;
+static uint64_t erase_done_at;
+static uint32_t state_status = 0x80;
+static int      id_mode;
+
+void loader_main(void);
+
+static uint64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static void save_and_exit(int code)
+{
+    const char *out = getenv("SIM_FLASH_OUT");
+    if (out) {
+        FILE *f = fopen(out, "wb");
+        if (f) { fwrite(flash, 1, FLASH_SIZE, f); fclose(f); }
+    }
+    exit(code);
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* ---- CAN ---------------------------------------------------------------- */
+
+static int read_full(uint8_t *buf, int n)
+{
+    int got = 0;
+    while (got < n) {
+        ssize_t r = read(0, buf + got, (size_t)(n - got));
+        if (r == 0) save_and_exit(0);            /* PC went away */
+        if (r < 0) { if (errno == EINTR) continue; save_and_exit(1); }
+        got += (int)r;
+    }
+    return got;
+}
+
+/* Move frames that have arrived into free mailboxes. (A real overrun --
+   frames lost because all 13 are full -- is simulated with SIM_DROP.) */
+static void fill(int wait_ms)
+{
+    struct pollfd p = { 0, POLLIN, 0 };
+    while (queued < MAILBOXES && poll(&p, 1, wait_ms) > 0 && (p.revents & (POLLIN | POLLHUP))) {
+        uint8_t f[8];
+        read_full(f, 8);
+        rx_count++;
+        if (rx_count == drop_at) continue;
+        memcpy(queue[queued++], f, 8);
+        wait_ms = 0;
+    }
+}
+
+int hal_can_rx(uint8_t out[8])
+{
+    int pick = 0;
+    if (queued == 0) fill(1);
+    else fill(0);
+    if (queued == 0) return 0;
+    if (reorder && queued > 1) pick = rand() % queued;
+    memcpy(out, queue[pick], 8);
+    memmove(queue[pick], queue[pick + 1], (size_t)(queued - pick - 1) * 8);
+    queued--;
+    return 1;
+}
+
+void hal_can_tx(const uint8_t data[8])
+{
+    ssize_t w = write(1, data, 8);
+    if (w != 8) save_and_exit(1);
+}
+
+void hal_start_frame(uint8_t out[8])
+{
+    static const uint8_t jump[8] = { 0x7A, 0xA0, 0, 0, 0, 0, 0, 0 };
+    memcpy(out, jump, 8);
+}
+
+uint8_t hal_rx_buffers(void) { return MAILBOXES; }
+
+/* ---- housekeeping ------------------------------------------------------- */
+
+void hal_kick_watchdog(void) { }
+uint32_t hal_ticks(void) { return (uint32_t)now_us(); }
+uint32_t hal_ticks_per_ms(void) { return 1000u; }
+void hal_reset(void) { save_and_exit(0); }
+
+/* ---- memory ------------------------------------------------------------- */
+
+static uint8_t *where(uint32_t addr)
+{
+    if (addr < FLASH_SIZE) return &flash[addr];
+    if (addr >= CMF_BASE && addr < CMF_BASE + CMF_SIZE) return &cmf[addr - CMF_BASE];
+    if (addr >= RAM_BASE && addr < RAM_BASE + RAM_SIZE) return &ram[addr - RAM_BASE];
+    fprintf(stderr, "sim: read of unmapped address 0x%X (the real ECU could crash here)\n", addr);
+    save_and_exit(3);
+    return NULL;
+}
+
+static uint32_t erase_block_size(uint32_t a) { return a < FLASH_SMALL_END ? FLASH_SMALL : FLASH_BIG; }
+
+static void finish_erase(void)
+{
+    if (erase_addr != 0xFFFFFFFFu && now_us() >= erase_done_at) {
+        memset(&flash[erase_addr], 0xFF, erase_block_size(erase_addr));
+        erase_addr = 0xFFFFFFFFu;
+    }
+}
+
+uint8_t hal_read8(uint32_t addr) { finish_erase(); return *where(addr); }
+
+uint32_t hal_read32(uint32_t addr)
+{
+    uint8_t *p;
+    finish_erase();
+    if (addr & 3) { fprintf(stderr, "sim: unaligned 32-bit read 0x%X\n", addr); save_and_exit(3); }
+    p = where(addr);
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* ---- flash -------------------------------------------------------------- */
+
+uint8_t hal_flash_type(void) { return ram[0x0C]; }
+
+void hal_flash_identify(uint32_t *mfr, uint32_t *dev)
+{
+    *mfr = FLASH_MFR_ST;
+    *dev = FLASH_DEV_BW016;
+}
+
+static int unprotected;
+void hal_flash_unprotect(void) { unprotected = 1; }
+
+void hal_flash_erase_start(uint32_t addr)
+{
+    if (!unprotected) { state_status = 0x80 | 0x02; return; }
+    if (addr >= FLASH_SIZE) { state_status = 0x80 | 0x20; return; }
+    addr &= ~(erase_block_size(addr) - 1);
+    erase_addr = addr;
+    erase_done_at = now_us() + (uint64_t)erase_ms * 1000u;
+    state_status = 0;
+}
+
+void hal_flash_program_start(uint32_t addr, uint32_t word)
+{
+    uint8_t w[4];
+    int i;
+    if (!unprotected) { state_status = 0x80 | 0x02; return; }
+    if ((long)addr == fail_program) { state_status = 0x80 | 0x10; return; }
+    put32(w, word);
+    for (i = 0; i < 4; i++) flash[addr + (uint32_t)i] &= w[i];       /* only 1 -> 0 */
+    state_status = 0x80;
+}
+
+uint32_t hal_flash_status(uint32_t addr)
+{
+    (void)addr;
+    finish_erase();
+    if (erase_addr != 0xFFFFFFFFu) return 0;          /* still busy */
+    if (state_status == 0) state_status = 0x80;
+    return state_status;
+}
+
+void hal_flash_read_mode(uint32_t addr) { (void)addr; state_status = 0x80; id_mode = 0; }
+
+/* ---- start -------------------------------------------------------------- */
+
+int main(void)
+{
+    const char *path = getenv("SIM_FLASH");
+    const char *s;
+    uint32_t marker = 0x1FFFFCu;
+    memset(flash, 0xFF, sizeof flash);
+    memset(cmf, 0x00, sizeof cmf);
+    if (path) {
+        FILE *f = fopen(path, "rb");
+        if (!f) { perror(path); return 2; }
+        if (fread(flash, 1, FLASH_SIZE, f) == 0) { fclose(f); return 2; }
+        fclose(f);
+    }
+    if ((s = getenv("SIM_MARKER"))) marker = (uint32_t)strtoul(s, NULL, 0);
+    if ((s = getenv("SIM_REORDER"))) reorder = atoi(s);
+    if ((s = getenv("SIM_DROP"))) drop_at = atol(s);
+    if ((s = getenv("SIM_ERASE_MS"))) erase_ms = (uint32_t)atoi(s);
+    if ((s = getenv("SIM_FAIL_PROGRAM"))) fail_program = strtol(s, NULL, 0);
+    srand(1234);
+    ram[0x0C] = FLASH_TYPE_ST32;                    /* PBL flash-type byte */
+    put32(&ram[0x84], marker);                      /* PBL table +4 */
+    put32(&ram[0x88], 0x1EFFFCu);                   /* PBL table +8 */
+    loader_main();
+    return 0;
+}
