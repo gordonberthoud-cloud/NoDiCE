@@ -50,6 +50,10 @@ class J2534CanChannel(CanChannel):
             frame.can_id, frame.data, extended=frame.extended, timeout=timeout_ms
         )
 
+    def send_many(self, frames, timeout_ms: int = 200):
+        """All frames in one adapter call (the old tool's batch send)."""
+        self._ch.write_many([(f.can_id, f.data, f.extended) for f in frames], timeout=timeout_ms)
+
     def receive(self, max_frames: int = 16, timeout_ms: int = 100):
         raw = self._ch.read(max_msgs=max_frames, timeout=timeout_ms)
         frames = []

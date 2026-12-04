@@ -2,7 +2,8 @@
 
 Each slot shows a real-time scrolling plot of the selected parameters over a
 time window. A small control column on the left lets you put each parameter on
-the Y1 axis, the Y2 axis, or off, each with its own color. Built on matplotlib
+the Y1 axis, the Y2 axis, or off. Only plotted parameters get a color, and
+they show their live value beside the name. Built on matplotlib
 embedded in the customtkinter frame.
 
 This widget is UI-only; it reads from a shared history dict the main window
@@ -60,15 +61,15 @@ class LivePlotSlot(ctk.CTkFrame):
         self._show_selected_only = False
 
         # Left: parameter selector (scrollable). Right: the plot.
-        self._ctrl = ctk.CTkScrollableFrame(self, width=190, label_text=f"Plot {index + 1}")
+        self._ctrl = ctk.CTkScrollableFrame(self, width=230, label_text=f"Plot {index + 1}")
         self._ctrl.pack(side="left", fill="y", padx=(6, 2), pady=6)
 
         self._fig = Figure(figsize=(5, 2.2), dpi=100, facecolor=_DARK)
         self._ax = self._fig.add_subplot(111)
         self._ax2 = None
         self._style_axes()
-        self._canvas = _DebouncedCanvas(self._fig, master=self)
-        self._canvas.get_tk_widget().pack(side="right", fill="both", expand=True, padx=6, pady=6)
+        self._plot_canvas = _DebouncedCanvas(self._fig, master=self)
+        self._plot_canvas.get_tk_widget().pack(side="right", fill="both", expand=True, padx=6, pady=6)
 
         self._rows = {}  # name -> control button
 
@@ -87,50 +88,88 @@ class LivePlotSlot(ctk.CTkFrame):
     def sync_parameters(self, enabled_names, saved_axes=None):
         """Rebuild the control list to match the currently enabled parameters."""
         for w in list(self._rows.values()):
-            w.destroy()
+            w["row"].destroy()
         self._rows.clear()
-        for i, name in enumerate(enabled_names):
-            color = PLOT_COLORS[i % len(PLOT_COLORS)]
-            self._color_of[name] = color
+        for name in enabled_names:
             if name not in self.axis_map:
                 self.axis_map[name] = "off"
         if saved_axes:
             for name, axis in saved_axes.items():
                 if name in self.axis_map:
                     self.axis_map[name] = axis
+        # Forget parameters that are gone, and colors of ones that are off.
+        for name in list(self.axis_map):
+            if name not in enabled_names:
+                del self.axis_map[name]
+        for name in list(self._color_of):
+            if self.axis_map.get(name, "off") == "off":
+                del self._color_of[name]
+        for name in enabled_names:
+            if self.axis_map[name] != "off":
+                self._give_color(name)
         for name in enabled_names:
             self._add_row(name)
         self.redraw()
 
+    def _give_color(self, name):
+        """Only plotted parameters get a color: the first one no other plotted
+        parameter in this slot uses."""
+        if name in self._color_of:
+            return
+        used = set(self._color_of.values())
+        free = [c for c in PLOT_COLORS if c not in used]
+        self._color_of[name] = free[0] if free else PLOT_COLORS[len(used) % len(PLOT_COLORS)]
+
     def _add_row(self, name):
-        color = self._color_of.get(name, "#888888")
         row = ctk.CTkFrame(self._ctrl, fg_color="transparent")
         row.pack(fill="x", pady=1)
-        ctk.CTkLabel(row, text="●", text_color=color, width=14).pack(side="left")
-        btn = ctk.CTkButton(row, text=f"{name}", width=120, height=24, anchor="w",
+        dot = ctk.CTkLabel(row, text="", width=14)
+        dot.pack(side="left")
+        btn = ctk.CTkButton(row, text=f"{name}", width=110, height=24, anchor="w",
                             fg_color="gray30", hover_color="gray25",
                             command=lambda n=name: self._cycle_axis(n))
         btn.pack(side="left")
-        self._rows[name] = row
-        self._refresh_row(name, btn)
+        val = ctk.CTkLabel(row, text="", width=62, anchor="e", font=ctk.CTkFont(family="Consolas", size=12))
+        val.pack(side="left", padx=(4, 0))
+        self._rows[name] = {"row": row, "dot": dot, "btn": btn, "val": val}
+        self._refresh_row(name)
 
-    def _refresh_row(self, name, btn):
+    def _refresh_row(self, name):
+        w = self._rows.get(name)
+        if not w:
+            return
         axis = self.axis_map.get(name, "off")
         suffix = {"off": "", "Y1": "  [Y1]", "Y2": "  [Y2]"}[axis]
-        fg = "gray30" if axis == "off" else self._color_of.get(name, "gray30")
-        btn.configure(text=f"{name}{suffix}", fg_color=fg)
+        if axis == "off":
+            w["dot"].configure(text="")
+            w["btn"].configure(text=name, fg_color="gray30")
+            w["val"].configure(text="")
+        else:
+            color = self._color_of.get(name, "#888888")
+            w["dot"].configure(text="●", text_color=color)
+            w["btn"].configure(text=f"{name}{suffix}", fg_color=color)
 
     def _cycle_axis(self, name):
         order = ["off", "Y1", "Y2"]
-        self.axis_map[name] = order[(order.index(self.axis_map.get(name, "off")) + 1) % 3]
-        # find the button in the row
-        row = self._rows.get(name)
-        if row:
-            for child in row.winfo_children():
-                if isinstance(child, ctk.CTkButton):
-                    self._refresh_row(name, child)
+        new = order[(order.index(self.axis_map.get(name, "off")) + 1) % 3]
+        self.axis_map[name] = new
+        if new == "off":
+            self._color_of.pop(name, None)
+        else:
+            self._give_color(name)
+        self._refresh_row(name)
         self._on_change()
         self.redraw()
+
+    def update_values(self, live):
+        """Show the latest value beside each plotted parameter."""
+        for name, w in self._rows.items():
+            if self.axis_map.get(name, "off") == "off":
+                continue
+            v = live.get(name)
+            text = "" if v is None else (f"{v:.6g}" if isinstance(v, float) else str(v))
+            if w["val"].cget("text") != text:
+                w["val"].configure(text=text, text_color=self._color_of.get(name, "#dce4ee"))
 
     # -- settings -------------------------------------------------------------
     def set_window_sec(self, sec):
@@ -160,7 +199,7 @@ class LivePlotSlot(ctk.CTkFrame):
                 now = max(now or 0, dq[-1][0])
         if now is None:
             self._style_axes()
-            self._canvas.draw_idle()
+            self._plot_canvas.draw_idle()
             return
 
         t_min = now - self._window_sec
@@ -187,4 +226,4 @@ class LivePlotSlot(ctk.CTkFrame):
             leg = self._ax.legend(loc="upper left", fontsize=7, facecolor=_AXES, edgecolor=_GRID)
             for text in leg.get_texts():
                 text.set_color(_TEXT)
-        self._canvas.draw_idle()
+        self._plot_canvas.draw_idle()

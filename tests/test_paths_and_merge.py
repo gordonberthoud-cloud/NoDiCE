@@ -36,6 +36,20 @@ class MergeCsv(unittest.TestCase):
         merge_csv_files([a, os.path.join(d, "missing.csv"), b], out)
         self.assertEqual(open(out).read(), "Time (sec),RPM,\n0,800,\n5,900,\n")
 
+    def test_new_header_when_parameters_changed(self):
+        try:
+            from nodice.ui.app import merge_csv_files
+        except Exception as exc:  # no Tk/customtkinter here
+            self.skipTest(f"UI not importable: {exc}")
+        d = tempfile.mkdtemp()
+        a, b = os.path.join(d, "a.csv"), os.path.join(d, "b.csv")
+        open(a, "w").write("Time (sec),RPM,\n0,800,\n")
+        open(b, "w").write("Time (sec),RPM,MAP,\n5,900,1.0,\n")
+        out = os.path.join(d, "out.csv")
+        merge_csv_files([a, b], out)
+        self.assertEqual(open(out).read(),
+                         "Time (sec),RPM,\n0,800,\n\nTime (sec),RPM,MAP,\n5,900,1.0,\n")
+
 
 if __name__ == "__main__":
     unittest.main()

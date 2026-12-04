@@ -29,6 +29,7 @@ from .. import operations
 from .. import updater
 from ..platforms import p1
 from ..platforms import registry as platforms
+from ..a2l import split_index as a2l_split_index
 from .. import power
 from .. import vbatt
 from ..j2534 import J2534Error
@@ -62,6 +63,7 @@ DEFAULT_LOG_FOLDER = default_datalog_folder()
 
 def merge_csv_files(sources, dest):
     """Join session CSVs into one file, keeping only the first header (old UI)."""
+    header = None
     with open(dest, "w", newline="", encoding="utf-8") as out:
         first = True
         for src in sources:
@@ -69,8 +71,12 @@ def merge_csv_files(sources, dest):
                 continue
             with open(src, newline="", encoding="utf-8") as inp:
                 for j, line in enumerate(inp):
-                    if j == 0 and not first:
-                        continue
+                    if j == 0:
+                        if not first and line == header:
+                            continue
+                        if not first:
+                            out.write("\n")    # parameters changed: new header block
+                        header = line
                     out.write(line)
             first = False
 
@@ -153,6 +159,9 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = None
         self._connected = False
         self._recording = False
+        self._logger_session = None      # running LoggerSession while connected
+        self._rate = None                # polls-per-second measurement
+        self._page = None
         self._matching = False
         self._csv_active = None          # temp session file while recording
         self._log_temp_files = []        # recorded sessions not yet saved
@@ -191,6 +200,8 @@ class NoDiceApp(ctk.CTk):
         self._on_device_for_vbatt()
         self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._awake_held = False
+        self.after(1000, self._awake_tick)
         self.after(120, self._drain)
 
     # -- icon -----------------------------------------------------------------
@@ -268,6 +279,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
                      text_color="gray60").pack(fill="x")
 
+        self._update_untested_banner()
         self._show("connection")
         self._resize_after = None
         self._last_size = None
@@ -317,6 +329,7 @@ class NoDiceApp(ctk.CTk):
         return b
 
     def _show(self, name):
+        self._page = name
         for f in self.frames.values():
             f.pack_forget()
         for key, btn in self._nav.items():
@@ -353,7 +366,11 @@ class NoDiceApp(ctk.CTk):
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=18)
         ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
-        ctk.CTkButton(brow, text="Read VIN", command=self._on_identify).pack(side="left", padx=8)
+        ctk.CTkButton(brow, text="\U0001f50d  Identify", command=self._on_identify).pack(side="left", padx=8)
+        self.auto_platform_var = tk.BooleanVar(value=self.settings.get("auto_platform") is not False)
+        ctk.CTkCheckBox(brow, text="Auto-select platform", variable=self.auto_platform_var,
+                        command=lambda: self._remember("auto_platform", bool(self.auto_platform_var.get()))
+                        ).pack(side="left", padx=8)
 
         self.conn_log = self._log_box(f)
 
@@ -414,8 +431,25 @@ class NoDiceApp(ctk.CTk):
         operations.HS_BAUDRATE = self.selected_baud()
         self._remember("baud", v if v.isdigit() else "")
 
+    def _update_untested_banner(self):
+        banner = getattr(self, "_untested_banner", None)
+        if banner is None:
+            return
+        plat = self.selected_platform()
+        if platforms.tested(plat):
+            banner.pack_forget()
+        else:
+            banner.configure(text=f"\u26a0  NEVER BEFORE TESTED on {plat}   \u24d8")
+            banner.pack(fill="x", padx=14, pady=(12, 0), before=self._flasher_title)
+
+    def _explain_untested(self):
+        plat = self.selected_platform()
+        messagebox.showwarning(f"{plat}: never before tested", parent=self,
+                               message=platforms.UNTESTED_TEXT.format(p=plat))
+
     def _on_platform_change(self):
         plat = self.selected_platform()
+        self._update_untested_banner()
         if hasattr(self, "_baud_om"):
             if not self.baud_var.get().isdigit():
                 self.baud_var.set(self._baud_default_label())
@@ -607,7 +641,13 @@ class NoDiceApp(ctk.CTk):
     def _build_flasher(self):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["flasher"] = f
-        ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        # Big, hard-to-miss banner for platforms never tested on a car (click for why).
+        self._untested_banner = ctk.CTkButton(
+            f, text="", height=46, corner_radius=8, fg_color="#b3261e", hover_color="#8c1d18",
+            text_color="white", font=ctk.CTkFont(size=18, weight="bold"),
+            command=self._explain_untested)
+        self._flasher_title = ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold"))
+        self._flasher_title.pack(anchor="w", padx=18, pady=(14, 2))
         self._flasher_sub = ctk.CTkLabel(f, text="", text_color="gray60")
         self._flasher_sub.pack(anchor="w", padx=18)
 
@@ -778,6 +818,7 @@ class NoDiceApp(ctk.CTk):
                       hover_color="gray25", command=self._reset_minmax).pack(side="right", padx=8)
 
         tabs = ctk.CTkTabview(f, anchor="nw")
+        self._logger_tabs = tabs
         tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
         tabs.add("Parameters"); tabs.add("Live Plot"); tabs.add("Live Log")
         self._build_params_tab(tabs.tab("Parameters"))
@@ -787,14 +828,20 @@ class NoDiceApp(ctk.CTk):
         bottom = ctk.CTkFrame(f, fg_color="transparent")
         bottom.pack(fill="x", padx=18, pady=(0, 10))
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
-        self._start_log_btn = ctk.CTkButton(ctrl, text="▶  Start Logging", fg_color=theme.GREEN,
-                                            hover_color=theme.GREEN_HOVER, command=self._start_logging)
-        self._start_log_btn.pack(side="left")
-        ctk.CTkButton(ctrl, text="⏹  Stop Logging", fg_color="gray40",
-                      command=self._stop_logging).pack(side="left", padx=8)
-        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, command=self._save_log).pack(side="left")
-        self._log_status = ctk.CTkLabel(ctrl, text="Disconnected • No log started", text_color="gray55")
-        self._log_status.pack(side="right", padx=6)
+        # One big Start/Stop button (Space toggles it too, for logging on the road).
+        self._log_btn = ctk.CTkButton(ctrl, text="", width=250, height=46,
+                                      font=ctk.CTkFont(size=17, weight="bold"),
+                                      command=self._toggle_logging)
+        self._log_btn.pack(side="left")
+        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
+                      command=self._save_log).pack(side="left", padx=10)
+        info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
+        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color="gray55", anchor="e")
+        self._log_status.pack(anchor="e")
+        self._poll_info = ctk.CTkLabel(info, text="Space starts / stops logging", text_color="gray55", anchor="e")
+        self._poll_info.pack(anchor="e")
+        self._update_log_button()
+        self.bind_all("<KeyPress-space>", self._on_space, add="+")
 
     def _build_params_tab(self, tab):
         file_row = ctk.CTkFrame(tab, fg_color="transparent"); file_row.pack(fill="x", pady=(4, 6))
@@ -822,6 +869,8 @@ class NoDiceApp(ctk.CTk):
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
+        self.tree.bind("<ButtonRelease-1>", self._on_tree_drop, add="+")
 
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
         ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
@@ -831,7 +880,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
         ctk.CTkButton(act, text="Disable All", width=90, fg_color="gray35", command=lambda: self._set_all(False)).pack(side="left")
-        ctk.CTkLabel(act, text="Click On to toggle  •  double-click row to edit",
+        ctk.CTkLabel(act, text="Drag rows to reorder  •  double-click to edit",
                      text_color="gray55").pack(side="right", padx=6)
 
     def _build_plot_tab(self, tab):
@@ -930,7 +979,7 @@ class NoDiceApp(ctk.CTk):
             return False
         self._count_use()
         self.busy = True
-        power.keep_awake(True)           # PC sleep would cut the adapter mid-job
+        self._update_awake()             # PC sleep would cut the adapter mid-job
         self.stop_flag.clear()
         self.pause_flag.clear()
         self._job_kind = kind
@@ -960,6 +1009,25 @@ class NoDiceApp(ctk.CTk):
             extra = f"  -  {pct:.1f}%"
         return f"\u23f3 {self._job_status}   (working {elapsed}{extra})"
 
+    # -- keep the PC awake ----------------------------------------------------------
+    AWAKE_REFRESH_MS = 30000
+
+    def _needs_awake(self):
+        can = getattr(self, "canbus", None)
+        return bool(self.busy or self._connected or (can is not None and can.connected))
+
+    def _update_awake(self):
+        """Hold the PC (and screen) awake while anything talks to the car."""
+        need = self._needs_awake()
+        if need or self._awake_held:
+            power.keep_awake(need)
+        self._awake_held = need
+
+    def _awake_tick(self):
+        # Re-asserted every 30 s: some laptops forget a request made long ago.
+        self._update_awake()
+        self.after(self.AWAKE_REFRESH_MS, self._awake_tick)
+
     def _tick_job(self):
         """Once a second while a job runs: show what it's doing + elapsed time."""
         if not self.busy:
@@ -969,7 +1037,7 @@ class NoDiceApp(ctk.CTk):
 
     def _job_finished(self):
         self.busy = False
-        power.keep_awake(False)
+        self.after(50, self._update_awake)
         self._job_kind = None
         self.pause_flag.clear()
         if self._vbatt_dialog is not None:
@@ -1004,7 +1072,11 @@ class NoDiceApp(ctk.CTk):
         path = _write_error_log(exc)
         if path:
             self._post("log", (log, f"  (details saved to {path})"))
-        self._post("status", f"{prefix} -- see the Output box above.")
+        first = (str(exc).strip().splitlines() or [""])[0]
+        if len(first) > 160:
+            first = first[:157] + "..."
+        self._post("status", f"{prefix}: {first}  (full text in the Output box)" if first
+                   else f"{prefix} -- see the Output box above.")
 
     def _cb_status(self):
         return lambda m: self._post("status", m)
@@ -1050,28 +1122,64 @@ class NoDiceApp(ctk.CTk):
         self._log(self.conn_log, f"  NoDiCE: v{__version__}, {process_bits()}-bit")
 
     def _on_identify(self):
-        """Read VIN (read-only): asks the CEM for the VIN + vehicle config."""
+        """Identify (read-only): VIN, car, engine ECU part numbers, platform."""
         device = self.selected_device(); pins = self.selected_pins()
         if device is None:
             self._status("No adapter selected."); return
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         def work():
             res = operations.read_identity(device, pins, self._cb_status())
+            out = lambda t: self._post("log", ("conn", t))
+            car = res.get("car") or {}
+            out("  ---------------- Identify ----------------")
             if res.get("vin"):
-                plat = res.get("platform")
-                self._post("log", ("conn", f"  VIN: {res['vin']}" + (f"   (platform {plat})" if plat else "")))
+                out(f"  VIN:        {res['vin']}")
+                out(f"  Make:       {car.get('make') or 'unknown'}")
+                year = f"{car['year']} " if car.get("year") else ""
+                body = f"  ({car['body']})" if car.get("body") else ""
+                out(f"  Model:      {year}{car.get('model') or 'unknown'}{body}")
+                eng = car.get("engine") or f"unknown (code {car.get('engine_code')})"
+                out(f"  Engine:     {eng}")
             elif "vin_raw" in res:
-                self._post("log", ("conn", "  VIN reply (couldn't find a VIN in it): " + hexs(res["vin_raw"])))
-            if "vin_error" in res:
-                self._post("log", ("conn", f"  VIN: no answer -- {res['vin_error']}"))
+                out("  VIN:        the CEM answered, but no VIN was in it: " + hexs(res["vin_raw"]))
+            else:
+                out(f"  VIN:        no answer -- {res.get('vin_error')}")
+            if "ecu_raw" in res:
+                ecu = ("engine ECU at 0x7A answered (Bosch ME9.0 is what this engine uses)" if car.get("me9")
+                       else "engine ECU at 0x7A answered")
+                out(f"  ECU:        {ecu}")
+                parts = res.get("ecu_parts") or []
+                out("  ECU part / software numbers: " + (", ".join(parts) if parts else "none found in the reply"))
+                if res.get("ecu_text"):
+                    out(f"  ECU text:   {res['ecu_text']}")
+                out("  ECU reply (raw): " + hexs(res["ecu_raw"]))
+            else:
+                out(f"  ECU:        no answer at 0x7A -- {res.get('ecu_error')}")
+            plat = res.get("platform")
+            out(f"  Platform:   {plat or 'not sure'}" + ("  (D2, not UDS: the CEM answered in D2)" if plat == "P1" else ""))
             if "config_raw" in res:
-                self._post("log", ("conn", "  vehicle config (raw): " + hexs(res["config_raw"])))
-            if "config_error" in res:
-                self._post("log", ("conn", f"  vehicle config: no answer -- {res['config_error']}"))
-            if "vin_error" in res and "config_error" in res:
-                self._post("log", ("conn", "  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)"))
-        if self._run(work, log="conn"):
-            self._log(self.conn_log, f"Read VIN via {device.name} (asks the central module, read-only) ...")
+                out("  Vehicle configuration (raw, from the CEM; not decoded yet): " + hexs(res["config_raw"]))
+            if "vin_error" in res and "ecu_error" in res:
+                out("  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)")
+            self._post("identified", res)
+        # car=False: works whatever platform is selected (that's what it's for).
+        if self._run(work, log="conn", car=False):
+            self._log(self.conn_log, f"Identify via {device.name} (read-only: asks the central module and engine ECU) ...")
+
+    def _on_identified(self, res):
+        plat = res.get("platform")
+        car = res.get("car") or {}
+        what = " ".join(x for x in (str(car.get("year") or ""), car.get("model") or "") if x).strip()
+        if plat and self.auto_platform_var.get() and plat in platforms.PLATFORMS:
+            if self.platform_var.get() != plat:
+                self.platform_var.set(plat)
+                self._status(f"Identified {what or 'the car'}: platform set to {plat}.")
+            else:
+                self._status(f"Identified {what or 'the car'}: platform {plat} (already selected).")
+        elif plat:
+            self._status(f"Identified {what or 'the car'}: suggested platform {plat}.")
+        elif res.get("vin"):
+            self._status("Identified the VIN, but couldn't tell the platform from it.")
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
@@ -1122,6 +1230,8 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
+        if not self._read_time_ok(total):
+            self._status("Read not started."); return
         if not self._battery_ok_to_start("read"):
             self._status("Read not started."); return
         self._run(work, kind="read")
@@ -1244,6 +1354,26 @@ class NoDiceApp(ctk.CTk):
 
     def _vbatt_dialog_closed(self):
         self._vbatt_dialog = None
+
+    def _read_time_ok(self, nbytes):
+        """Before every read: say it's long (with a measured time where we have one)
+        and strongly recommend a battery charger."""
+        plat = self.selected_platform()
+        mins = platforms.estimate_read_minutes(plat, nbytes)
+        if mins is not None:
+            took = (f"On {plat} this read takes about {mins} minutes"
+                    + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
+                       if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
+        else:
+            took = "Reading an ECU is a long process: expect it to take a long time."
+        return messagebox.askokcancel(
+            "Reading takes a long time", parent=self, icon="info",
+            message=(f"{took}\n\n"
+                     "CONNECT A BATTERY CHARGER before you start. The ignition stays on the whole time "
+                     "and the battery drains; if the voltage drops too far the read fails and must be "
+                     "started again.\n\n"
+                     "Keep the laptop plugged in. NoDiCE keeps it awake while it reads.\n\n"
+                     "Start the read?"))
 
     def _battery_ok_to_start(self, job):
         """Before a Read/Flash: suggest a charger if the battery is below the threshold."""
@@ -1378,6 +1508,27 @@ class NoDiceApp(ctk.CTk):
             if prm.enabled and prm.match in ("low", "layout", "edited"):
                 tags = ("match_low",)
             self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
+        self._push_params_live()
+
+    def _push_params_live(self):
+        """While connected, hand parameter changes to the running session: it
+        re-registers with the ECU between polls, no reconnect needed."""
+        session = getattr(self, "_logger_session", None)
+        if not self._connected or session is None:
+            return
+        if self._recording:
+            return                      # params are locked while recording anyway
+        problem = self._param_problem()
+        if problem:
+            self._status(problem.replace("Can't connect", "Not sent to the ECU"))
+            return
+        if not any(p.enabled for p in self.params):
+            self._status("No parameters enabled: still polling the old list. Enable one, or Disconnect.")
+            return
+        if session.set_parameters(self.params):
+            self._status("Sending your parameter changes to the ECU (no reconnect needed)...")
+        self._sync_plots()
+        self._update_poll_info()
 
     def _row_values(self, prm):
         live = self._live.get(prm.name, "")
@@ -1400,6 +1551,13 @@ class NoDiceApp(ctk.CTk):
             return None
 
     def _on_tree_click(self, event):
+        self._drag = None
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                self._drag = {"iid": iid, "moved": False,
+                              "by_iid": {i: self.params[n] for n, i in enumerate(self.tree.get_children())
+                                         if n < len(self.params)}}
         if self.tree.identify_region(event.x, event.y) == "cell":
             if self.tree.identify_column(event.x) == "#1":  # On column
                 iid = self.tree.identify_row(event.y)
@@ -1410,6 +1568,37 @@ class NoDiceApp(ctk.CTk):
                     self.params[idx].enabled = not self.params[idx].enabled
                     self._refill_tree()
                     return "break"
+
+    # Drag a row up or down to reorder the list (not while recording).
+    def _on_tree_drag(self, event):
+        d = getattr(self, "_drag", None)
+        if not d:
+            return
+        target = self.tree.identify_row(event.y)
+        if not target or target == d["iid"]:
+            return
+        if not d["moved"]:
+            if self._recording:
+                self._drag = None
+                self._params_locked()
+                return
+            self.tree.configure(cursor="sb_v_double_arrow")
+        d["moved"] = True
+        self.tree.move(d["iid"], "", self.tree.index(target))
+        self.tree.selection_set(d["iid"])
+
+    def _on_tree_drop(self, event):
+        d, self._drag = getattr(self, "_drag", None), None
+        self.tree.configure(cursor="")
+        if not d or not d["moved"]:
+            return
+        order = [d["by_iid"][i] for i in self.tree.get_children() if i in d["by_iid"]]
+        if len(order) == len(self.params):
+            self.params = order
+        moved = d["by_iid"].get(d["iid"])
+        self._refill_tree()
+        if moved is not None:
+            self.tree.selection_set(self._row_by_name.get(moved.name, ""))
 
     def _on_tree_double(self, event):
         if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
@@ -1507,17 +1696,24 @@ class NoDiceApp(ctk.CTk):
             if prm.match in self.KEEP_OWN:
                 manual += 1
                 continue
-            m = st.a2l.get(prm.name)
+            m, idx = st.a2l.get(prm.name), None
+            if m is None:
+                # wkr[2]: one value of an array label, found from its base.
+                base, idx = a2l_split_index(prm.name)
+                m = st.a2l.get(base) if idx is not None else None
+                if m is not None and idx >= m.array_size:
+                    m = None
             if m is None:
                 prm.match, prm.source_addr = "manual", None
                 manual += 1
                 continue
-            res = st.find(m)
+            res = st.find(m) if idx is None else st.find_element(m, idx)
+            src = None if m.address is None else m.address + (idx or 0) * m.size
             if res["address"] is None:
                 missing.append(prm.name)
-                prm.source_addr = m.address
+                prm.source_addr = src
                 continue
-            found.append((prm, m, res))
+            found.append((prm, src, res))
             if res["address"] != prm.addr:
                 differ.append((prm, res))
         use_found = True
@@ -1530,8 +1726,8 @@ class NoDiceApp(ctk.CTk):
                         f"{sample}\n\nYes: use the found addresses.\n"
                         "No: keep your addresses (they're marked \"edited\").")
         changed = 0
-        for prm, m, res in found:
-            prm.source_addr = m.address
+        for prm, src, res in found:
+            prm.source_addr = src
             if res["address"] == prm.addr:
                 prm.match = res["match"]
             elif use_found:
@@ -1603,6 +1799,7 @@ class NoDiceApp(ctk.CTk):
         names = [p.name for p in self.params if p.enabled]
         for i in range(self._plot_count):
             self._plot_slots[i].sync_parameters(names)
+            self._plot_slots[i].update_values(self._live)
 
     def _on_window_change(self, val):
         sec = float(val.rstrip("s"))
@@ -1622,7 +1819,9 @@ class NoDiceApp(ctk.CTk):
         self._csv_active = None
         self._recording = False
         self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
+        self._logger_session = None
         self._update_log_status()
+        self._update_awake()
 
     def _toggle_connection(self):
         if self._connected:
@@ -1633,6 +1832,12 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected."); return
         if not any(p.enabled for p in self.params):
             self._status("Load/enable some parameters first."); return
+        problem = self._param_problem()
+        if problem:
+            self._status(problem)
+            self._log(self.live_log, problem)
+            messagebox.showwarning("Check your parameters", parent=self, message=problem)
+            return
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
         if self._can_tab_connected():
@@ -1647,6 +1852,8 @@ class NoDiceApp(ctk.CTk):
         self._sync_plots()
         self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
         session = operations.LoggerSession(device, self.params, pins=self.selected_pins())
+        self._logger_session = session
+        self._rate = {"t": time.time(), "polls": 0, "hz": None}
         def work():
             try:
                 session.run(on_values=lambda vals: self._post("values", vals),
@@ -1663,6 +1870,7 @@ class NoDiceApp(ctk.CTk):
         self._logger_thread = threading.Thread(target=work, daemon=True)
         self._logger_thread.start()
         self._update_log_status()
+        self._update_awake()
 
     # Works like the v1.5.0 wrapper: Connect shows live values only (min/max in
     # memory). Start Logging records a session to tempLog_NNN.csv (connecting
@@ -1716,6 +1924,56 @@ class NoDiceApp(ctk.CTk):
         self._recording = False
         self._update_log_status()
 
+    def _toggle_logging(self):
+        if self._recording:
+            self._stop_logging()
+        else:
+            self._start_logging()
+
+    def _on_space(self, event):
+        """Space toggles logging on the Logger page, unless you're typing."""
+        if getattr(self, "_page", None) != "logger":
+            return None
+        w = event.widget
+        try:
+            if w.winfo_toplevel() is not self:
+                return None             # a popup has focus
+            cls = w.winfo_class()
+        except Exception:
+            return None
+        if cls in ("Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox", "Listbox"):
+            return None
+        now = time.monotonic()
+        if now - getattr(self, "_last_space", 0.0) < 0.4:
+            return "break"              # held key: ignore the auto-repeat
+        self._last_space = now
+        self._toggle_logging()
+        return "break"
+
+    def _update_log_button(self):
+        if self._recording:
+            self._log_btn.configure(text="⏹  Stop Logging", fg_color=theme.RED, hover_color=theme.RED_HOVER)
+        else:
+            self._log_btn.configure(text="▶  Start Logging", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
+
+    def _param_problem(self):
+        """A plain message if an enabled parameter can't be logged, else None."""
+        bad = []
+        for p in self.params:
+            if not p.enabled:
+                continue
+            if p.addr <= 0:
+                bad.append(f"{p.name}: address is 0x0")
+            elif p.addr > 0xFFFFFF:
+                bad.append(f"{p.name}: address 0x{p.addr:X} is too long (max 6 hex digits)")
+            elif p.size not in (1, 2, 4):
+                bad.append(f"{p.name}: size {p.size} (must be 1, 2 or 4 bytes)")
+        if not bad:
+            return None
+        more = f" (+{len(bad) - 3} more)" if len(bad) > 3 else ""
+        return ("Can't connect: fix or disable " + ("this parameter" if len(bad) == 1 else "these parameters")
+                + ": " + "; ".join(bad[:3]) + more + ".")
+
     def _save_log(self):
         if self._recording:
             messagebox.showwarning("Still recording", parent=self, message="Stop logging before saving the log file.")
@@ -1764,8 +2022,6 @@ class NoDiceApp(ctk.CTk):
             messagebox.showwarning("Recording active", parent=self,
                                    message="Stop logging before modifying or toggling parameters.")
             return True
-        if self._connected:
-            self._status("Parameter changes apply the next time you Connect.")
         return False
 
     # -- file dialogs that remember the last folder ------------------------------
@@ -1811,6 +2067,21 @@ class NoDiceApp(ctk.CTk):
         else:
             rec = "No log started"
         self._log_status.configure(text=f"{conn} • {rec}", text_color=color)
+        self._update_log_button()
+        self._update_poll_info()
+
+    def _update_poll_info(self):
+        session = getattr(self, "_logger_session", None)
+        if not self._connected or session is None:
+            self._poll_info.configure(text="Space starts / stops logging")
+            return
+        params = session.parameters
+        nbytes = sum(p.size for p in params)
+        hz = (getattr(self, "_rate", None) or {}).get("hz")
+        rate = "measuring…" if hz is None else f"{hz:.1f} samples/s ({hz * nbytes:.0f} bytes/s)"
+        self._poll_info.configure(
+            text=f"Polling {len(params)} parameter{'s' if len(params) != 1 else ''} "
+                 f"({nbytes} bytes) • {rate}")
 
     # -- updater --------------------------------------------------------------
     def _on_check_updates(self):
@@ -1920,6 +2191,8 @@ class NoDiceApp(ctk.CTk):
                             self.progress.stop()
                             self.progress.configure(mode="determinate")
                         self.progress.set(min(1.0, payload / self._progress_max))
+                elif kind == "identified":
+                    self._on_identified(payload)
                 elif kind == "values":
                     self._apply_values(payload)
                 elif kind == "logger_ended":
@@ -1938,6 +2211,14 @@ class NoDiceApp(ctk.CTk):
         self.after(120, self._drain)
 
     def _apply_values(self, values):
+        r = getattr(self, "_rate", None)
+        if r is not None:
+            r["polls"] += 1
+            dt = time.time() - r["t"]
+            if dt >= 1.0:
+                r["hz"] = r["polls"] / dt
+                r["t"], r["polls"] = time.time(), 0
+                self._update_poll_info()
         now = time.time() - (self._plot_start or time.time())
         for name, val in values.items():
             self._live[name] = val
@@ -1950,6 +2231,8 @@ class NoDiceApp(ctk.CTk):
                 idx = self._param_index_from_iid(iid)
                 if idx is not None and 0 <= idx < len(self.params):
                     self.tree.item(iid, values=self._row_values(self.params[idx]))
+        for i in range(self._plot_count):
+            self._plot_slots[i].update_values(self._live)
         if not self._pause_var.get():
             for i in range(self._plot_count):
                 self._plot_slots[i].redraw()

@@ -95,3 +95,49 @@ class LoggerLoop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveReRegister(unittest.TestCase):
+    """Toggling labels while connected re-registers between polls (no reconnect)."""
+
+    def setUp(self):
+        self.p_conn = mock.patch.object(operations, "D2Connection", _FakeConn)
+        self.p_conn.start()
+
+    def tearDown(self):
+        self.p_conn.stop()
+
+    def test_change_is_registered_before_next_poll(self):
+        s = _session()
+        registered = []
+        polls = {"n": 0}
+        seen = []
+        new = [LogParameter(name="MAP", addr=0x2000, size=2)]
+
+        def reg(can):
+            registered.append([p.name for p in s.parameters])
+
+        def poll(can):
+            polls["n"] += 1
+            if polls["n"] == 2:
+                self.assertTrue(s.set_parameters(new))
+            return [7] * len(s.parameters)
+
+        with mock.patch.object(s, "_register", side_effect=reg), mock.patch.object(s, "_poll", side_effect=poll):
+            s.run(on_values=seen.append, should_stop=lambda: polls["n"] >= 4)
+
+        self.assertEqual(registered, [["RPM", "ECT"], ["MAP"]])
+        self.assertEqual(list(seen[-1]), ["MAP"])
+        self.assertEqual(s.polls, 4)
+
+    def test_same_addresses_need_no_re_register(self):
+        s = _session()
+        same = [LogParameter(name=p.name, addr=p.addr, size=p.size, factor=2.0) for p in s.parameters]
+        self.assertFalse(s.set_parameters(same))
+        self.assertEqual(s.parameters[0].factor, 2.0)
+
+    def test_disabled_ones_are_dropped(self):
+        s = _session()
+        ps = [LogParameter(name="A", addr=0x10, size=1), LogParameter(name="B", addr=0x11, size=1, enabled=False)]
+        self.assertTrue(s.set_parameters(ps))
+        self.assertEqual([p.name for p in s._take_pending()], ["A"])

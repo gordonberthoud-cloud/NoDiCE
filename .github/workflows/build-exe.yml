@@ -52,14 +52,11 @@ jobs:
       - name: Run the tests on Windows (32-bit)
         run: python -m pytest tests -q
 
-      - name: Build the portable exe (single file)
-        run: pyinstaller --noconfirm --clean "NoDiCE.spec"
-
       - name: Build the installed app (one folder, starts faster)
         run: pyinstaller --noconfirm --clean --distpath dist/folder --workpath build/folder "NoDiCE-folder.spec"
 
-      - name: Check both are 32-bit
-        run: python -c "from nodice.j2534.dllinfo import dll_bits; b = [dll_bits(p) for p in ('dist/NoDiCE.exe', 'dist/folder/NoDiCE/NoDiCE.exe')]; print('bits:', b); assert b == [32, 32], b"
+      - name: Check it's 32-bit
+        run: python -c "from nodice.j2534.dllinfo import dll_bits; b = dll_bits('dist/folder/NoDiCE/NoDiCE.exe'); print('bits:', b); assert b == 32, b"
 
       - name: Build the installer
         shell: pwsh
@@ -77,18 +74,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NoDiCE-exe
-          path: |
-            dist/NoDiCE-Setup.exe
-            dist/NoDiCE.exe
+          path: dist/NoDiCE-Setup.exe
           if-no-files-found: error
 
-      # NoDiCE-Setup.exe is what people install; NoDiCE.exe stays attached
-      # so older portable copies (v0.3.1 and earlier) can still self-update.
-      - name: Attach the installer and exe to the Release (release builds only)
+      # Only the installer is published; every copy (installed or an old
+      # portable one) updates by running it.
+      - name: Attach the installer to the Release (release builds only)
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe" --clobber --repo "${{ github.repository }}"
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/NoDiCE-Setup.exe" --clobber --repo "${{ github.repository }}"
 
       # Merge to main: publish this version automatically, once. A Release
       # made with the workflow's own token doesn't start another build.
@@ -105,7 +100,7 @@ jobs:
             Write-Host "Release $tag already exists -- nothing to publish (bump the version to release)."
             exit 0
           }
-          gh release create $tag "dist/NoDiCE-Setup.exe" "dist/NoDiCE.exe" `
+          gh release create $tag "dist/NoDiCE-Setup.exe" `
             --repo "${{ github.repository }}" --target "${{ github.sha }}" `
             --title "NoDiCE $tag" --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
