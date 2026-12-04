@@ -226,6 +226,21 @@ step it belongs to, in `%LOCALAPPDATA%\NoDiCE\can-logs` (newest 20 kept).
 Settings → **CAN traffic logs** shows them, opens the folder, or turns
 recording off. Send one along when a read or flash fails.
 
+A Flash log has every frame. A whole Read sends millions of frames (a full
+log would be ~380 MB), so a Read log keeps the first 25,000 and the last
+25,000 frames, which covers the setup and whatever happened at the end.
+
+## Read speed (P1 ME9.0)
+
+The ME9 bootloader has no read command, so each byte comes from its
+checksum command (0xB4). The old way asked "set address" + "checksum of one
+byte" for every byte. Since v0.3.8 NoDiCE keeps one address and asks for a
+running checksum, and each byte is the difference of two answers: about one
+request per byte instead of two (and no buffer clear in between). The sum
+can't tell 0x00 from 0xFF in a run, so those bytes are still read the exact
+way. Every 4 KB block is checked against one checksum of the whole block
+from the ECU; a block that doesn't match is read again the old way.
+
 ## Battery voltage
 
 The battery voltage the adapter sees on the OBD port is shown at the bottom of

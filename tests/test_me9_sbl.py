@@ -34,6 +34,10 @@ class FakeMe9Sbl:
                     total = (total & 0xFF) + 1
             self.queue.append(bytes([0x7A, 0xB1, total & 0xFF, 0, 0, 0, 0, 0]))
 
+    def send_many(self, frames, timeout_ms=200):
+        for f in frames:
+            self.send(f, timeout_ms)
+
     def receive_one(self, timeout_ms=1000):
         if self.queue:
             return CanFrame(0x1, self.queue.pop(0), extended=True)

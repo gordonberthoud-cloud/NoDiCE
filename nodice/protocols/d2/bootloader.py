@@ -368,6 +368,133 @@ def _checksum_byte(channel, ecu_id, addr, timeout_ms=3000):
     return None
 
 
+def sbl_sum_add(total, byte):
+    """One step of the ME9 SBL's B4 checksum: 8-bit add with end-around carry.
+
+    From the decoded handler (0x7F906C): s += b; if s > 0xFF: s = (s & 0xFF) + 1.
+    """
+    total += byte
+    if total > 0xFF:
+        total = (total & 0xFF) + 1
+    return total
+
+
+def sbl_sum(data):
+    total = 0
+    for b in data:
+        total = sbl_sum_add(total, b)
+    return total
+
+
+def byte_from_sums(before, after):
+    """The byte that turned running sum `before` into `after`, or None when it
+    could be either 0x00 or 0xFF (the only case the sum can't tell apart)."""
+    d = after - before
+    if d > 0:
+        return d
+    if d < 0:
+        return d + 0xFF
+    return 0 if before == 0 else None
+
+
+FAST_BLOCK = 0x1000     # each block is checked against one whole-block B4 from the ECU
+FAST_WINDOW = 0x100     # re-anchor (0x9C) at least this often, so each B4 sums few bytes
+
+
+def _wait_b1(channel, ecu_id, timeout_ms=1000):
+    for resp in _replies(channel, 20, timeout_ms):
+        if len(resp.data) >= 3 and resp.data[0] == ecu_id and resp.data[1] == 0xB1:
+            return resp.data[2]
+    return None
+
+
+def _b4(channel, ecu_id, end, timeout_ms=1000):
+    """Running sum from the current anchor up to `end` (exclusive)."""
+    channel.send(_frame(ecu_id, [0xB4] + _u32(end)), timeout_ms)
+    return _wait_b1(channel, ecu_id, timeout_ms)
+
+
+def _exact_byte(channel, ecu_id, addr, timeout_ms=1000):
+    """Anchor at addr and sum one byte, sent together in one go.
+
+    The 0x9C echo may never arrive: the SBL has a single transmit buffer and
+    the B1 answer can replace the echo before it goes out. Only B1 matters.
+    """
+    channel.send_many([_frame(ecu_id, [0x9C] + _u32(addr)),
+                       _frame(ecu_id, [0xB4] + _u32(addr + 1))], timeout_ms)
+    return _wait_b1(channel, ecu_id, timeout_ms)
+
+
+def _fast_block(channel, ecu_id, lo, hi):
+    """Read [lo, hi) with running sums; None if the ECU stopped answering."""
+    out = bytearray()
+    anchor, total = None, 0
+    addr = lo
+    while addr < hi:
+        need_anchor = (anchor is None or addr - anchor >= FAST_WINDOW
+                       or (out and out[-1] == 0xFF and total != 0))
+        if not need_anchor:
+            after = _b4(channel, ecu_id, addr + 1)
+            if after is None:
+                return None
+            b = byte_from_sums(total, after)
+            if b is not None:
+                out.append(b)
+                total = after
+                addr += 1
+                continue
+        b = _exact_byte(channel, ecu_id, addr)
+        if b is None:
+            return None
+        out.append(b)
+        anchor, total = addr, b
+        addr += 1
+    return bytes(out)
+
+
+def _block_sum(channel, ecu_id, lo, hi):
+    set_address(channel, ecu_id, lo)
+    return _b4(channel, ecu_id, hi, timeout_ms=3000)
+
+
+def read_memory_fast(channel, ecu_id, start, size, progress_cb=None, should_stop=None,
+                     on_retry=None):
+    """Faster ME9 SBL read: running sums instead of one 0x9C + 0xB4 per byte.
+
+    The B4 command sums from the anchor set by 0x9C up to the end it's given,
+    and leaves the anchor where it is. So one anchor and a B4 per byte gives a
+    running sum, and each byte is the difference of two sums: one request per
+    byte instead of two. The sum can't tell 0x00 from 0xFF in a run, so those
+    bytes (and every byte after an 0xFF) are read exactly, anchoring and
+    summing in one go.
+
+    Every 4 KB block is then checked against one B4 over the whole block. A
+    block that doesn't match, or where the ECU stops answering, is read again
+    with the old one-byte method.
+    """
+    progress_cb = progress_cb or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+    out = bytearray()
+    addr, end = start, start + size
+    channel.clear_rx()
+    while addr < end:
+        if should_stop():
+            break
+        hi = min(addr + FAST_BLOCK, end)
+        data = _fast_block(channel, ecu_id, addr, hi)
+        ok = data is not None and _block_sum(channel, ecu_id, addr, hi) == sbl_sum(data)
+        if not ok:
+            if on_retry:
+                on_retry(f"Block 0x{addr:X}-0x{hi - 1:X} didn't check out; reading it again the slow way")
+            channel.clear_rx()
+            data = read_memory_checksum(channel, ecu_id, addr, hi - addr, None, None, on_retry)
+            channel.clear_rx()
+        out += data
+        progress_cb(len(data))
+        addr = hi
+    return bytes(out)
+
+
 def read_memory_checksum(channel, ecu_id, start, size, progress_cb=None, should_stop=None,
                          on_retry=None):
     """Read memory one byte at a time via the checksum trick.

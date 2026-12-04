@@ -511,15 +511,18 @@ def _wake_buses(conn, on_status):
 
 # Record every CAN frame of each Read / Flash (Settings can turn it off).
 RECORD_TRAFFIC = True
+# A whole read sends millions of frames (~380 MB of log). Reads keep the start
+# and the last frames before the end (or the error); flashes keep everything.
+READ_LOG_FRAMES = 50000
 last_traffic_log = None   # path of the newest one, for the UI to point at
 
 
-def _new_recorder(kind):
+def _new_recorder(kind, max_frames=None):
     global last_traffic_log
     if not RECORD_TRAFFIC:
         return None
     try:
-        rec = TrafficRecorder(kind)
+        rec = TrafficRecorder(kind, max_frames=max_frames)
     except OSError:
         return None          # never let logging stop a read or flash
     last_traffic_log = rec.path
@@ -530,6 +533,10 @@ def _is_me9_sbl(sbl):
     return sbl is not None and sbl.call == p1.ME9_SBL_ADDRESS
 
 
+# ME9 reads use running sums (about half the requests); off = the old one-byte method.
+FAST_READ = True
+
+
 def _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_status):
     """Read with the running SBL, using the read command that SBL has.
 
@@ -537,8 +544,8 @@ def _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_stat
     it reads one byte at a time with set-address (0x9C) + checksum (0xB4).
     """
     if _is_me9_sbl(sbl):
-        return d2.bootloader.read_memory_checksum(can, ecu_addr, start, size, on_progress,
-                                                  should_stop, on_status)
+        reader = d2.bootloader.read_memory_fast if FAST_READ else d2.bootloader.read_memory_checksum
+        return reader(can, ecu_addr, start, size, on_progress, should_stop, on_status)
     return d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
 
 
@@ -581,7 +588,7 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
             problem = p1.me9_sbl_range_problem(lo, hi - lo)
             if problem:
                 raise ValueError(problem)   # before touching the car
-    rec = _new_recorder("Read")
+    rec = _new_recorder("Read", max_frames=READ_LOG_FRAMES)
     on_status = noting(rec, on_status)
     step = _Steps(on_status, (4 if sbl else 3) + len(regions))
     image = bytearray(b"\xFF" * image_size) if image_size else bytearray()
