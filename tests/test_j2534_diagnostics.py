@@ -84,3 +84,13 @@ class DeviceLabel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleDrivers(unittest.TestCase):
+    def test_missing_dll_detected(self):
+        import tempfile
+        real = tempfile.NamedTemporaryFile(suffix=".dll", delete=False).name
+        ok = InstalledDevice(name="A", vendor="V", function_library=real, registry_key="k")
+        gone = InstalledDevice(name="B", vendor="V", function_library=r"C:\nope\gone.dll", registry_key="k")
+        self.assertFalse(ok.missing)
+        self.assertTrue(gone.missing)

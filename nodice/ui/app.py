@@ -29,6 +29,7 @@ from .. import operations
 from .. import fast_ops
 from .. import updater
 from ..platforms import p1
+from ..j2534 import registry as j2534_registry
 from ..platforms import registry as platforms
 from ..a2l import split_index as a2l_split_index
 from .. import power
@@ -1159,9 +1160,18 @@ class NoDiceApp(ctk.CTk):
             saved = self.settings.get("device")
             current = self.device_var.get()
             pick = current if current in labels else (saved if saved in labels else labels[0])
-            self.device_var.set(pick); self._status(f"Found {len(self.devices)} adapter(s).")
+            self.device_var.set(pick); self._status(f"Found {len(self.devices)} adapter(s)." + self._stale_note())
         else:
-            self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh.")
+            self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh."
+                                                  + self._stale_note())
+
+    def _stale_note(self):
+        try:
+            n = len(j2534_registry.stale_devices())
+        except Exception:  # noqa: BLE001
+            return ""
+        return (f" {n} old driver entr{'y' if n == 1 else 'ies'} hidden (driver file deleted; "
+                "remove them with regedit to tidy up).") if n else ""
 
     def _on_detect(self):
         device = self.selected_device()

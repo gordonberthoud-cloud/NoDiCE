@@ -13,6 +13,7 @@ We also read each driver .dll's bitness (32/64) from its file header, so the
 UI can show it and prefer the driver this NoDiCE build can actually load.
 """
 
+import os
 from dataclasses import dataclass
 
 from .dllinfo import dll_bits, process_bits
@@ -46,6 +47,13 @@ class InstalledDevice:
         if self.bits:
             text += f"  ({self.bits}-bit driver)"
         return text
+
+    @property
+    def missing(self):
+        """True when the driver .dll is gone (uninstalled or deleted by hand,
+        but its registry entry was left behind)."""
+        lib = os.path.expandvars(self.function_library or "")
+        return not (lib and os.path.isfile(lib))
 
     @property
     def loadable(self):
@@ -104,11 +112,12 @@ def _value(key, value_name, default):
         return default
 
 
-def list_installed_devices():
+def list_installed_devices(include_missing=False):
     """Return every installed J2534 adapter (both native and WOW6432Node).
 
-    Drivers this build can load come first. Returns an empty list on
-    non-Windows systems or when none are installed.
+    Drivers this build can load come first. Entries whose driver .dll no
+    longer exists are left out unless `include_missing`. Returns an empty
+    list on non-Windows systems or when none are installed.
     """
     if not _HAVE_WINREG:
         return []
@@ -117,4 +126,11 @@ def list_installed_devices():
         for dev in _read_devices_under(root_path):
             # De-duplicate on the driver path.
             seen.setdefault(dev.function_library.lower(), dev)
-    return sorted(seen.values(), key=lambda d: not d.loadable)
+    devs = [d for d in seen.values() if include_missing or not d.missing]
+    return sorted(devs, key=lambda d: not d.loadable)
+
+
+def stale_devices():
+    """Registry entries whose driver .dll is gone."""
+    return [d for d in list_installed_devices(include_missing=True) if d.missing]
+
