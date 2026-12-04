@@ -135,14 +135,15 @@ def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
 
 
 def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
-    """Read VIN: ask the CEM (0x50) for the VIN and vehicle configuration.
+    """Identify: ask the CEM (0x50) for the VIN and vehicle configuration, and
+    the engine ECU (0x7A) for its identification (B9 F0, part numbers).
 
     Read-only. Both requests are from the old tool's D2Messages.cpp
     (requestVIN = B9 FB, requestVehicleConfiguration = B9 FC); it defined them
     but never used them. The VIN is decoded to text and mapped to a platform
     with the old getPlatfromFromVIN() rule; raw bytes are kept for debugging.
     """
-    from .vehicle import decode_vin, platform_from_vin
+    from .vehicle import decode_ecu_ident, decode_vin, describe_vin, platform_from_vin
 
     on_status = on_status or (lambda m: None)
     result = {}
@@ -160,7 +161,20 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
             result["config_raw"] = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
         except Exception as exc:
             result["config_error"] = str(exc)
-    on_status("Read VIN finished.")
+        # Engine ECU identification (part numbers). Read-only, like the VIN.
+        on_status("Asking the engine ECU who it is...")
+        try:
+            raw = d2.request.process(conn.can, d2.messages.ECU.ECM_ME, [0xB9, 0xF0], timeout_ms=1500)
+            result["ecu_raw"] = raw
+            result["ecu_parts"], result["ecu_text"] = decode_ecu_ident(raw)
+        except Exception as exc:
+            result["ecu_error"] = str(exc)
+    if result.get("vin"):
+        result["car"] = describe_vin(result["vin"])
+        # The CEM answered in D2, so a P1 here is the D2 (non-UDS) kind.
+        if result["car"].get("platform"):
+            result["platform"] = result["car"]["platform"]
+    on_status("Identify finished.")
     return result
 
 

@@ -24,9 +24,8 @@ To update, click **Check for Updates** in the app. It downloads the newer
 replaces NoDiCE and starts it again. Your logs, CSVs and `.ecu` files are never
 touched.
 
-The installed copy is a "one-folder" build, so it opens quickly. A portable
-single-file **`NoDiCE.exe`** is also attached to each release if you'd rather
-not install anything; it updates itself in place.
+The installed copy is a "one-folder" build, so it opens quickly. Each release
+has only the installer, `NoDiCE-Setup.exe`.
 
 > **Private repo, one-time key:** because the GitHub project is private, the
 > first time you click **Check for Updates** NoDiCE asks you to paste a GitHub
@@ -47,8 +46,8 @@ MongoosePro's) are 32-bit, and a 64-bit program can't load them. It's built
 automatically on a Windows machine by GitHub Actions
 (`.github/workflows/build-exe.yml`). **Releasing is automatic:** when a change
 is merged into `main` with a new version number in `nodice/__init__.py`, the
-workflow builds once and publishes Release `vX.Y.Z` with `NoDiCE-Setup.exe` and
-`NoDiCE.exe` attached, a few minutes later. Then **Check for Updates** finds it.
+workflow builds once and publishes Release `vX.Y.Z` with `NoDiCE-Setup.exe`
+attached, a few minutes later. Then **Check for Updates** finds it.
 Merging without a version bump builds but publishes nothing. (`NoDiCE.iss` is
 the Inno Setup installer script.)
 
@@ -72,11 +71,15 @@ Connection lists can be sorted A-Z or by most used.
   name) and removes the temp files.
 - Parameters can't be changed while recording.
 
-## Read VIN
+## Identify
 
-**Read VIN** asks the central module (CEM, address 0x50) for the VIN (D2
-request `B9 FB`) and the vehicle configuration (`B9 FC`). Both requests come
-from the old tool's message list. Nothing is written to the car.
+**Identify** asks the central module (CEM, address 0x50) for the VIN (D2
+request `B9 FB`) and the vehicle configuration (`B9 FC`), and the engine ECU
+(0x7A) for its identification (`B9 F0`, part numbers). From the VIN it shows
+make, model, model year and engine (public Volvo VIN tables; a best guess),
+and the platform. With **Auto-select platform** ticked, it sets the Car
+Platform for you. The vehicle configuration is a coded list of the car's
+options that NoDiCE shows raw (not decoded yet). Nothing is written to the car.
 
 ---
 
@@ -125,7 +128,7 @@ Three tabs across the top:
 **Connection** — pick your adapter, choose the **CAN pins** (your MongoosePro
 has two CAN channels; if a function finds nothing, switch this), and the **ECU**
 (defaults to the engine ECM 0x7A). *Detect Adapter* confirms the adapter works;
-*Read VIN* asks the CEM for the VIN and vehicle configuration (read-only).
+*Identify* shows the VIN, model, engine, engine ECU part numbers and platform (read-only).
 
 **Flasher** — one page, Read and Flash side by side:
 - **Read (backup)** — pick an area: *Whole flash* (both areas the bootloader can

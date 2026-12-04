@@ -365,7 +365,11 @@ class NoDiceApp(ctk.CTk):
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=18)
         ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
-        ctk.CTkButton(brow, text="Read VIN", command=self._on_identify).pack(side="left", padx=8)
+        ctk.CTkButton(brow, text="\U0001f50d  Identify", command=self._on_identify).pack(side="left", padx=8)
+        self.auto_platform_var = tk.BooleanVar(value=self.settings.get("auto_platform") is not False)
+        ctk.CTkCheckBox(brow, text="Auto-select platform", variable=self.auto_platform_var,
+                        command=lambda: self._remember("auto_platform", bool(self.auto_platform_var.get()))
+                        ).pack(side="left", padx=8)
 
         self.conn_log = self._log_box(f)
 
@@ -1117,28 +1121,64 @@ class NoDiceApp(ctk.CTk):
         self._log(self.conn_log, f"  NoDiCE: v{__version__}, {process_bits()}-bit")
 
     def _on_identify(self):
-        """Read VIN (read-only): asks the CEM for the VIN + vehicle config."""
+        """Identify (read-only): VIN, car, engine ECU part numbers, platform."""
         device = self.selected_device(); pins = self.selected_pins()
         if device is None:
             self._status("No adapter selected."); return
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         def work():
             res = operations.read_identity(device, pins, self._cb_status())
+            out = lambda t: self._post("log", ("conn", t))
+            car = res.get("car") or {}
+            out("  ---------------- Identify ----------------")
             if res.get("vin"):
-                plat = res.get("platform")
-                self._post("log", ("conn", f"  VIN: {res['vin']}" + (f"   (platform {plat})" if plat else "")))
+                out(f"  VIN:        {res['vin']}")
+                out(f"  Make:       {car.get('make') or 'unknown'}")
+                year = f"{car['year']} " if car.get("year") else ""
+                body = f"  ({car['body']})" if car.get("body") else ""
+                out(f"  Model:      {year}{car.get('model') or 'unknown'}{body}")
+                eng = car.get("engine") or f"unknown (code {car.get('engine_code')})"
+                out(f"  Engine:     {eng}")
             elif "vin_raw" in res:
-                self._post("log", ("conn", "  VIN reply (couldn't find a VIN in it): " + hexs(res["vin_raw"])))
-            if "vin_error" in res:
-                self._post("log", ("conn", f"  VIN: no answer -- {res['vin_error']}"))
+                out("  VIN:        the CEM answered, but no VIN was in it: " + hexs(res["vin_raw"]))
+            else:
+                out(f"  VIN:        no answer -- {res.get('vin_error')}")
+            if "ecu_raw" in res:
+                ecu = ("engine ECU at 0x7A answered (Bosch ME9.0 is what this engine uses)" if car.get("me9")
+                       else "engine ECU at 0x7A answered")
+                out(f"  ECU:        {ecu}")
+                parts = res.get("ecu_parts") or []
+                out("  ECU part / software numbers: " + (", ".join(parts) if parts else "none found in the reply"))
+                if res.get("ecu_text"):
+                    out(f"  ECU text:   {res['ecu_text']}")
+                out("  ECU reply (raw): " + hexs(res["ecu_raw"]))
+            else:
+                out(f"  ECU:        no answer at 0x7A -- {res.get('ecu_error')}")
+            plat = res.get("platform")
+            out(f"  Platform:   {plat or 'not sure'}" + ("  (D2, not UDS: the CEM answered in D2)" if plat == "P1" else ""))
             if "config_raw" in res:
-                self._post("log", ("conn", "  vehicle config (raw): " + hexs(res["config_raw"])))
-            if "config_error" in res:
-                self._post("log", ("conn", f"  vehicle config: no answer -- {res['config_error']}"))
-            if "vin_error" in res and "config_error" in res:
-                self._post("log", ("conn", "  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)"))
-        if self._run(work, log="conn"):
-            self._log(self.conn_log, f"Read VIN via {device.name} (asks the central module, read-only) ...")
+                out("  Vehicle configuration (raw, from the CEM; not decoded yet): " + hexs(res["config_raw"]))
+            if "vin_error" in res and "ecu_error" in res:
+                out("  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)")
+            self._post("identified", res)
+        # car=False: works whatever platform is selected (that's what it's for).
+        if self._run(work, log="conn", car=False):
+            self._log(self.conn_log, f"Identify via {device.name} (read-only: asks the central module and engine ECU) ...")
+
+    def _on_identified(self, res):
+        plat = res.get("platform")
+        car = res.get("car") or {}
+        what = " ".join(x for x in (str(car.get("year") or ""), car.get("model") or "") if x).strip()
+        if plat and self.auto_platform_var.get() and plat in platforms.PLATFORMS:
+            if self.platform_var.get() != plat:
+                self.platform_var.set(plat)
+                self._status(f"Identified {what or 'the car'}: platform set to {plat}.")
+            else:
+                self._status(f"Identified {what or 'the car'}: platform {plat} (already selected).")
+        elif plat:
+            self._status(f"Identified {what or 'the car'}: suggested platform {plat}.")
+        elif res.get("vin"):
+            self._status("Identified the VIN, but couldn't tell the platform from it.")
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
@@ -2143,6 +2183,8 @@ class NoDiceApp(ctk.CTk):
                             self.progress.stop()
                             self.progress.configure(mode="determinate")
                         self.progress.set(min(1.0, payload / self._progress_max))
+                elif kind == "identified":
+                    self._on_identified(payload)
                 elif kind == "values":
                     self._apply_values(payload)
                 elif kind == "logger_ended":
