@@ -213,6 +213,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
         self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
+        self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
         self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
@@ -225,6 +226,9 @@ class NoDiceApp(ctk.CTk):
         self._build_flasher()
         self._build_logger()
         self._build_checksum()
+        from .canbus_page import CanBusPage
+        self.canbus = CanBusPage(self._view, self)
+        self.frames["canbus"] = self.canbus
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -352,7 +356,18 @@ class NoDiceApp(ctk.CTk):
         if self.settings.get("sort") == SORT_USED:
             self._apply_sort()
 
+    def _can_tab_connected(self):
+        """The CAN tab holds the adapter open; say so instead of failing."""
+        if getattr(self, "canbus", None) is not None and self.canbus.connected:
+            messagebox.showinfo("CAN tab is connected", parent=self,
+                                message="The CAN tab is using the adapter right now.\n\n"
+                                        "Disconnect it on the CAN page, then try again.")
+            return True
+        return False
+
     def _on_close(self):
+        if getattr(self, "canbus", None) is not None:
+            self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
         self.settings.set("pins", self.pins_var.get())
         self.settings.set("ecu", self.ecu_var.get())
@@ -449,7 +464,7 @@ class NoDiceApp(ctk.CTk):
 
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
-        f = ctk.CTkFrame(self._view, corner_radius=12)
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)   # grows as sections are added
         self.frames["settings"] = f
         ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
@@ -820,6 +835,8 @@ class NoDiceApp(ctk.CTk):
             self._status("Busy -- wait for the current action to finish."); return False
         if self.selected_device() is None:
             self._status("No adapter selected (Connection tab → Refresh)."); return False
+        if self._can_tab_connected():
+            return False
         if self._connected:
             # The Logger holds the adapter open; a second open fails instantly.
             messagebox.showinfo("Logger is connected", parent=self,
@@ -1311,6 +1328,8 @@ class NoDiceApp(ctk.CTk):
             self._status("Load/enable some parameters first."); return
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
+        if self._can_tab_connected():
+            return
         self._count_use()
         self._logger_stop.clear()
         self._connected = True

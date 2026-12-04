@@ -301,6 +301,44 @@ class Porter:
                     break
         return False
 
+    # -- cache: a pair of binaries is cross-referenced once ------------------------
+    CACHE_VERSION = 1
+
+    def cache_key(self, addresses):
+        import hashlib
+        h = hashlib.sha256()
+        for part in (self.master.data, self.target.data,
+                     repr(sorted(self.confirmed.items())).encode(),
+                     repr(list(addresses)).encode(), str(self.CACHE_VERSION).encode()):
+            h.update(hashlib.sha256(part).digest())
+        return h.hexdigest()[:32]
+
+    def save_cache(self, folder, addresses):
+        import json
+        import os
+        os.makedirs(folder, exist_ok=True)
+        rows = {f"{a:X}": dict(r, candidates=[list(c) for c in r["candidates"]])
+                for a, r in self._cache.items()}
+        path = os.path.join(folder, self.cache_key(addresses) + ".json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(rows, fh)
+        return path
+
+    def load_cache(self, folder, addresses):
+        """True if this exact pair (same files, same proven list, same labels) was done before."""
+        import json
+        import os
+        path = os.path.join(folder, self.cache_key(addresses) + ".json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                rows = json.load(fh)
+        except (OSError, ValueError):
+            return False
+        self._cache = {int(k, 16): dict(v, candidates=[tuple(c) for c in v.get("candidates", [])])
+                       for k, v in rows.items()}
+        self.prepared = True
+        return True
+
     def _drop_context_clashes(self, known):
         """Two labels can't live at one address. A context-only placement
         that clashes with another label's answer is dropped (if two context

@@ -58,6 +58,11 @@ def can_log_dir():
     return os.path.join(local_data_dir(), "can-logs")
 
 
+def xref_cache_dir():
+    """Cross-reference results, one file per pair of binaries (rebuilt only if they change)."""
+    return os.path.join(local_data_dir(), "xref-cache")
+
+
 def default_datalog_folder():
     return os.path.join(_home(), "Documents", APP, "Logs")
 

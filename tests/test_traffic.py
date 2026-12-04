@@ -62,3 +62,14 @@ class Traffic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrameText(unittest.TestCase):
+    def test_parse(self):
+        from nodice.operations import parse_frame_text
+        self.assertEqual(parse_frame_text("0x000FFFFE", "7A 9C 00 02"), (0xFFFFE, bytes([0x7A, 0x9C, 0, 2])))
+        self.assertEqual(parse_frame_text("7e0", "021003"), (0x7E0, bytes([2, 0x10, 3])))
+        self.assertEqual(parse_frame_text("123", ""), (0x123, b""))
+        for bad in (("", "00"), ("zz", "00"), ("123", "1 2 3 4 5 6 7 8 9"), ("123", "0g"), ("2FFFFFFF", "")):
+            with self.assertRaises(ValueError):
+                parse_frame_text(*bad)

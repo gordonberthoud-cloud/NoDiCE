@@ -21,6 +21,7 @@ import csv
 import os
 import time
 
+from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
 from . import checksums, j2534
 from .platforms import p1
@@ -167,6 +168,111 @@ def test_connection(device, pins=p1.PINS_DEFAULT, on_status=None):
             return {"ok": True, "vin_raw": vin}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# CAN tab: watch the bus and send your own frames
+# ---------------------------------------------------------------------------
+
+def parse_frame_text(id_text, data_text):
+    """('7E0', '02 10 03') -> (can_id, bytes). Raises ValueError in plain words."""
+    t = id_text.strip().lower().removeprefix("0x")
+    if not t:
+        raise ValueError("Type a CAN ID (hex), e.g. 000FFFFE.")
+    try:
+        can_id = int(t, 16)
+    except ValueError:
+        raise ValueError(f"'{id_text}' isn't a hex CAN ID.") from None
+    if can_id > 0x1FFFFFFF:
+        raise ValueError("A CAN ID is at most 1FFFFFFF (29 bits).")
+    raw = data_text.replace(",", " ").replace("0x", " ").replace("0X", " ").split()
+    if len(raw) == 1 and len(raw[0]) > 2:          # '7A9C0002' typed without spaces
+        if len(raw[0]) % 2:
+            raise ValueError("Data has an odd number of hex digits.")
+        raw = [raw[0][i:i + 2] for i in range(0, len(raw[0]), 2)]
+    try:
+        data = bytes(int(b, 16) for b in raw)
+    except ValueError:
+        raise ValueError("Data must be hex bytes, e.g. 7A 9C 00 02.") from None
+    if len(data) > 8:
+        raise ValueError(f"A CAN frame holds at most 8 data bytes (you typed {len(data)}).")
+    return can_id, data
+
+
+class BusSession:
+    """Holds the adapter open: receives every frame on HS (and MS when the
+    pins allow) and sends what's queued. All calls except run() are thread-safe."""
+
+    def __init__(self, device, pins=p1.PINS_DEFAULT, with_ms=True):
+        import queue as _queue
+        self.device, self.pins, self.with_ms = device, pins, with_ms
+        self._out = _queue.Queue()
+        self._repeat = {}          # key -> [period_s, next_t, bus, frame]
+        self.ms_error = None
+
+    def send(self, can_id, data, extended=True, bus="HS"):
+        self._out.put(("once", bus, CanFrame(can_id, data, extended)))
+
+    def repeat(self, key, can_id, data, period_ms, extended=True, bus="HS"):
+        self._out.put(("repeat", key, bus, CanFrame(can_id, data, extended), max(1, period_ms) / 1000.0))
+
+    def stop_repeat(self, key=None):
+        self._out.put(("stop", key))
+
+    def run(self, on_frames, should_stop, on_status=None):
+        """on_frames([(t, bus, 'RX'|'TX', can_id, data, extended)]) is called in batches."""
+        import queue as _queue
+        on_status = on_status or (lambda m: None)
+        with D2Connection(self.device, self.pins, pass_all=True, with_ms=self.with_ms) as conn:
+            self.ms_error = conn.ms_error
+            buses = {"HS": conn.can}
+            if conn.ms is not None:
+                buses["MS"] = conn.ms
+            on_status("Connected: " + " + ".join(buses) + " bus" + ("es" if len(buses) > 1 else "")
+                      + (f" (MS not opened: {conn.ms_error})" if conn.ms_error and self.with_ms else ""))
+            t0 = time.perf_counter()
+            while not should_stop():
+                batch = []
+                now = time.perf_counter()
+                while True:
+                    try:
+                        job = self._out.get_nowait()
+                    except _queue.Empty:
+                        break
+                    if job[0] == "once":
+                        self._tx(buses, job[1], job[2], batch, t0, on_status)
+                    elif job[0] == "repeat":
+                        _k, key, bus, frame, period = job
+                        self._repeat[key] = [period, now, bus, frame]
+                    elif job[0] == "stop":
+                        if job[1] is None:
+                            self._repeat.clear()
+                        else:
+                            self._repeat.pop(job[1], None)
+                for rep in self._repeat.values():
+                    if now >= rep[1]:
+                        self._tx(buses, rep[2], rep[3], batch, t0, on_status)
+                        rep[1] = max(rep[1] + rep[0], now)
+                wait = 5 if self._repeat else 20
+                for name, ch in buses.items():
+                    for f in ch.receive(max_frames=64, timeout_ms=wait if name == "HS" else 0):
+                        batch.append((time.perf_counter() - t0, name, "RX", f.can_id, f.data, f.extended))
+                if batch:
+                    on_frames(batch)
+            on_status("Disconnected.")
+
+    @staticmethod
+    def _tx(buses, bus, frame, batch, t0, on_status):
+        ch = buses.get(bus)
+        if ch is None:
+            on_status(f"Can't send on {bus}: that bus isn't open.")
+            return
+        try:
+            ch.send(frame)
+        except Exception as exc:  # shown, but the session keeps listening
+            on_status(f"Send failed: {exc}")
+            return
+        batch.append((time.perf_counter() - t0, bus, "TX", frame.can_id, frame.data, frame.extended))
 
 
 # ---------------------------------------------------------------------------

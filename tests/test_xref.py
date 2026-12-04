@@ -104,6 +104,26 @@ class Proven(unittest.TestCase):
         self.assertEqual(bad, ["nonsense"])
 
 
+class Cache(unittest.TestCase):
+    def test_second_porter_loads_instead_of_rebuilding(self):
+        import tempfile
+        mv = {"nmot_w": 0x7FB79E, "rl_w": 0x7FBC6C, "tmot": 0x804576}
+        tv = {"nmot_w": 0x7FB3BC, "rl_w": 0x7FB992, "tmot": 0x804451}
+        master = xref.Binary(build(0x7FFFF0, mv, 0))
+        target = xref.Binary(build(0x7FFFF0, tv, 37))
+        known = sorted(mv.values())
+        folder = tempfile.mkdtemp()
+        p1 = xref.Porter(master, target)
+        self.assertFalse(p1.load_cache(folder, known))
+        p1.prepare(known)
+        p1.save_cache(folder, known)
+        p2 = xref.Porter(master, target)
+        self.assertTrue(p2.load_cache(folder, known))
+        for a in known:
+            self.assertEqual(p2.port(a, known)["address"], p1.port(a, known)["address"])
+        self.assertFalse(xref.Porter(master, target, {0x7FB79E: 0x7FB3BC}).load_cache(folder, known))
+
+
 class BaseOffset(unittest.TestCase):
     def test_struct_field_through_address_of(self):
         lbz = lambda rd, ra, d: (34 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)

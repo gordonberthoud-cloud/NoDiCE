@@ -10,6 +10,7 @@ import customtkinter as ctk
 from .. import a2l as a2l_mod
 from .. import xref
 from ..xref import parse_proven
+from ..paths import xref_cache_dir
 from .icon import apply_popup_icon
 
 COLS = ("name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
@@ -57,7 +58,13 @@ class ProvenDialog(ctk.CTkToplevel):
 
         def work():
             try:
+                if porter.load_cache(xref_cache_dir(), known):
+                    return
                 porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
+                try:
+                    porter.save_cache(xref_cache_dir(), known)
+                except OSError:
+                    pass
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 state["error"] = exc
             state["done"] = True
@@ -186,6 +193,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._refresh_labels()
         self._search()
         entry.focus_set()
+        self.after(150, self._reload_last)
 
     # -- loading ----------------------------------------------------------------
     def _open(self, **kw):
@@ -204,14 +212,33 @@ class A2LPicker(ctk.CTkToplevel):
         self._msg.configure(text=text)
         self.update_idletasks()
 
-    def _load_a2l(self):
-        path = self._open(filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
+    def _remember_path(self, key, path):
+        st = self._settings()
+        if st is not None:
+            st.set(key, path)
+            st.save()
+
+    def _reload_last(self):
+        """Open the A2L and binaries used last time, so they needn't be picked again."""
+        st = self._settings()
+        if st is None:
+            return
+        if self._st.a2l is None and os.path.isfile(st.get("xref_a2l") or ""):
+            self._load_a2l(st.get("xref_a2l"))
+        for attr in ("master", "target"):
+            path = st.get("xref_" + attr) or ""
+            if getattr(self._st, attr) is None and os.path.isfile(path):
+                self._load_bin(attr, path)
+
+    def _load_a2l(self, path=None):
+        path = path or self._open(filetypes=[("A2L", "*.a2l"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the A2L (a few seconds for a big one)…")
         try:
             self._st.a2l = a2l_mod.load(path)
             self._st.a2l_path = path
+            self._remember_path("xref_a2l", path)
         except Exception as exc:  # noqa: BLE001 - shown to the user
             self._busy(f"Couldn't read that A2L: {exc}")
             return
@@ -219,8 +246,8 @@ class A2LPicker(ctk.CTkToplevel):
         self._refresh_labels()
         self._search()
 
-    def _load_bin(self, attr):
-        path = self._open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
+    def _load_bin(self, attr, path=None):
+        path = path or self._open(filetypes=[("Binary", "*.bin *.bdc *.m01 *.ori"), ("All files", "*.*")])
         if not path:
             return
         self._busy("Reading the binary…")
@@ -229,6 +256,7 @@ class A2LPicker(ctk.CTkToplevel):
                 data = fh.read()
             setattr(self._st, attr, xref.Binary(data))
             setattr(self._st, attr + "_path", path)
+            self._remember_path("xref_" + attr, path)
         except Exception as exc:  # noqa: BLE001
             self._busy(f"Couldn't read that binary: {exc}")
             return
@@ -367,7 +395,13 @@ class A2LPicker(ctk.CTkToplevel):
 
         def work():
             try:
+                if porter.load_cache(xref_cache_dir(), known):
+                    return
                 porter.prepare(known, lambda m: state.update(msg=m + " (about 30 s, once)"))
+                try:
+                    porter.save_cache(xref_cache_dir(), known)
+                except OSError:
+                    pass
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 state["error"] = exc
             state["done"] = True
