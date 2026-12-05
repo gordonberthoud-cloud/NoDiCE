@@ -10,7 +10,6 @@ Operations map 1:1 to the buttons in the window:
     LoggerSession                         -> Logger
     dump_memory                           -> Flasher (Read)
     flash_firmware                        -> Flasher (Flash)  [auto-backup + write]
-    pin_crack                             -> Flasher (PIN)
 
 Read-type operations cannot harm the ECU. flash_firmware WRITES; it takes a
 full backup of the target regions first and expects the UI to have confirmed.
@@ -908,25 +907,3 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         if rec is not None:
             rec.close()
     return {"written": True, "backup": out_backup_path, "bytes": total}
-
-
-# ---------------------------------------------------------------------------
-# PIN crack (D2) -- honest status
-# ---------------------------------------------------------------------------
-
-def pin_crack(device, pins=p1.PINS_DEFAULT, downward=False, on_status=None, should_stop=None):
-    """D2 PIN cracking.
-
-    The original tool's D2 PIN step was a stub (its tryPin always returned
-    false) -- D2 doesn't use the standard UDS security-access, so PIN cracking
-    needs per-ECU bootloader work. We surface that honestly rather than pretend
-    to run. We'll implement the real sequence once we've captured the ECM's
-    auth exchange from Gordon's car.
-    """
-    on_status = on_status or (lambda m: None)
-    on_status(
-        "PIN extraction isn't available on P1 (D2) cars yet. The old tool's D2 "
-        "version never sent anything, so it only ever timed out. No PIN is needed "
-        "to read, log or flash the engine ECU."
-    )
-    return {"implemented": False}

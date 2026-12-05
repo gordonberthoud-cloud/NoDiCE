@@ -110,22 +110,6 @@ def _set_windows_app_id():
         pass
 
 
-PIN_STATUS_TEXT = (
-    "What it would do: find a module's security PIN by trying codes one after another.\n\n"
-    "Why it's switched off: P1 cars talk \"D2\", which has no standard way to send a PIN. "
-    "The old VolvoTools CLI never actually built this for D2. Its PIN step sent nothing and "
-    "always answered \"wrong\", so on a P1 every attempt just waited out a 30-second timeout, "
-    "whatever address you picked. Only its version for newer (UDS) Volvos was real.\n\n"
-    "Good to know:\n"
-    "  \u2022  You don't need a PIN to read, log or flash the engine ECU on a P1. Your reads "
-    "already worked without one.\n"
-    "  \u2022  On these cars the immobiliser PIN normally lives in the CEM (central module), "
-    "not the engine ECU.\n\n"
-    "To build it for real we'd need a capture of a working PIN exchange from a dealer tool "
-    "(VIDA/DiCE) on your car. Until then this button stays off so it can't waste your time."
-)
-
-
 class NoDiceApp(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -250,6 +234,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
         self._nav["dtc"] = self._nav_btn(sb, "\U0001f6a8  DTCs", lambda: self._show("dtc"))
         self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
+        self._nav["pin"] = self._nav_btn(sb, "\U0001f510  PIN", lambda: self._show("pin"))
         self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
@@ -269,6 +254,7 @@ class NoDiceApp(ctk.CTk):
         self._build_flasher()
         self._build_logger()
         self._build_checksum()
+        self._build_pin()
         from .canbus_page import CanBusPage
         self.canbus = CanBusPage(self._view, self)
         self.frames["canbus"] = self.canbus
@@ -585,6 +571,49 @@ class NoDiceApp(ctk.CTk):
         self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
         self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
 
+    def _build_pin(self):
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)
+        self.frames["pin"] = f
+
+        def head(t):
+            ctk.CTkLabel(f, text=t, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+
+        def body(t):
+            ctk.CTkLabel(f, text=t, text_color="gray60", wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
+
+        def bullet(t):
+            ctk.CTkLabel(f, text="  \u2022  " + t, text_color="gray60", wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
+
+        ctk.CTkLabel(f, text="PIN / Security", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
+        body("Where a security PIN is and isn't needed on your car.")
+
+        head("You don't need a PIN for engine work")
+        body("Reading, logging and flashing the engine ECU (ME9.0) need no PIN on a P1. That is why Read and "
+             "Flash already work. A PIN only gates writing settings into other modules.")
+
+        head("Why the engine ECU has no PIN to crack")
+        body("Your car speaks the older \"D2\" protocol, which has no seed-and-key login -- there is no "
+             "\"request seed\" or \"send key\" command to attack. The old VolvoTools D2 PIN step was an empty "
+             "placeholder for exactly this reason, so it only ever timed out. Only its version for newer (UDS) "
+             "Volvos was real, and your car is not one.")
+
+        head("When a PIN does matter: CEM config")
+        body("A PIN is only needed to WRITE configuration into the CEM (central module) -- tire size, market "
+             "region, options. Reading the CEM (VIN, current config) needs no PIN.")
+
+        head("Getting a P1 CEM PIN")
+        bullet("OBD timing crack -- a dedicated board at the OBD port recovers the 6-byte PIN in about 10-20 "
+               "minutes (open-source vtl cracker; it covers P1 cars like your V50).")
+        bullet("Bench read -- remove the CEM, read its memory chip, and extract the PIN from the dump (usually "
+               "a paid service).")
+        bullet("VIDA capture -- sniff the PIN while genuine Volvo VIDA uploads software.")
+
+        head("Can NoDiCE crack the CEM PIN with your Mongoose?")
+        body("Probably not reliably. The timing crack needs microsecond-precise timing on the wire, and a "
+             "J2534 USB adapter like your Mongoose adds jitter that tends to swamp the signal. A dedicated "
+             "~$30 board is the dependable route. Whether the Mongoose's own timestamps are good enough is "
+             "still being looked into.")
+
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
         f = ctk.CTkScrollableFrame(self._view, corner_radius=12)   # grows as sections are added
@@ -772,11 +801,10 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(a2, text="Base address (for .bin):", width=190, anchor="w").pack(side="left")
         self.flash_base = ctk.CTkEntry(a2, width=110); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
         ctk.CTkLabel(self._adv, text="Leave these empty / 0x0 for the engine ECU: NoDiCE uses its built-in P1 ME9.0 "
-                     "bootloader. PIN extraction isn't available on P1 cars: the old tool's D2 version never "
-                     "sent anything, and no PIN is needed to read, log or flash the engine ECU.",
+                     "bootloader. No PIN is needed to read, log or flash the engine ECU on a P1 -- see the PIN "
+                     "page for why, and where a PIN does matter.",
                      text_color="gray60", wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
         self._adv_open = False
-        self.pin_down = tk.BooleanVar(value=False)
 
         self.flasher_log = self._log_box(f)
         self._flash_start_choices = []
@@ -1284,9 +1312,6 @@ class NoDiceApp(ctk.CTk):
                 self._post("log", ("flasher", "  (If nothing replies, try the other CAN pins on Connection.)"))
         self._run(work)
 
-    def _on_pin(self):
-        d, p = self.selected_device(), self.selected_pins()
-        self._run(lambda: operations.pin_crack(d, p, self.pin_down.get(), self._cb_status(), self.stop_flag.is_set))
 
     def _on_read(self):
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
