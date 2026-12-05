@@ -12,6 +12,7 @@ asks for confirmation + auto-backup first.
 
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -72,14 +73,15 @@ def merge_csv_files(sources, dest):
             if not os.path.exists(src):
                 continue
             with open(src, newline="", encoding="utf-8") as inp:
-                for j, line in enumerate(inp):
-                    if j == 0:
-                        if not first and line == header:
-                            continue
-                        if not first:
-                            out.write("\n")    # parameters changed: new header block
-                        header = line
+                line = inp.readline()
+                if not line:
+                    continue                    # empty session file
+                if first or line != header:
+                    if not first:
+                        out.write("\n")        # parameters changed: new header block
+                    header = line
                     out.write(line)
+                shutil.copyfileobj(inp, out, 1 << 20)   # the rest in 1 MB blocks
             first = False
 
 
@@ -921,8 +923,10 @@ class NoDiceApp(ctk.CTk):
                                       font=ctk.CTkFont(size=17, weight="bold"),
                                       command=self._toggle_logging)
         self._log_btn.pack(side="left")
-        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
-                      command=self._save_log).pack(side="left", padx=10)
+        self._save_log_btn = ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
+                                           command=self._save_log)
+        self._save_log_btn.pack(side="left", padx=10)
+        self._saving_log = False
         info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
         self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color=("gray40", "gray55"), anchor="e")
         self._log_status.pack(anchor="e")
@@ -2109,6 +2113,9 @@ class NoDiceApp(ctk.CTk):
         return f"Datalog_{max(highest + 1, self._log_save_counter):03d}"
 
     def _start_logging(self):
+        if getattr(self, "_saving_log", False):
+            self._status("Still saving the last log: one moment.")
+            return
         if self._recording:
             messagebox.showinfo("Already recording", parent=self, message="Logging is already running.")
             return
@@ -2197,17 +2204,34 @@ class NoDiceApp(ctk.CTk):
                                             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
         if not path:
             return
-        try:
-            merge_csv_files(sessions, path)
-        except Exception as exc:
-            messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{exc}")
+        # Joining an hour of logging can be tens of MB: do it on a worker
+        # thread so the window keeps responding (it froze for a while before).
+        self._saving_log = True
+        self._save_log_btn.configure(state="disabled", text="Saving…")
+        self._log_status.configure(text=f"Saving {os.path.basename(path)}…")
+
+        def work():
+            try:
+                merge_csv_files(sessions, path)
+                self._post("log_saved", {"path": path, "sessions": sessions})
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                self._post("log_saved", {"path": path, "error": str(exc)})
+        threading.Thread(target=work, daemon=True).start()
+
+    def _log_saved(self, res):
+        self._saving_log = False
+        self._save_log_btn.configure(state="normal", text="\U0001f4be  Save Log…")
+        path = res["path"]
+        if "error" in res:
+            self._update_log_status()
+            messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{res['error']}")
             return
-        for f in sessions:
+        for f in res["sessions"]:
             try:
                 os.remove(f)
             except OSError:
                 pass
-        self._log_temp_files = []
+        self._log_temp_files = [f for f in self._log_temp_files if f not in res["sessions"]]
         self._log_session_n = 0
         self._log_save_counter += 1
         self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color=("#2e7d32", "#4CAF50"))
@@ -2435,6 +2459,8 @@ class NoDiceApp(ctk.CTk):
                         self._logger_disconnected()
                 elif kind == "update_result":
                     self._handle_update_result(payload)
+                elif kind == "log_saved":
+                    self._log_saved(payload)
                 elif kind == "update_applied":
                     self._handle_update_applied(payload)
                 elif kind == "vbatt":
