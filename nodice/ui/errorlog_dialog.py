@@ -21,7 +21,7 @@ class ErrorLogDialog(ctk.CTkToplevel):
         self._path, self._folder = log_path, folder
 
         ctk.CTkLabel(self, text=f"Saved at: {log_path}", anchor="w",
-                     text_color="gray65").pack(fill="x", padx=14, pady=(12, 4))
+                     text_color=("gray35", "gray65")).pack(fill="x", padx=14, pady=(12, 4))
         self._box = ctk.CTkTextbox(self, font=ctk.CTkFont(family="Consolas", size=12), wrap="none")
         self._box.pack(fill="both", expand=True, padx=14, pady=4)
 
@@ -34,7 +34,7 @@ class ErrorLogDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="↻  Refresh", width=100, command=self._load).pack(side="left", padx=6)
         ctk.CTkButton(row, text="\U0001f5d1  Clear log", width=110, fg_color="#a33", hover_color="#c44",
                       command=self._clear).pack(side="left", padx=6)
-        ctk.CTkButton(row, text="Close", width=90, fg_color="gray40",
+        ctk.CTkButton(row, text="Close", width=90, fg_color=("gray55", "gray40"),
                       command=self.destroy).pack(side="right")
         self._load()
         self.after(50, self.lift)

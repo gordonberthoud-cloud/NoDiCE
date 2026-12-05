@@ -29,7 +29,7 @@ class DtcPage(ctk.CTkFrame):
             anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(self, text="Reads the engine ECU's fault codes, the freeze frame (the snapshot saved when a "
                                 "code set) and the emissions readiness monitors. Ignition ON; reading changes nothing.",
-                     text_color="gray60", wraplength=950, justify="left").pack(anchor="w", padx=18)
+                     text_color=("gray38", "gray60"), wraplength=950, justify="left").pack(anchor="w", padx=18)
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=18, pady=(10, 4))
@@ -166,7 +166,7 @@ class DtcPage(ctk.CTkFrame):
         rd = res.get("readiness")
         if rd:
             self._mil.configure(text=("⚠  Check-engine light ON" if rd["mil"] else "✔  Check-engine light off"),
-                                text_color="#e5a50a" if rd["mil"] else "#4CAF50")
+                                text_color=("#9a6700", "#e5a50a") if rd["mil"] else ("#2e7d32", "#4CAF50"))
             lines = [f"Codes the ECU reports: {rd['count']}", ""]
             unused = []
             for name, sup, ready in rd["monitors"]:

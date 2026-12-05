@@ -48,7 +48,7 @@ class ProvenDialog(ctk.CTkToplevel):
         self._box.insert("1.0", text)
         row = ctk.CTkFrame(self, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=(4, 12))
-        ctk.CTkButton(row, text="Cancel", width=90, fg_color="gray40", command=self.destroy).pack(side="right")
+        ctk.CTkButton(row, text="Cancel", width=90, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="right")
         ctk.CTkButton(row, text="Save", width=90, command=self._save).pack(side="right", padx=8)
 
     def _save(self):
@@ -83,7 +83,7 @@ class ArrayDialog(ctk.CTkToplevel):
             hint += (f"\n\nBosch counts per-cylinder values in firing order ({order} assumed), so each "
                      "box shows the physical cylinder too. The cylinder is added to each row's description.")
         ctk.CTkLabel(self, text=hint, wraplength=470, justify="left", anchor="w",
-                     text_color="gray70").pack(fill="x", padx=18)
+                     text_color=("gray30", "gray70")).pack(fill="x", padx=18)
         grid = ctk.CTkFrame(self, fg_color="transparent")
         grid.pack(fill="x", padx=18, pady=10)
         self._vars = []
@@ -96,14 +96,14 @@ class ArrayDialog(ctk.CTkToplevel):
                             width=110).grid(
                 row=i // cols, column=i % cols, sticky="w", padx=4, pady=3)
         if n > 64:
-            ctk.CTkLabel(self, text=f"(only the first 64 of {n} are offered)", text_color="gray60").pack(anchor="w", padx=18)
+            ctk.CTkLabel(self, text=f"(only the first 64 of {n} are offered)", text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
         row = ctk.CTkFrame(self, fg_color="transparent")
         row.pack(fill="x", padx=18, pady=(4, 14))
         ctk.CTkButton(row, text="Add ticked", width=120, command=self._ok).pack(side="right")
-        ctk.CTkButton(row, text="Cancel", width=90, fg_color="gray40", command=self.destroy).pack(side="right", padx=8)
-        ctk.CTkButton(row, text="All", width=60, fg_color="gray35",
+        ctk.CTkButton(row, text="Cancel", width=90, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="right", padx=8)
+        ctk.CTkButton(row, text="All", width=60, fg_color=("gray52", "gray35"),
                       command=lambda: [v.set(True) for v in self._vars]).pack(side="left")
-        ctk.CTkButton(row, text="None", width=60, fg_color="gray35",
+        ctk.CTkButton(row, text="None", width=60, fg_color=("gray52", "gray35"),
                       command=lambda: [v.set(False) for v in self._vars]).pack(side="left", padx=6)
 
     def _ok(self):
@@ -141,7 +141,7 @@ class ShareDialog(ctk.CTkToplevel):
         row.pack(fill="x", padx=18, pady=(0, 14))
         ctk.CTkButton(row, text="Share and continue", width=170,
                       command=lambda: self._done("share")).pack(side="right")
-        ctk.CTkButton(row, text="Continue without sharing", width=190, fg_color="gray40",
+        ctk.CTkButton(row, text="Continue without sharing", width=190, fg_color=("gray55", "gray40"),
                       command=lambda: self._done("skip")).pack(side="right", padx=8)
 
     def _done(self, choice):
@@ -285,10 +285,10 @@ class A2LPicker(ctk.CTkToplevel):
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=14, pady=(12, 4))
         ctk.CTkLabel(top, text="A2L:", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        self._a2l_lbl = ctk.CTkLabel(top, text="", text_color="gray65", anchor="w")
+        self._a2l_lbl = ctk.CTkLabel(top, text="", text_color=("gray35", "gray65"), anchor="w")
         self._a2l_lbl.pack(side="left", padx=10, fill="x", expand=True)
         if state.builtin_allowed:
-            ctk.CTkButton(top, text="Use built-in", width=100, fg_color="gray35", hover_color="gray45",
+            ctk.CTkButton(top, text="Use built-in", width=100, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                           command=self._use_builtin_a2l).pack(side="right", padx=(6, 0))
         ctk.CTkButton(top, text="\U0001f4c2  Load A2L…", width=130,
                       command=self._load_a2l).pack(side="right")
@@ -297,16 +297,16 @@ class A2LPicker(ctk.CTkToplevel):
         port.pack(fill="x", padx=14, pady=4)
         ctk.CTkLabel(port, text="Find these labels in your software",
                      font=ctk.CTkFont(size=14, weight="bold")).grid(row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(8, 0))
-        self._port_note = ctk.CTkLabel(port, text="", text_color="gray65", wraplength=1100, justify="left")
+        self._port_note = ctk.CTkLabel(port, text="", text_color=("gray35", "gray65"), wraplength=1100, justify="left")
         self._port_note.grid(row=1, column=0, columnspan=4, sticky="w", padx=10)
         self._target_lbl = self._bin_row(port, 2, "Your .bin:", self._load_target)
         self._master_lbl = self._bin_row(port, 3, "Master .bin:", self._load_master)
-        self._master_reset = ctk.CTkButton(port, text="Use built-in", width=100, fg_color="gray35",
-                                           hover_color="gray45", command=self._use_builtin_master)
+        self._master_reset = ctk.CTkButton(port, text="Use built-in", width=100, fg_color=("gray52", "gray35"),
+                                           hover_color=("gray45", "gray45"), command=self._use_builtin_master)
         self._master_reset.grid(row=3, column=3, padx=6, pady=4, sticky="e")
         ctk.CTkLabel(port, text="Proven on your car:", width=160, anchor="w").grid(row=4, column=0, sticky="w", padx=10, pady=(4, 8))
         ctk.CTkButton(port, text="Edit…", width=80, command=self._edit_proven).grid(row=4, column=1, padx=4, pady=(4, 8))
-        self._proven_lbl = ctk.CTkLabel(port, text="", text_color="gray65", anchor="w")
+        self._proven_lbl = ctk.CTkLabel(port, text="", text_color=("gray35", "gray65"), anchor="w")
         self._proven_lbl.grid(row=4, column=2, sticky="w", padx=6, pady=(4, 8))
         port.grid_columnconfigure(2, weight=1)
 
@@ -317,7 +317,7 @@ class A2LPicker(ctk.CTkToplevel):
         entry = ctk.CTkEntry(srow, textvariable=self._q, width=360, placeholder_text="name or words, e.g. nmot  or  boost pressure")
         entry.pack(side="left", padx=8)
         self._q.trace_add("write", lambda *_a: self._schedule_search())
-        self._count_lbl = ctk.CTkLabel(srow, text="", text_color="gray60")
+        self._count_lbl = ctk.CTkLabel(srow, text="", text_color=("gray38", "gray60"))
         self._count_lbl.pack(side="left", padx=8)
 
         frame = ctk.CTkFrame(self, corner_radius=8)
@@ -335,9 +335,9 @@ class A2LPicker(ctk.CTkToplevel):
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", padx=14, pady=(4, 12))
-        self._msg = ctk.CTkLabel(bottom, text="", text_color="gray70", anchor="w", justify="left", wraplength=800)
+        self._msg = ctk.CTkLabel(bottom, text="", text_color=("gray30", "gray70"), anchor="w", justify="left", wraplength=800)
         self._msg.pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(bottom, text="Close", width=90, fg_color="gray40", command=self.destroy).pack(side="right")
+        ctk.CTkButton(bottom, text="Close", width=90, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="right")
         self._add_btn = ctk.CTkButton(bottom, text="＋  Add selected", width=140, command=self._add)
         self._add_btn.pack(side="right", padx=8)
 
@@ -366,7 +366,7 @@ class A2LPicker(ctk.CTkToplevel):
     def _bin_row(self, parent, row, text, cmd):
         ctk.CTkLabel(parent, text=text, width=160, anchor="w").grid(row=row, column=0, sticky="w", padx=10, pady=4)
         ctk.CTkButton(parent, text="Browse…", width=80, command=cmd).grid(row=row, column=1, padx=4, pady=4)
-        lbl = ctk.CTkLabel(parent, text="", text_color="gray65", anchor="w")
+        lbl = ctk.CTkLabel(parent, text="", text_color=("gray35", "gray65"), anchor="w")
         lbl.grid(row=row, column=2, sticky="w", padx=6)
         return lbl
 

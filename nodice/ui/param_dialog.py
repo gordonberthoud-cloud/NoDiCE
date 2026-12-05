@@ -58,7 +58,7 @@ class ParamDialog(ctk.CTkToplevel):
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.grid(row=row, column=0, columnspan=2, pady=16)
         ctk.CTkButton(btns, text="OK", width=90, command=self._ok).pack(side="left", padx=6)
-        ctk.CTkButton(btns, text="Cancel", width=90, fg_color="gray40",
+        ctk.CTkButton(btns, text="Cancel", width=90, fg_color=("gray55", "gray40"),
                       command=self.destroy).pack(side="left", padx=6)
 
     def _ok(self):
@@ -75,7 +75,7 @@ class ParamDialog(ctk.CTkToplevel):
                 else:
                     vals[key] = text
         except ValueError:
-            ctk.CTkLabel(self, text="Check the number fields.", text_color="#e06c75").grid(
+            ctk.CTkLabel(self, text="Check the number fields.", text_color=("#c0392b", "#e06c75")).grid(
                 row=99, column=0, columnspan=2)
             return
         self.result = LogParameter(

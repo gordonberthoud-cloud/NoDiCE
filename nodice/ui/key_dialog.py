@@ -42,7 +42,7 @@ class GitHubKeyDialog(ctk.CTkToplevel):
             "download updates. The key below is read-only and limited to "
             "NoDiCE, and it's saved only on this computer.")
         ctk.CTkLabel(self, text=intro, wraplength=575, justify="left",
-                     text_color="gray75").pack(anchor="w", padx=20)
+                     text_color=("gray25", "gray75")).pack(anchor="w", padx=20)
 
         ctk.CTkLabel(self, text=STEPS, justify="left", anchor="w",
                      font=ctk.CTkFont(size=13)).pack(anchor="w", padx=20, pady=(12, 8))
@@ -52,13 +52,13 @@ class GitHubKeyDialog(ctk.CTkToplevel):
         self._entry = ctk.CTkEntry(self, width=575, show="•",
                                    placeholder_text="Paste your key here (github_pat_...)")
         self._entry.pack(padx=20)
-        self._msg = ctk.CTkLabel(self, text="", text_color="#e06c75")
+        self._msg = ctk.CTkLabel(self, text="", text_color=("#c0392b", "#e06c75"))
         self._msg.pack(anchor="w", padx=20, pady=(4, 0))
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.pack(pady=12)
         ctk.CTkButton(btns, text="Save and check again", width=170, command=self._save).pack(side="left", padx=6)
-        ctk.CTkButton(btns, text="Cancel", width=90, fg_color="gray40",
+        ctk.CTkButton(btns, text="Cancel", width=90, fg_color=("gray55", "gray40"),
                       command=self.destroy).pack(side="left", padx=6)
         self._entry.bind("<Return>", lambda _e: self._save())
 
