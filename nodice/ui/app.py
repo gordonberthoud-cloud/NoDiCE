@@ -887,9 +887,8 @@ class NoDiceApp(ctk.CTk):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["logger"] = f
 
-        hdr = ctk.CTkFrame(f, fg_color="transparent")
-        hdr.pack(fill="x", padx=18, pady=(14, 2))
-        ctk.CTkLabel(hdr, text="ECU Logger", font=ctk.CTkFont(size=19, weight="bold")).pack(side="left")
+        # No page title: the sidebar already says Logger, and the rows are
+        # worth more to the table.
 
         # One search, shown at the top of both tabs (same text in each).
         self._param_q = tk.StringVar()
@@ -898,7 +897,7 @@ class NoDiceApp(ctk.CTk):
 
         tabs = ctk.CTkTabview(f, anchor="nw", command=lambda: self._refresh_live_ui())
         self._logger_tabs = tabs
-        tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
+        tabs.pack(fill="both", expand=True, padx=14, pady=(8, 4))
         tabs.add("Parameters"); tabs.add("Graphs")
         self._build_params_tab(tabs.tab("Parameters"))
         self._build_plot_tab(tabs.tab("Graphs"))
@@ -924,9 +923,10 @@ class NoDiceApp(ctk.CTk):
                                            fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
                                            command=self._toggle_connection)
         self._connect_btn.pack(side="left", padx=(0, 10))
-        self._log_btn = ctk.CTkButton(ctrl, text="", width=300, height=46,
-                                      font=ctk.CTkFont(size=17, weight="bold"),
-                                      command=self._toggle_logging)
+        # Big label, with a small "Space bar" line under it on the button itself.
+        from .twoline import TwoLineButton
+        self._log_btn = TwoLineButton(ctrl, text="", subtext="Space bar", width=260, height=46,
+                                      font=ctk.CTkFont(size=17, weight="bold"), command=self._toggle_logging)
         self._log_btn.pack(side="left")
         from .tooltip import Tooltip
         Tooltip(self._log_btn, "Space starts / stops logging (when you're not typing in a box)")
@@ -952,25 +952,18 @@ class NoDiceApp(ctk.CTk):
         return row
 
     def _build_params_tab(self, tab):
-        # Search at the top, right above the list; the file buttons in a
-        # column on the left with the file name above them.
-        self._search_box(tab).pack(fill="x", pady=(4, 6))
-        body = ctk.CTkFrame(tab, fg_color="transparent"); body.pack(fill="both", expand=True)
-        side = ctk.CTkFrame(body, fg_color="transparent", width=150)
-        side.pack(side="left", fill="y", padx=(0, 8))
-        self._params_status = ctk.CTkLabel(side, text="No file loaded", text_color=("gray40", "gray55"),
-                                           wraplength=145, justify="left", anchor="w")
-        self._params_status.pack(fill="x", pady=(0, 4))
-        for text, cmd, color in (("\U0001f4c2  Load .ecu/.csv", self._load_params, None),
-                                 ("\U0001f4be  Save", self._save_params, None),
-                                 ("Save As…", self._save_params_as, None),
-                                 ("\U0001f5d1  Clear All", self._clear_params, ("gray55", "gray40"))):
-            b = ctk.CTkButton(side, text=text, width=145, anchor="w", command=cmd)
-            if color:
-                b.configure(fg_color=color)
-            b.pack(fill="x", pady=2)
+        # One row: search on the left, then the file buttons, then the file name.
+        top = self._search_box(tab)
+        top.pack(fill="x", pady=(4, 6))
+        ctk.CTkButton(top, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left", padx=(18, 0))
+        ctk.CTkButton(top, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
+        ctk.CTkButton(top, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
+        ctk.CTkButton(top, text="\U0001f5d1  Clear All", width=100, fg_color=("gray55", "gray40"),
+                      command=self._clear_params).pack(side="left", padx=6)
+        self._params_status = ctk.CTkLabel(top, text="No file loaded", text_color=("gray40", "gray55"))
+        self._params_status.pack(side="left", padx=6)
 
-        tree_frame = ctk.CTkFrame(body, corner_radius=8); tree_frame.pack(side="left", fill="both", expand=True, pady=(0, 6))
+        tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
         theme.follow(self._style_tree)
         # The On column is the tree column (#0) so it can show a toggle switch
         # image: a plain ☑/☐ character was tiny and hard to hit.
@@ -2297,9 +2290,9 @@ class NoDiceApp(ctk.CTk):
 
     def _update_log_button(self):
         if self._recording:
-            self._log_btn.configure(text="⏹  Stop Logging   [Space]", fg_color=theme.RED, hover_color=theme.RED_HOVER)
+            self._log_btn.configure(text="⏹  Stop Logging", fg_color=theme.RED, hover_color=theme.RED_HOVER)
         else:
-            self._log_btn.configure(text="▶  Start Logging   [Space]", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
+            self._log_btn.configure(text="▶  Start Logging", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
 
     def _param_problem(self):
         """A plain message if an enabled parameter can't be logged, else None."""
