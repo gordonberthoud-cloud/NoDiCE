@@ -162,6 +162,8 @@ class NoDiceApp(ctk.CTk):
         self._connected = False
         self._recording = False
         self._logger_session = None      # running LoggerSession while connected
+        self._ui_refresh_pending = None
+        self._row_cache = {}
         self._rate = None                # polls-per-second measurement
         self._page = None
         self._matching = False
@@ -246,6 +248,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
+        self._nav["dtc"] = self._nav_btn(sb, "\U0001f6a8  DTCs", lambda: self._show("dtc"))
         self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
         self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
@@ -269,6 +272,9 @@ class NoDiceApp(ctk.CTk):
         from .canbus_page import CanBusPage
         self.canbus = CanBusPage(self._view, self)
         self.frames["canbus"] = self.canbus
+        from .dtc_page import DtcPage
+        self.dtc = DtcPage(self._view, self)
+        self.frames["dtc"] = self.dtc
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -876,7 +882,19 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(hdr, text="↺  Reset Min/Max", width=130, fg_color="gray35",
                       hover_color="gray25", command=self._reset_minmax).pack(side="right", padx=8)
 
-        tabs = ctk.CTkTabview(f, anchor="nw")
+        # One search box for both the Parameters list and the plot pickers.
+        srow = ctk.CTkFrame(f, fg_color="transparent")
+        srow.pack(fill="x", padx=18, pady=(4, 0))
+        ctk.CTkLabel(srow, text="\U0001f50e").pack(side="left")
+        self._param_q = tk.StringVar()
+        ctk.CTkEntry(srow, textvariable=self._param_q, width=300,
+                     placeholder_text="Search parameters (name, description, unit)").pack(side="left", padx=6)
+        ctk.CTkButton(srow, text="✕", width=28, height=26, fg_color="gray35", hover_color="gray45",
+                      command=lambda: self._param_q.set("")).pack(side="left")
+        self._search_after = None
+        self._param_q.trace_add("write", lambda *_a: self._schedule_param_search())
+
+        tabs = ctk.CTkTabview(f, anchor="nw", command=lambda: self._refresh_live_ui())
         self._logger_tabs = tabs
         tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
         tabs.add("Parameters"); tabs.add("Live Plot"); tabs.add("Live Log")
@@ -960,11 +978,18 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkCheckBox(toolbar, text="Pause", variable=self._pause_var, width=70).pack(side="left", padx=(16, 4))
         ctk.CTkButton(toolbar, text="Clear Traces", width=95, height=26, fg_color="gray35",
                       command=self._clear_traces).pack(side="left", padx=(8, 0))
+        self._only_plotted_var = tk.BooleanVar(value=False)
+        self._only_btn = ctk.CTkButton(toolbar, text="Hide unselected", width=130, height=26, fg_color="gray35",
+                                       command=self._toggle_only_plotted)
+        self._only_btn.pack(side="left", padx=(8, 0))
+        ctk.CTkLabel(toolbar, text="Click a name: off → Y1 → Y2  •  double-click an axis to set its range",
+                     text_color="gray55").pack(side="right", padx=6)
 
         self._plots_container = ctk.CTkFrame(tab, fg_color="transparent")
         self._plots_container.pack(fill="both", expand=True)
         self._plot_slots = [
-            LivePlotSlot(self._plots_container, i, lambda: self._plot_history)
+            LivePlotSlot(self._plots_container, i, lambda: self._plot_history,
+                         on_selection_change=self._on_plot_pick)
             for i in range(theme.MAX_PLOTS)
         ]
         self._apply_plot_layout()
@@ -1005,7 +1030,8 @@ class NoDiceApp(ctk.CTk):
         except Exception:
             pass
         style.configure("Volvo.Treeview", background=theme.TREE_BG, foreground=theme.TREE_FG,
-                        fieldbackground=theme.TREE_BG, borderwidth=0, rowheight=24, font=("Consolas", 11))
+                        fieldbackground=theme.TREE_BG, borderwidth=0, rowheight=24, font=("Consolas", 11),
+                        bordercolor=theme.TREE_BG, lightcolor=theme.TREE_BG, darkcolor=theme.TREE_BG)
         style.configure("Volvo.Treeview.Heading", background=theme.TREE_HEAD_BG, foreground=theme.TREE_FG,
                         borderwidth=1, relief="flat", font=("Segoe UI", 10, "bold"))
         style.map("Volvo.Treeview", background=[("selected", theme.TREE_SEL)], foreground=[("selected", "white")])
@@ -1632,17 +1658,38 @@ class NoDiceApp(ctk.CTk):
             return
         self.params = []; self._refill_tree(); self._status("Cleared.")
 
-    def _refill_tree(self):
+    def _schedule_param_search(self):
+        if self._search_after is not None:
+            self.after_cancel(self._search_after)
+        self._search_after = self.after(200, self._apply_param_search)
+
+    def _apply_param_search(self):
+        self._search_after = None
+        self._refill_tree(push=False)
+        self._sync_plots()
+
+    def _matches_search(self, prm):
+        q = (self._param_q.get() if hasattr(self, "_param_q") else "").strip().lower()
+        if not q:
+            return True
+        hay = f"{prm.name} {prm.description} {prm.unit}".lower()
+        return all(w in hay for w in q.split())
+
+    def _refill_tree(self, push=True):
         self.tree.delete(*self.tree.get_children())
         self._row_by_name = {}
+        self._row_cache = {}
         for idx, prm in enumerate(self.params):
+            if not self._matches_search(prm):
+                continue
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
             tags = () if prm.enabled else ("disabled",)
             if prm.enabled and prm.match in ("low", "layout", "edited"):
                 tags = ("match_low",)
             self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
-        self._push_params_live()
+        if push:
+            self._push_params_live()
 
     def _push_params_live(self):
         """While connected, hand parameter changes to the running session: it
@@ -1680,18 +1727,18 @@ class NoDiceApp(ctk.CTk):
 
     def _param_index_from_iid(self, iid):
         try:
-            return self.tree.index(iid)
-        except Exception:
+            return int(str(iid)[3:]) if str(iid).startswith("row") else None
+        except ValueError:
             return None
 
     def _on_tree_click(self, event):
         self._drag = None
         if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
             iid = self.tree.identify_row(event.y)
-            if iid:
+            if iid and not self._param_q.get().strip():
                 self._drag = {"iid": iid, "moved": False,
-                              "by_iid": {i: self.params[n] for n, i in enumerate(self.tree.get_children())
-                                         if n < len(self.params)}}
+                              "by_iid": {i: self.params[self._param_index_from_iid(i)]
+                                         for i in self.tree.get_children()}}
         if self.tree.identify_region(event.x, event.y) == "cell":
             if self.tree.identify_column(event.x) == "#1":  # On column
                 iid = self.tree.identify_row(event.y)
@@ -1931,9 +1978,23 @@ class NoDiceApp(ctk.CTk):
 
     def _sync_plots(self):
         names = [p.name for p in self.params if p.enabled]
+        q = self._param_q.get() if hasattr(self, "_param_q") else ""
+        shown = {p.name for p in self.params if p.enabled and self._matches_search(p)} if q.strip() else None
+        only_sel = bool(self._only_plotted_var.get()) if hasattr(self, "_only_plotted_var") else False
         for i in range(self._plot_count):
-            self._plot_slots[i].sync_parameters(names)
+            self._plot_slots[i].sync_parameters(names, visible=shown, only_plotted=only_sel)
             self._plot_slots[i].update_values(self._live)
+
+    def _on_plot_pick(self):
+        if self._only_plotted_var.get():
+            self.after(10, self._sync_plots)       # a row switched off disappears
+
+    def _toggle_only_plotted(self):
+        on = not self._only_plotted_var.get()
+        self._only_plotted_var.set(on)
+        self._only_btn.configure(text="Show all" if on else "Hide unselected",
+                                 fg_color=theme.BLUE if on else "gray35")
+        self._sync_plots()
 
     def _on_window_change(self, val):
         sec = float(val.rstrip("s"))
@@ -2324,9 +2385,12 @@ class NoDiceApp(ctk.CTk):
                     self._status(payload); self._log(self.live_log, payload)
                 elif kind == "log":
                     which, text = payload
-                    box = {"conn": self.conn_log, "flasher": self.flasher_log,
-                           "live": self.live_log}.get(which, self.flasher_log)
-                    self._log(box, text)
+                    if which == "dtc":
+                        self.dtc.log(text.strip())
+                    else:
+                        box = {"conn": self.conn_log, "flasher": self.flasher_log,
+                               "live": self.live_log}.get(which, self.flasher_log)
+                        self._log(box, text)
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
                 elif kind == "progress":
@@ -2336,6 +2400,10 @@ class NoDiceApp(ctk.CTk):
                             self.progress.stop()
                             self.progress.configure(mode="determinate")
                         self.progress.set(min(1.0, payload / self._progress_max))
+                elif kind == "dtc_result":
+                    self.dtc.show(payload)
+                elif kind == "dtc_cleared":
+                    self.dtc.cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "values":
@@ -2371,16 +2439,38 @@ class NoDiceApp(ctk.CTk):
                 mn, mx = self._minmax.get(name, (val, val))
                 self._minmax[name] = (min(mn, val), max(mx, val))
                 self._plot_history.setdefault(name, deque(maxlen=4000)).append((now, val))
-            iid = self._row_by_name.get(name)
-            if iid and self.tree.exists(iid):
+        # Values arrive ~20 times a second. Redrawing everything that often
+        # made scrolling stutter, so the screen is refreshed on a timer instead,
+        # and only the part you're looking at.
+        if self._ui_refresh_pending is None:
+            self._ui_refresh_pending = self.after(self.UI_REFRESH_MS, self._refresh_live_ui)
+
+    UI_REFRESH_MS = 150
+
+    def _refresh_live_ui(self):
+        self._ui_refresh_pending = None
+        if self._page != "logger":
+            return
+        tab = self._logger_tabs.get()
+        if tab == "Parameters":
+            first, last = self.tree.yview()
+            kids = self.tree.get_children()
+            n = len(kids)
+            lo, hi = int(first * n), min(n, int(last * n) + 2)
+            for iid in kids[lo:hi]:
                 idx = self._param_index_from_iid(iid)
-                if idx is not None and 0 <= idx < len(self.params):
-                    self.tree.item(iid, values=self._row_values(self.params[idx]))
-        for i in range(self._plot_count):
-            self._plot_slots[i].update_values(self._live)
-        if not self._pause_var.get():
+                if idx is None or idx >= len(self.params):
+                    continue
+                vals = self._row_values(self.params[idx])
+                if self._row_cache.get(iid) != vals:
+                    self._row_cache[iid] = vals
+                    self.tree.item(iid, values=vals)
+        elif tab == "Live Plot":
             for i in range(self._plot_count):
-                self._plot_slots[i].redraw()
+                self._plot_slots[i].update_values(self._live)
+            if not self._pause_var.get():
+                for i in range(self._plot_count):
+                    self._plot_slots[i].redraw()
 
 
 def main():

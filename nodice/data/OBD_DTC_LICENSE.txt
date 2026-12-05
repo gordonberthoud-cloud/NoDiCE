@@ -1,0 +1,5 @@
+obd_dtc.json.gz holds the English titles, descriptions and likely causes of
+generic OBD-II codes from OBDex (https://github.com/foerbsnavi/OBDex),
+data files dedicated to the public domain under CC0 1.0 Universal
+(https://creativecommons.org/publicdomain/zero/1.0/).
+Converted to a compact table by NoDiCE.

@@ -26,6 +26,7 @@ datas += [("nodice/data/p1_me9_sbl.vbf", "nodice/data")]
 datas += [("nodice/data/fastloader/p1_me9_fastloader.bin", "nodice/data/fastloader")]
 # Built-in A2L + master binaries for finding Logger labels in a user's own .bin.
 datas += [("nodice/data/xref", "nodice/data/xref")]
+datas += [("nodice/data/obd_dtc.json.gz", "nodice/data")]
 
 block_cipher = None
 

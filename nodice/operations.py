@@ -178,6 +178,26 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
     return result
 
 
+def read_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Volvo's own D2 code list from the engine ECU: request AE 11 ("read 2-byte
+    DTCs"), the counterpart of the old tool's clearDTCMsgs (AF 11). Read-only.
+    The reply layout isn't confirmed on a P1 yet, so the raw bytes are kept."""
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins) as conn:
+        on_status("Asking the engine ECU for its Volvo code list (D2)...")
+        raw = d2.request.process(conn.can, d2.messages.ECU.ECM_ME, [0xAE, 0x11], timeout_ms=1500)
+    return {"raw": raw, "codes": [f"ECM-{raw[i]:02X}{raw[i + 1]:02X}" for i in range(0, len(raw) - 1, 2)
+                                  if (raw[i], raw[i + 1]) not in ((0, 0), (0xFF, 0xFF))]}
+
+
+def clear_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """D2 AF 11: clear the engine ECU's stored codes (old tool's clearDTCMsgs)."""
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins) as conn:
+        on_status("Clearing the engine ECU's Volvo code list (D2)...")
+        d2.request.process(conn.can, d2.messages.ECU.ECM_ME, [0xAF, 0x11], timeout_ms=3000)
+
+
 def test_connection(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Connectivity check: wake the bus and try an identity request."""
     on_status = on_status or (lambda m: None)
