@@ -2327,7 +2327,15 @@ class NoDiceApp(ctk.CTk):
             self._status("Update found. It will install when you check again after the current job.")
             return
         if status == "available":
-            # Found something -- install it, then relaunch.
+            ver = res.get("version")
+            what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
+            if not messagebox.askyesno("Update found", parent=self,
+                                       message=f"Update found, would you like to install now?\n\n{what}\n"
+                                               "NoDiCE closes and reopens to install it."):
+                self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+                self._status("Update not installed. Check for Updates again whenever you're ready.")
+                return
+            # Install it, then relaunch.
             self._update_btn.configure(state="disabled", text="Installing…")
             self._status(res.get("message", "Update found, installing…"))
             def work():
