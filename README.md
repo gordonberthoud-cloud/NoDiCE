@@ -72,8 +72,8 @@ Connection lists can be sorted A-Z or by most used.
 - Parameters can't be changed while recording.
 - The log file always records every parameter ticked On. The **search bar**
   (name, description or unit) and the plot choices only change what's on screen;
-  the search filters the Parameters list and the Live Plot lists together.
-- **Live Plot**: click a name to cycle off → Y1 → Y2 (every plot has a
+  the search filters the Parameters list and the Graphs lists together.
+- **Graphs** (was Live Plot): click a name to cycle off → Y1 → Y2 (every plot has a
   right-hand Y2 axis). **Hide unselected** shows only plotted names.
   Double-click the left or right axis to type a min/max (Auto / OK / Cancel).
 - The screen refreshes about 7 times a second, and only the tab you're on, so
@@ -176,7 +176,7 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   Enable All / Disable All**, and **Load / Save / Save As / Clear All**.
 - **Connect ECU** to start live values and rolling **Min/Max** (with **Reset
   Min/Max**).
-- A **Live Plot** tab with up to 4 scrolling plots, a selectable time window,
+- A **Graphs** tab with up to 4 scrolling plots, a selectable time window,
   per-parameter Y1/Y2 axis assignment, and Pause.
 - **Add from A2L…** — NoDiCE has a built-in A2L (Ford Focus RS ME9.0C
   P050F100, 13,101 RAM labels). Search by name or description and add labels
@@ -193,7 +193,8 @@ big-endian words. Calibration-table addresses are file offset + `0x400000`.)
   yourself ("manual" or "edited") and labels the A2L doesn't have keep their
   address. **Match to A2L…** does the same again on demand, and asks before
   replacing an address that differs.
-- A **Live Log** tab, plus **Start / Stop Logging** and **Save Log…** to
+- **Connect**, **Start / Stop Logging** and **Save Log…** side by side at the bottom, and a
+  **Messages** strip (closed until something goes wrong) above them, to
   record a timestamped CSV.
 
 Reading, logging, identifying, waking and testing are all **safe** — they can't

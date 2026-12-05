@@ -147,7 +147,7 @@ class LivePlotSlot(ctk.CTkFrame):
         for name in enabled_names:
             if self.axis_map[name] != "off":
                 self._give_color(name)
-        wanted = [n for n in enabled_names
+        wanted = [n for n in dict.fromkeys(enabled_names)        # a name listed twice shows once
                   if (visible is None or n in visible)
                   and not (only_plotted and self.axis_map.get(n, "off") == "off")]
         if list(self._list.get_children()) != wanted:

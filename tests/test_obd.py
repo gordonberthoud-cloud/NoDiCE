@@ -73,3 +73,31 @@ class IsoTp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_volvo_ae11_reply_trimmed_and_parsed():
+    """D2 AE 11 reply: the low nibble of each frame's first byte (minus 8) is
+    the number of valid bytes; the rest is padding."""
+    from nodice.protocols.d2 import request
+    from nodice.can.frame import CanFrame
+    from nodice.operations import parse_volvo_dtcs
+
+    class Ch:
+        def __init__(self, frames):
+            self.f = [CanFrame(0xFFFFE, bytes(b), extended=True) for b in frames]
+
+        def send(self, *_a):
+            pass
+
+        def receive_one(self, timeout_ms=0):
+            return self.f.pop(0) if self.f else None
+
+    # Gordon's car (v0.4.3 showed the untrimmed 74 0C 22 00 29 00 00 00 00 00 00)
+    raw = request.process(Ch([[0x8F, 0x7A, 0xEE, 0x11, 0x74, 0x0C, 0x22, 0x00],
+                              [0x4A, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]),
+                          0x7A, [0xAE, 0x11], trim=True)
+    assert raw == bytes([0x74, 0x0C, 0x22, 0x00, 0x29, 0x00])
+    assert parse_volvo_dtcs(raw) == ["ECM-740C", "ECM-2200", "ECM-2900"]
+    # No codes: only ECU + EE 11 are valid, the rest is junk padding.
+    raw = request.process(Ch([[0xCB, 0x7A, 0xEE, 0x11, 0x48, 0x07, 0xA7, 0xAF]]), 0x7A, [0xAE, 0x11], trim=True)
+    assert raw == b"" and parse_volvo_dtcs(raw) == []

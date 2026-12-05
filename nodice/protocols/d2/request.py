@@ -14,12 +14,18 @@ from .framing import encode_request, D2_CAN_ID
 from .errors import D2Error, check_d2_error
 
 
-def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay_ms=0):
+def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay_ms=0, trim=False):
     """Send a D2 request and return the response payload bytes.
 
     `channel` is a can.CanChannel. `request_id` is the service bytes (e.g.
     [0xA6, 0xF0, 0x00]); `params` are extra bytes. Raises D2Error on a negative
     response, or RuntimeError on send/receive failure.
+
+    `trim=True` keeps only the valid bytes of each frame: the low nibble of
+    the frame's first byte minus 8 (e.g. CB -> 3, 8F -> 7, 4E -> 6) says how
+    many follow; the rest of the 8 bytes is padding. Needed where the reply
+    length varies (the DTC list); left off elsewhere so reads/flashes behave
+    exactly as before.
     """
     import time
 
@@ -67,7 +73,12 @@ def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay
         else:
             offset = 0
 
-        result.extend(data[offset:])
+        if trim:
+            valid = (data[0] & 0x0F) - 8
+            end = 1 + valid if 0 <= valid <= 7 else len(data)
+            result.extend(data[offset:max(offset, end)])
+        else:
+            result.extend(data[offset:])
         if not in_series:
             break
 
