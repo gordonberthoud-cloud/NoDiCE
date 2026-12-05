@@ -246,6 +246,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
         self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
         self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
+        self._nav["dtc"] = self._nav_btn(sb, "\U0001f6a8  DTCs", lambda: self._show("dtc"))
         self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
         self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
@@ -269,6 +270,9 @@ class NoDiceApp(ctk.CTk):
         from .canbus_page import CanBusPage
         self.canbus = CanBusPage(self._view, self)
         self.frames["canbus"] = self.canbus
+        from .dtc_page import DtcPage
+        self.dtc = DtcPage(self._view, self)
+        self.frames["dtc"] = self.dtc
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -2324,9 +2328,12 @@ class NoDiceApp(ctk.CTk):
                     self._status(payload); self._log(self.live_log, payload)
                 elif kind == "log":
                     which, text = payload
-                    box = {"conn": self.conn_log, "flasher": self.flasher_log,
-                           "live": self.live_log}.get(which, self.flasher_log)
-                    self._log(box, text)
+                    if which == "dtc":
+                        self.dtc.log(text.strip())
+                    else:
+                        box = {"conn": self.conn_log, "flasher": self.flasher_log,
+                               "live": self.live_log}.get(which, self.flasher_log)
+                        self._log(box, text)
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
                 elif kind == "progress":
@@ -2336,6 +2343,10 @@ class NoDiceApp(ctk.CTk):
                             self.progress.stop()
                             self.progress.configure(mode="determinate")
                         self.progress.set(min(1.0, payload / self._progress_max))
+                elif kind == "dtc_result":
+                    self.dtc.show(payload)
+                elif kind == "dtc_cleared":
+                    self.dtc.cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "values":
