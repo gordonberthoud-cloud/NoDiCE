@@ -64,12 +64,20 @@ Connection lists can be sorted A-Z or by most used.
 
 - **Connect** shows live values and keeps min/max in memory only. Nothing is
   written to disk.
-- **Start Logging** (connects first if needed) records to a temporary
+- **Start Logging** (connects first if needed) records to a
   temporary `tempLog_NNN.csv` (kept in `%LOCALAPPDATA%\NoDiCE\temp-logs`).
   **Stop** pauses; Start again adds another session.
 - **Save Log** joins all sessions into one `Datalog_NNN.csv` (you pick the
   name) and removes the temp files.
 - Parameters can't be changed while recording.
+- The log file always records every parameter ticked On. The **search bar**
+  (name, description or unit) and the plot choices only change what's on screen;
+  the search filters the Parameters list and the Live Plot lists together.
+- **Live Plot**: click a name to cycle off → Y1 → Y2 (every plot has a
+  right-hand Y2 axis). **Hide unselected** shows only plotted names.
+  Double-click the left or right axis to type a min/max (Auto / OK / Cancel).
+- The screen refreshes about 7 times a second, and only the tab you're on, so
+  scrolling and switching tabs stay smooth while connected.
 
 ## Identify
 
@@ -213,6 +221,24 @@ The same adapter detection and a listen-only CAN sniffer also exist as scripts
 need these — the window is the normal way in.
 
 ---
+
+## DTCs tab
+
+**Read codes** asks the engine ECU, using standard OBD-II (the same requests a
+generic scan tool sends, on the HS bus), for:
+
+- stored, pending and permanent trouble codes, each with a plain-English title,
+  description and common causes (text from the public-domain
+  [OBDex](https://github.com/foerbsnavi/OBDex) list; Volvo-specific P1xxx codes
+  say "manufacturer-specific");
+- the freeze frame (engine values saved when a code set);
+- emissions readiness (check-engine light, and which monitors have completed).
+
+It also reads Volvo's own code list over D2 (`AE 11`). Volvo's text for those
+isn't public, so they're shown as numbers.
+
+**Clear codes** clears both (OBD-II mode 04 and D2 `AF 11`). Ignition on, engine
+off. Clearing resets readiness to "not ready" for a few drive cycles.
 
 ## CAN tab
 
