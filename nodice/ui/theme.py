@@ -30,15 +30,27 @@ TREE_BG = ("#ffffff", "#2b2b2b")
 # they read the colors for the current mode from here and are re-colored
 # when the mode changes.
 PALETTES = {
-    "dark": dict(tree_bg="#2b2b2b", tree_fg="#dce4ee", head_bg="#1e1e1e", sel="#1f538d",
-                 disabled="#7a8288", warn="#e5a50a", tx="#4FA3E0", off="gray55",
+    "dark": dict(tree_bg="#2b2b2b", tree_fg="#f2f5f8", head_bg="#1e1e1e", sel="#1f538d",
+                 disabled="#8a9299", warn="#f0b429", tx="#4FA3E0", off="gray55",
                  fig="#1b1b1b", axes="#242424", grid="#3a3a3a", text="#dce4ee",
                  canvas="#2b2b2b", tick="gray70", ticktext="gray75"),
-    "light": dict(tree_bg="#ffffff", tree_fg="#1a1a1a", head_bg="#dcdcdc", sel="#3b8ed0",
+    "light": dict(tree_bg="#ffffff", tree_fg="#111111", head_bg="#dcdcdc", sel="#3b8ed0",
                   disabled="#9a9a9a", warn="#9a6700", tx="#1f6aa5", off="gray45",
                   fig="#ffffff", axes="#fbfbfb", grid="#d4d4d4", text="#1a1a1a",
                   canvas="#dbdbdb", tick="gray40", ticktext="gray25"),
 }
+
+
+# Table font. Consolas looked thin ("written with a pencil"): use the normal
+# Windows UI font, falling back on other systems.
+TABLE_FONTS = ("Segoe UI", "Liberation Sans", "DejaVu Sans", "Arial")
+
+
+def table_font(size=10, weight="normal"):
+    import tkinter.font as tkfont
+    have = set(tkfont.families())
+    family = next((f for f in TABLE_FONTS if f in have), "TkDefaultFont")
+    return (family, size, weight) if weight != "normal" else (family, size)
 
 
 def mode():

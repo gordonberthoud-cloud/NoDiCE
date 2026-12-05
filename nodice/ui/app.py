@@ -1047,11 +1047,16 @@ class NoDiceApp(ctk.CTk):
         except Exception:
             pass
         p = theme.pal()
+        import tkinter.font as tkfont
+        body = theme.table_font(10)
+        # Row height from the font's real height, so rows aren't cramped when
+        # Windows display scaling is 125 % / 150 % (a fixed 24 px squashed them).
+        row_h = int(tkfont.Font(font=body).metrics("linespace") * 1.55) + 2
         style.configure("Volvo.Treeview", background=p["tree_bg"], foreground=p["tree_fg"],
-                        fieldbackground=p["tree_bg"], borderwidth=0, rowheight=24, font=("Consolas", 11),
+                        fieldbackground=p["tree_bg"], borderwidth=0, rowheight=row_h, font=body,
                         bordercolor=p["tree_bg"], lightcolor=p["tree_bg"], darkcolor=p["tree_bg"])
         style.configure("Volvo.Treeview.Heading", background=p["head_bg"], foreground=p["tree_fg"],
-                        borderwidth=1, relief="flat", font=("Segoe UI", 10, "bold"))
+                        borderwidth=1, relief="flat", font=theme.table_font(10, "bold"), padding=(4, 3))
         style.map("Volvo.Treeview", background=[("selected", p["sel"])], foreground=[("selected", "white")])
 
     def _log(self, box, text):
