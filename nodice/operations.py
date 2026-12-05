@@ -127,11 +127,21 @@ class D2Connection:
 # ---------------------------------------------------------------------------
 
 def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Wake buses button: wake every bus, then set the dashboard clock."""
     on_status = on_status or (lambda m: None)
     with D2Connection(device, pins, with_ms=True) as conn:
         on_status("Sending CAN wakeup" + (" (HS + MS buses)..." if conn.ms else " (HS bus)..."))
         d2.bootloader.wake_up(conn.buses)
         on_status("Wakeup sent.")
+        set_dim_clock(conn, on_status)
+
+
+def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Set Clock button: set the dashboard clock to this PC's time."""
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins, with_ms=True) as conn:
+        if not set_dim_clock(conn, on_status, settle=0.3):
+            raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
 
 
 def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
@@ -565,6 +575,43 @@ def _sleep_buses(conn, on_status):
     d2.bootloader.fall_asleep(conn.buses)
 
 
+# The dashboard (DIM) is still starting up right after the wakeup, and a clock
+# message sent in the same instant can be ignored (the old tool did exactly
+# that, and clocks were sometimes left wrong). So wait for it, then send the
+# time a few times; repeating it is harmless.
+CLOCK_SETTLE_S = 1.5
+CLOCK_REPEATS = 3
+CLOCK_GAP_S = 0.5
+
+
+def _no_ms_reason(conn):
+    why = conn.ms_error or "the MS (body) bus wasn't opened"
+    if why == "HS is already using pins 3+11":
+        why = ("the CAN pins are set to 3 + 11, which is the dashboard's MS bus. Set Connection > "
+               "CAN pins to Default or 6 + 14")
+    return why
+
+
+def set_dim_clock(conn, on_status, settle=CLOCK_SETTLE_S):
+    """Send the PC's local time to the dashboard clock on the MS bus. Returns
+    True if sent, False (with a plain message) if the MS bus isn't open."""
+    if conn.ms is None:
+        on_status("Couldn't set the dashboard clock: " + _no_ms_reason(conn) + ".")
+        return False
+    time.sleep(settle)
+    try:
+        for i in range(CLOCK_REPEATS):
+            if i:
+                time.sleep(CLOCK_GAP_S)
+            now = time.localtime()
+            conn.ms.send_many(d2.messages.set_dim_time(now.tm_hour, now.tm_min))
+    except Exception as exc:
+        on_status(f"Couldn't set the dashboard clock ({exc}).")
+        return False
+    on_status(f"Set the dashboard clock to {now.tm_hour:02d}:{now.tm_min:02d}.")
+    return True
+
+
 def _wake_buses(conn, on_status):
     """Always runs at the end, success or failure.
 
@@ -575,14 +622,8 @@ def _wake_buses(conn, on_status):
         d2.bootloader.wake_up(conn.buses)
         on_status("Woke the CAN bus" + ("es (HS + MS)." if conn.ms else " (HS)."))
     except Exception as exc:
-        on_status(f"Couldn't send the wakeup ({exc}). Use Flasher > Wakeup.")
-    if conn.ms is not None:
-        try:
-            now = time.localtime()
-            conn.ms.send_many(d2.messages.set_dim_time(now.tm_hour, now.tm_min))
-            on_status(f"Set the dashboard clock to {now.tm_hour:02d}:{now.tm_min:02d}.")
-        except Exception as exc:
-            on_status(f"Couldn't set the dashboard clock ({exc}).")
+        on_status(f"Couldn't send the wakeup ({exc}). Use Flasher > Wake buses.")
+    set_dim_clock(conn, on_status)
 
 
 # Record every CAN frame of each Read / Flash (Settings can turn it off).

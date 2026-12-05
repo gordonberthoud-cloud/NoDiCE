@@ -769,6 +769,8 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(tools, text="⏹  Stop", width=90, fg_color=theme.GREY, command=self._on_stop).pack(side="left")
         ctk.CTkButton(tools, text="▶  Wake buses", width=120, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_wakeup).pack(side="left", padx=(14, 6))
+        ctk.CTkButton(tools, text="\U0001f552  Set clock", width=110, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
@@ -1301,6 +1303,10 @@ class NoDiceApp(ctk.CTk):
     def _on_wakeup(self):
         d, p = self.selected_device(), self.selected_pins()
         self._run(lambda: operations.wakeup(d, p, self._cb_status()))
+
+    def _on_set_clock(self):
+        d, p = self.selected_device(), self.selected_pins()
+        self._run(lambda: operations.set_clock(d, p, self._cb_status()))
 
     def _on_test(self):
         d, p = self.selected_device(), self.selected_pins()
