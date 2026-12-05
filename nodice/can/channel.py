@@ -61,6 +61,12 @@ class J2534CanChannel(CanChannel):
             frames.append(CanFrame(can_id=can_id, data=payload, extended=True))
         return frames
 
+    def receive_timed(self, max_frames: int = 64, timeout_ms: int = 100):
+        """Like receive(), but returns (can_id, timestamp_us) pairs using the
+        adapter's own microsecond RX timestamps. Used by the timing probe."""
+        return [(cid, ts) for cid, _payload, ts
+                in self._ch.read_timed(max_msgs=max_frames, timeout=timeout_ms)]
+
     def clear_rx(self):
         self._ch.clear_rx_buffer()
 

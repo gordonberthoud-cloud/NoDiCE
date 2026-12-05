@@ -307,6 +307,47 @@ class J2534Channel:
             out.append((can_id, payload))
         return out
 
+    def read_timed(self, max_msgs=64, timeout=100):
+        """Like read(), but also returns each frame's adapter timestamp.
+
+        Returns a list of (can_id, payload, timestamp_us). The timestamp is the
+        adapter's own microsecond clock for when the frame arrived, stamped
+        before USB -- that is what the timing probe measures. Our own
+        transmitted echoes (RxStatus bit 0) are skipped; while only listening
+        there are none.
+        """
+        arr = (PASSTHRU_MSG * max_msgs)()
+        deadline = time.monotonic() + timeout / 1000.0
+        while True:
+            left = max(0, int((deadline - time.monotonic()) * 1000))
+            num = ctypes.c_ulong(max_msgs)
+            with self._lock:
+                rc = self._dll.PassThruReadMsgs(
+                    self.channel_id, arr, ctypes.byref(num), min(left, self.READ_SLICE_MS)
+                )
+            if rc not in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT):
+                break
+            if left <= self.READ_SLICE_MS:
+                return []
+        check(rc, self._lib, "PassThruReadMsgs")
+        out = []
+        for i in range(num.value):
+            msg = arr[i]
+            size = msg.DataSize
+            if size < 4:
+                continue
+            if msg.RxStatus & 0x01:          # our own TX echo, not a bus frame
+                continue
+            can_id = (
+                (msg.Data[0] << 24)
+                | (msg.Data[1] << 16)
+                | (msg.Data[2] << 8)
+                | msg.Data[3]
+            )
+            payload = bytes(msg.Data[4:size])
+            out.append((can_id, payload, int(msg.Timestamp)))
+        return out
+
     def _template_msg(self, four_bytes):
         msg = PASSTHRU_MSG()
         msg.ProtocolID = self.protocol_id
