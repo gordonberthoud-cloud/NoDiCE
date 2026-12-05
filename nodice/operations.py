@@ -318,6 +318,41 @@ class BusSession:
 
 
 # ---------------------------------------------------------------------------
+# Adapter timing-quality probe (passive) -- first go/no-go for a CEM crack
+# ---------------------------------------------------------------------------
+
+def timing_steadiness_test(device, pins=p1.PINS_DEFAULT, on_status=None,
+                           should_stop=None, seconds=8):
+    """Measure how fine-grained and steady the adapter's RX timestamps are.
+
+    PASSIVE: it only listens to the HS bus and does arithmetic. Nothing is sent
+    to any module, so it is safe to run with the car's ignition on. It answers
+    the first question for a Mongoose-only CEM timing crack -- can the adapter
+    time events finely enough at all -- and returns timing_probe.summarize()'s
+    dict (numbers + a plain verdict). It does NOT touch the CEM.
+    """
+    from . import timing_probe
+    on_status = on_status or (lambda m: None)
+    should_stop = should_stop or (lambda: False)
+    samples = []
+    on_status("Listening to the bus (nothing is sent)...")
+    with D2Connection(device, pins, pass_all=True, with_ms=False) as conn:
+        deadline = time.monotonic() + max(2, seconds)
+        last_note = 0.0
+        while time.monotonic() < deadline and not should_stop():
+            for cid, ts in conn.can.receive_timed(max_frames=64, timeout_ms=50):
+                samples.append((cid, ts))
+            now = time.monotonic()
+            if now - last_note > 1.0:
+                last_note = now
+                on_status(f"Listening... {len(samples):,} frames, "
+                          f"{max(0, deadline - now):.0f}s left")
+    result = timing_probe.summarize(samples)
+    on_status(result.get("message", "Done."))
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Passive CAN capture (listen only) -- used by the sniffer script
 # ---------------------------------------------------------------------------
 
