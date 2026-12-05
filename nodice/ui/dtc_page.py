@@ -148,6 +148,8 @@ class DtcPage(ctk.CTkFrame):
             n += 1
 
         notes = []
+        if "obd_error" in res:
+            notes.append("Standard OBD-II: " + res["obd_error"] + ".")
         for key, what in (("stored_error", "Stored codes"), ("pending_error", "Pending codes"),
                           ("permanent_error", "Permanent codes")):
             if key in res:
@@ -156,9 +158,8 @@ class DtcPage(ctk.CTkFrame):
             notes.append(f"Volvo code list (D2): {res['volvo_error']}")
         elif res.get("volvo") is not None:
             raw = " ".join(f"{b:02X}" for b in res["volvo"]["raw"])
-            notes.append("Volvo code list (D2 AE 11) raw reply: " + (raw or "(empty)") +
-                         "\n  (The layout of this reply isn't confirmed on a P1 yet: each 2 bytes is shown as one "
-                         "code. If the list looks wrong, send a screenshot.)")
+            notes.append("Volvo code list (D2 AE 11) reply: " + (raw or "(empty: no codes)") +
+                         "  (each 2 bytes is one code, shown the way VIDA does: ECM-XXXX)")
         head = (f"{n} code{'s' if n != 1 else ''} found." if n else "No codes stored. ")
         self._set(self._detail, head + ("\n\n" + "\n".join(notes) if notes else "")
                   + ("\n\nClick a code to see what it means." if n else ""))
@@ -182,7 +183,8 @@ class DtcPage(ctk.CTkFrame):
             self._set(self._ready, "\n".join(lines))
         else:
             self._mil.configure(text="")
-            self._set(self._ready, f"Couldn't read readiness: {res.get('readiness_error', 'no answer')}")
+            self._set(self._ready, f"Couldn't read readiness: {res.get('readiness_error', 'no answer')}"
+                      .replace(". The Volvo code list below doesn't need it", ""))
 
         fz = res.get("freeze")
         if fz and fz.get("code"):
@@ -193,7 +195,9 @@ class DtcPage(ctk.CTkFrame):
         elif fz is not None:
             self._set(self._freeze, "No freeze frame stored (no code has saved one).")
         else:
-            self._set(self._freeze, f"Couldn't read the freeze frame: {res.get('freeze_error', 'no answer')}")
+            why = res.get("freeze_error") or res.get("obd_error") or "no answer"
+            self._set(self._freeze, "Couldn't read the freeze frame: "
+                      + why.replace(". The Volvo code list below doesn't need it", ""))
         self.app._status(head.strip())
 
     def _show_detail(self):
