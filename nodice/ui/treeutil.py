@@ -11,6 +11,8 @@ def _column_left_of(tree, x):
     cols = list(tree["displaycolumns"])
     if cols == ["#all"]:
         cols = list(tree["columns"])
+    if "tree" in str(tree["show"]):
+        cols = ["#0"] + cols                # the On switch column comes first
     edge = -int(tree.xview()[0] * sum(int(tree.column(c, "width")) for c in cols))
     best, best_d = None, None
     for c in cols:
@@ -21,7 +23,12 @@ def _column_left_of(tree, x):
     return best
 
 
-def fit_column(tree, col, data_font=("Consolas", 11), head_font=("Segoe UI", 10, "bold")):
+def fit_column(tree, col, data_font=None, head_font=None):
+    if col == "#0":
+        return                              # the switch column keeps its width
+    from . import theme
+    data_font = data_font or theme.table_font(10)
+    head_font = head_font or theme.table_font(10, "bold")
     try:
         df, hf = tkfont.Font(font=data_font), tkfont.Font(font=head_font)
     except Exception:  # noqa: BLE001 - no display font: leave the width alone

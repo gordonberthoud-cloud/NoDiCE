@@ -31,11 +31,11 @@ TREE_BG = ("#ffffff", "#2b2b2b")
 # when the mode changes.
 PALETTES = {
     "dark": dict(tree_bg="#2b2b2b", tree_fg="#f2f5f8", head_bg="#1e1e1e", sel="#1f538d",
-                 disabled="#8a9299", warn="#f0b429", tx="#4FA3E0", off="gray55",
+                 disabled="#6b7178", warn="#f0b429", tx="#4FA3E0", off="gray55",
                  fig="#1b1b1b", axes="#242424", grid="#3a3a3a", text="#dce4ee",
                  canvas="#2b2b2b", tick="gray70", ticktext="gray75"),
     "light": dict(tree_bg="#ffffff", tree_fg="#111111", head_bg="#dcdcdc", sel="#3b8ed0",
-                  disabled="#9a9a9a", warn="#9a6700", tx="#1f6aa5", off="gray45",
+                  disabled="#a8adb2", warn="#9a6700", tx="#1f6aa5", off="gray45",
                   fig="#ffffff", axes="#fbfbfb", grid="#d4d4d4", text="#1a1a1a",
                   canvas="#dbdbdb", tick="gray40", ticktext="gray25"),
 }

@@ -946,12 +946,18 @@ class NoDiceApp(ctk.CTk):
 
         tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
         theme.follow(self._style_tree)
-        self.tree = ttk.Treeview(tree_frame, columns=theme.TREE_COLS, show="headings",
+        # The On column is the tree column (#0) so it can show a toggle switch
+        # image: a plain ☑/☐ character was tiny and hard to hit.
+        self.tree = ttk.Treeview(tree_frame, columns=theme.TREE_COLS, show="tree headings",
+                                 displaycolumns=theme.TREE_COLS[1:],
                                  selectmode="browse", style="Volvo.Treeview")
-        for col, hdr, w in zip(theme.TREE_COLS, theme.TREE_HDRS, theme.TREE_WIDTHS):
-            anchor = "center" if col == "enabled" else "w"
+        self.tree.heading("#0", text="On", command=lambda: self._sort_by("enabled"))
+        self.tree.column("#0", width=64, minwidth=64, anchor="center", stretch=False)
+        for col, hdr, w in zip(theme.TREE_COLS[1:], theme.TREE_HDRS[1:], theme.TREE_WIDTHS[1:]):
             self.tree.heading(col, text=hdr, command=lambda c=col: self._sort_by(c))
-            self.tree.column(col, width=w, minwidth=30, anchor=anchor, stretch=False)
+            self.tree.column(col, width=w, minwidth=30, anchor="w", stretch=False)
+        self._toggle_img = {}
+        theme.follow(self._draw_toggles)
         def tree_tags():
             self.tree.tag_configure("disabled", foreground=theme.pal()["disabled"])
             self.tree.tag_configure("match_low", foreground=theme.pal()["warn"])  # low-confidence port: check it
@@ -1698,6 +1704,36 @@ class NoDiceApp(ctk.CTk):
         hay = f"{prm.name} {prm.description} {prm.unit}".lower()
         return all(w in hay for w in q.split())
 
+    def _draw_toggles(self):
+        """On/off switch pictures for the On column, drawn for the current
+        theme and row height (updated in place, so every row follows)."""
+        from PIL import Image, ImageDraw, ImageTk
+        import tkinter.font as tkfont
+        p = theme.pal()
+        h = max(14, int(tkfont.Font(font=theme.table_font(10)).metrics("linespace") * 1.05))
+        w = int(h * 1.9)
+        k = 4                                   # draw big, shrink: smooth edges
+        for on in (True, False):
+            img = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            track = "#2ea043" if on else ("#5a5f66" if theme.mode() == "dark" else "#c4c8cc")
+            d.rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=h * k // 2, fill=track)
+            pad = 2 * k
+            r_ = h * k - 2 * pad
+            x0 = w * k - pad - r_ if on else pad
+            d.ellipse((x0, pad, x0 + r_, pad + r_), fill="#ffffff" if on else
+                      ("#c9ced3" if theme.mode() == "dark" else "#ffffff"))
+            img = img.resize((w, h), Image.LANCZOS)
+            if on in self._toggle_img:
+                self._toggle_img[on].paste(img)
+            else:
+                self._toggle_img[on] = ImageTk.PhotoImage(img, master=self)
+
+    def _row_tags(self, prm):
+        if not prm.enabled:
+            return ("disabled",)
+        return ("match_low",) if prm.match in ("low", "layout", "edited") else ()
+
     def _refill_tree(self, push=True):
         self.tree.delete(*self.tree.get_children())
         self._row_by_name = {}
@@ -1707,10 +1743,8 @@ class NoDiceApp(ctk.CTk):
                 continue
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
-            tags = () if prm.enabled else ("disabled",)
-            if prm.enabled and prm.match in ("low", "layout", "edited"):
-                tags = ("match_low",)
-            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
+            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=self._row_tags(prm),
+                             image=self._toggle_img[bool(prm.enabled)])
         if push:
             self._push_params_live()
 
@@ -1756,22 +1790,29 @@ class NoDiceApp(ctk.CTk):
 
     def _on_tree_click(self, event):
         self._drag = None
-        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
+        region, column = self.tree.identify_region(event.x, event.y), self.tree.identify_column(event.x)
+        on_col = column == "#0" and region in ("tree", "cell")
+        if region == "cell" and not on_col:
             iid = self.tree.identify_row(event.y)
             if iid and not self._param_q.get().strip():
                 self._drag = {"iid": iid, "moved": False,
                               "by_iid": {i: self.params[self._param_index_from_iid(i)]
                                          for i in self.tree.get_children()}}
-        if self.tree.identify_region(event.x, event.y) == "cell":
-            if self.tree.identify_column(event.x) == "#1":  # On column
-                iid = self.tree.identify_row(event.y)
-                idx = self._param_index_from_iid(iid)
-                if idx is not None and 0 <= idx < len(self.params):
-                    if self._params_locked():
-                        return "break"
-                    self.params[idx].enabled = not self.params[idx].enabled
-                    self._refill_tree()
+        if on_col:                                # the On switch: anywhere in that cell
+            iid = self.tree.identify_row(event.y)
+            idx = self._param_index_from_iid(iid) if iid else None
+            if idx is not None and 0 <= idx < len(self.params):
+                if self._params_locked():
                     return "break"
+                prm = self.params[idx]
+                prm.enabled = not prm.enabled
+                # Just this row, not a rebuild of the whole list.
+                vals = self._row_values(prm)
+                self._row_cache[iid] = vals
+                self.tree.item(iid, values=vals, tags=self._row_tags(prm),
+                               image=self._toggle_img[bool(prm.enabled)])
+                self._push_params_live()
+                return "break"
 
     # Drag a row up or down to reorder the list (not while recording).
     def _on_tree_drag(self, event):
@@ -1805,6 +1846,8 @@ class NoDiceApp(ctk.CTk):
             self.tree.selection_set(self._row_by_name.get(moved.name, ""))
 
     def _on_tree_double(self, event):
+        if self.tree.identify_column(event.x) == "#0":
+            return "break"                       # quick clicks on the switch just toggle it
         if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
             self._edit_param()
 
