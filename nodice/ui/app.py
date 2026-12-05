@@ -1788,8 +1788,22 @@ class NoDiceApp(ctk.CTk):
         except ValueError:
             return None
 
+    def _set_row_enabled(self, iid, state):
+        """Switch one row on/off in place (no rebuild of the list)."""
+        idx = self._param_index_from_iid(iid)
+        if idx is None or not 0 <= idx < len(self.params):
+            return
+        prm = self.params[idx]
+        if prm.enabled == state:
+            return
+        prm.enabled = state
+        vals = self._row_values(prm)
+        self._row_cache[iid] = vals
+        self.tree.item(iid, values=vals, tags=self._row_tags(prm), image=self._toggle_img[bool(state)])
+
     def _on_tree_click(self, event):
         self._drag = None
+        self._paint = None
         region, column = self.tree.identify_region(event.x, event.y), self.tree.identify_column(event.x)
         on_col = column == "#0" and region in ("tree", "cell")
         if region == "cell" and not on_col:
@@ -1804,18 +1818,35 @@ class NoDiceApp(ctk.CTk):
             if idx is not None and 0 <= idx < len(self.params):
                 if self._params_locked():
                     return "break"
-                prm = self.params[idx]
-                prm.enabled = not prm.enabled
-                # Just this row, not a rebuild of the whole list.
-                vals = self._row_values(prm)
-                self._row_cache[iid] = vals
-                self.tree.item(iid, values=vals, tags=self._row_tags(prm),
-                               image=self._toggle_img[bool(prm.enabled)])
+                state = not self.params[idx].enabled
+                self._set_row_enabled(iid, state)
+                # Keep the button down and drag up/down: every row passed over
+                # gets the same state, like painting.
+                self._paint = {"state": state, "last": self.tree.index(iid)}
                 self._push_params_live()
                 return "break"
 
     # Drag a row up or down to reorder the list (not while recording).
     def _on_tree_drag(self, event):
+        paint = getattr(self, "_paint", None)
+        if paint:
+            kids = self.tree.get_children()
+            if not kids:
+                return "break"
+            inside = 0 <= event.y < self.tree.winfo_height()
+            target = self.tree.identify_row(event.y) if inside else ""
+            if target:
+                pos = self.tree.index(target)
+            else:                                 # dragged past the top / bottom edge
+                step = -1 if event.y < self.tree.winfo_height() / 2 else 1
+                pos = min(max(paint["last"] + step, 0), len(kids) - 1)
+            lo, hi = sorted((paint["last"], pos))
+            for iid in kids[lo:hi + 1]:            # fill rows a fast drag skipped
+                self._set_row_enabled(iid, paint["state"])
+            paint["last"] = pos
+            paint["moved"] = True
+            self.tree.see(kids[pos])               # scrolls when you drag off the edge
+            return "break"
         d = getattr(self, "_drag", None)
         if not d:
             return
@@ -1833,6 +1864,11 @@ class NoDiceApp(ctk.CTk):
         self.tree.selection_set(d["iid"])
 
     def _on_tree_drop(self, event):
+        paint, self._paint = getattr(self, "_paint", None), None
+        if paint:
+            if paint.get("moved"):
+                self._push_params_live()
+            return "break"
         d, self._drag = getattr(self, "_drag", None), None
         self.tree.configure(cursor="")
         if not d or not d["moved"]:
