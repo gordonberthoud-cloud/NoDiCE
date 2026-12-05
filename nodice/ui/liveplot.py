@@ -16,12 +16,8 @@ import customtkinter as ctk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
+from . import theme
 from .theme import PLOT_COLORS, TREE_BG
-
-_DARK = "#1b1b1b"
-_AXES = "#242424"
-_GRID = "#3a3a3a"
-_TEXT = "#dce4ee"
 
 
 class _DebouncedCanvas(FigureCanvasTkAgg):
@@ -82,10 +78,10 @@ class LivePlotSlot(ctk.CTkFrame):
         self._list.configure(yscrollcommand=sb.set)
         self._list.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
-        self._list.tag_configure("off", foreground="gray55")
+        self._list.tag_configure("off", foreground=theme.pal()["off"])
         self._list.bind("<ButtonRelease-1>", self._on_list_click)
 
-        self._fig = Figure(figsize=(5, 2.2), dpi=100, facecolor=_DARK)
+        self._fig = Figure(figsize=(5, 2.2), dpi=100, facecolor=theme.pal()["fig"])
         self._ax = self._fig.add_subplot(111)
         self._ax2 = self._ax.twinx()          # every plot has a right-hand Y2 axis
         self._ylim = {"Y1": None, "Y2": None}  # None = automatic range
@@ -96,15 +92,33 @@ class LivePlotSlot(ctk.CTkFrame):
         self._plot_canvas = _DebouncedCanvas(self._fig, master=self)
         self._plot_canvas.get_tk_widget().pack(side="right", fill="both", expand=True, padx=6, pady=6)
         self._plot_canvas.mpl_connect("button_press_event", self._on_click)
+        self._stale = False
+        self._plot_canvas.get_tk_widget().bind("<Map>", self._on_map, add="+")
+        theme._listeners.append(self.apply_theme)    # light / dark switch
+
+    def apply_theme(self):
+        """Re-color the list and the plot for the current light / dark mode."""
+        if not self.winfo_exists():
+            raise RuntimeError("closed")
+        self._list.tag_configure("off", foreground=theme.pal()["off"])
+        for name in self._list.get_children():
+            self._refresh_row(name)
+        self._fig.set_facecolor(theme.pal()["fig"])
+        for _axis, line in self._lines.values():
+            line.remove()
+        self._lines.clear()                  # rebuilt below in the new colors
+        self._style_axes()
+        self.redraw()
 
     # -- styling --------------------------------------------------------------
     def _style_axes(self):
+        p = theme.pal()
         for ax in (self._ax, self._ax2):
-            ax.set_facecolor(_AXES)
-            ax.tick_params(colors=_TEXT, labelsize=8)
+            ax.set_facecolor(p["axes"])
+            ax.tick_params(colors=p["text"], labelsize=8)
             for spine in ax.spines.values():
-                spine.set_color(_GRID)
-        self._ax.grid(True, color=_GRID, linewidth=0.5)
+                spine.set_color(p["grid"])
+        self._ax.grid(True, color=p["grid"], linewidth=0.5)
         self._ax2.patch.set_visible(False)     # don't hide Y1's lines and grid
 
     # -- parameter list -------------------------------------------------------
@@ -162,7 +176,7 @@ class LivePlotSlot(ctk.CTkFrame):
             self._list.item(name, values=(name, "", ""), tags=("off",))
             self._val_text.pop(name, None)
         else:
-            color = self._color_of.get(name, "#888888")
+            color = theme.plot_color(self._color_of.get(name, "#888888"))
             self._list.tag_configure(color, foreground=color)
             self._list.item(name, values=(f"● {name}", axis, self._val_text.get(name, "")), tags=(color,))
 
@@ -243,7 +257,7 @@ class LivePlotSlot(ctk.CTkFrame):
         changed = False
         for name in list(self._lines):
             axis, line = self._lines[name]
-            if plotted.get(name) != axis or line.get_color() != self._color_of.get(name):
+            if plotted.get(name) != axis or line.get_color() != theme.plot_color(self._color_of.get(name, "#888")):
                 line.remove()
                 del self._lines[name]
                 changed = True
@@ -262,7 +276,7 @@ class LivePlotSlot(ctk.CTkFrame):
                 xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
             if name not in self._lines:
                 target = self._ax if axis == "Y1" else self._ax2
-                (line,) = target.plot(xs, ys, color=self._color_of.get(name, "#888"), linewidth=1.3,
+                (line,) = target.plot(xs, ys, color=theme.plot_color(self._color_of.get(name, "#888")), linewidth=1.3,
                                       label=name)
                 self._lines[name] = (axis, line)
                 changed = True
@@ -291,10 +305,17 @@ class LivePlotSlot(ctk.CTkFrame):
             if handles:
                 # On the Y2 axes so it is drawn above both sets of lines.
                 self._legend = self._ax2.legend(handles, labels, loc="upper left", fontsize=7,
-                                                facecolor=_AXES, edgecolor=_GRID)
+                                                facecolor=theme.pal()["axes"], edgecolor=theme.pal()["grid"])
                 for text in self._legend.get_texts():
-                    text.set_color(_TEXT)
+                    text.set_color(theme.pal()["text"])
         if self.winfo_ismapped():
+            self._plot_canvas.draw_idle()
+        else:
+            self._stale = True            # drawn when it comes on screen (see _on_map)
+
+    def _on_map(self, _event=None):
+        if self._stale:
+            self._stale = False
             self._plot_canvas.draw_idle()
 
 
@@ -316,21 +337,21 @@ class AxisRangeDialog(ctk.CTkToplevel):
         ctk.CTkLabel(self, text=title, font=ctk.CTkFont(size=15, weight="bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 2))
         ctk.CTkLabel(self, text="Automatic now" if is_auto else "Fixed range now",
-                     text_color="gray60").grid(row=1, column=0, columnspan=2, sticky="w", padx=16)
+                     text_color=("gray38", "gray60")).grid(row=1, column=0, columnspan=2, sticky="w", padx=16)
         self._min = ctk.CTkEntry(self, width=140)
         self._max = ctk.CTkEntry(self, width=140)
         for r, (lbl, e, v) in enumerate((("Max:", self._max, hi), ("Min:", self._min, lo)), start=2):
             ctk.CTkLabel(self, text=lbl, width=50, anchor="w").grid(row=r, column=0, sticky="w", padx=(16, 4), pady=4)
             e.insert(0, f"{v:.6g}")
             e.grid(row=r, column=1, sticky="w", padx=(0, 16), pady=4)
-        self._msg = ctk.CTkLabel(self, text="", text_color="#e5a50a")
+        self._msg = ctk.CTkLabel(self, text="", text_color=("#9a6700", "#e5a50a"))
         self._msg.grid(row=4, column=0, columnspan=2, sticky="w", padx=16)
         row = ctk.CTkFrame(self, fg_color="transparent")
         row.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 14))
-        ctk.CTkButton(row, text="Auto", width=70, fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(row, text="Auto", width=70, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._auto).pack(side="left")
         ctk.CTkButton(row, text="OK", width=70, command=self._ok).pack(side="left", padx=6)
-        ctk.CTkButton(row, text="Cancel", width=70, fg_color="gray40", command=self.destroy).pack(side="left")
+        ctk.CTkButton(row, text="Cancel", width=70, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="left")
         self.bind("<Return>", lambda _e: self._ok())
         self.bind("<Escape>", lambda _e: self.destroy())
         self.after(50, lambda: (self.lift(), self._max.focus_set()))

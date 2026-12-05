@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 import customtkinter as ctk
 
 from .. import operations
+from . import theme
 from .treeutil import enable_autosize
 
 MAX_ROWS = 3000          # rows kept on screen in "Every frame" mode (all are kept for Save)
@@ -36,7 +37,7 @@ class CanBusPage(ctk.CTkFrame):
         ctk.CTkLabel(self, text="CAN Bus", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(self, text="Watch every frame on the bus and send your own. Uses the adapter and pins "
                                 "from the Connection page. Sending can make modules react, so only send what you understand.",
-                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", padx=18)
+                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=18)
 
         # -- watch controls
         top = ctk.CTkFrame(self, fg_color="transparent")
@@ -45,10 +46,10 @@ class CanBusPage(ctk.CTkFrame):
         self._conn_btn.pack(side="left")
         self._ms_var = tk.BooleanVar(value=True)
         ctk.CTkCheckBox(top, text="MS bus too", variable=self._ms_var, width=100).pack(side="left", padx=(10, 4))
-        self._pause_btn = ctk.CTkButton(top, text="⏸  Pause", width=90, fg_color="gray35", hover_color="gray45",
+        self._pause_btn = ctk.CTkButton(top, text="⏸  Pause", width=90, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                                         command=self._toggle_pause)
         self._pause_btn.pack(side="left", padx=4)
-        ctk.CTkButton(top, text="Clear", width=70, fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(top, text="Clear", width=70, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._clear).pack(side="left", padx=4)
         ctk.CTkButton(top, text="\U0001f4be  Save…", width=90, command=self._save).pack(side="left", padx=4)
         ctk.CTkButton(top, text="⏱  Timing test", width=120, fg_color="gray35", hover_color="gray45",
@@ -60,7 +61,7 @@ class CanBusPage(ctk.CTkFrame):
         self._mode = tk.StringVar(value="Every frame")
         ctk.CTkSegmentedButton(top, values=["Every frame", "One row per ID"], variable=self._mode,
                                command=lambda _v: self._redraw()).pack(side="left", padx=(14, 0))
-        self._count_lbl = ctk.CTkLabel(top, text="", text_color="gray60")
+        self._count_lbl = ctk.CTkLabel(top, text="", text_color=("gray38", "gray60"))
         self._count_lbl.pack(side="right")
 
         # -- frame list
@@ -73,7 +74,7 @@ class CanBusPage(ctk.CTkFrame):
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, minwidth=30, stretch=(c == "data"), anchor="w")
-        self.tree.tag_configure("tx", foreground="#4FA3E0")
+        theme.follow(lambda: self.tree.tag_configure("tx", foreground=theme.pal()["tx"]))
         vsb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -108,7 +109,7 @@ class CanBusPage(ctk.CTkFrame):
         ctk.CTkButton(rep, text="↻  Start repeating", width=140, command=self._send_repeat).pack(side="left", padx=8)
         ctk.CTkButton(rep, text="■  Stop all repeats", width=140, fg_color="#a33", hover_color="#c44",
                       command=self._stop_repeats).pack(side="left", padx=4)
-        self._send_msg = ctk.CTkLabel(rep, text="Double-click a frame above to copy it here.", text_color="gray60")
+        self._send_msg = ctk.CTkLabel(rep, text="Double-click a frame above to copy it here.", text_color=("gray38", "gray60"))
         self._send_msg.pack(side="left", padx=12)
 
     # -- connect -------------------------------------------------------------------
@@ -277,14 +278,14 @@ class CanBusPage(ctk.CTkFrame):
         try:
             can_id, data = operations.parse_frame_text(self._id.get(), self._data.get())
         except ValueError as exc:
-            self._send_msg.configure(text=str(exc), text_color="#e5a50a")
+            self._send_msg.configure(text=str(exc), text_color=("#9a6700", "#e5a50a"))
             return None
         if not self._ext.get() and can_id > 0x7FF:
             self._send_msg.configure(text="An 11-bit ID is at most 7FF. Tick 29-bit for bigger IDs.",
-                                     text_color="#e5a50a")
+                                     text_color=("#9a6700", "#e5a50a"))
             return None
         if not self.connected or self._session is None:
-            self._send_msg.configure(text="Connect first.", text_color="#e5a50a")
+            self._send_msg.configure(text="Connect first.", text_color=("#9a6700", "#e5a50a"))
             return None
         return can_id, data
 
@@ -292,7 +293,7 @@ class CanBusPage(ctk.CTkFrame):
         f = self._frame()
         if f:
             self._session.send(f[0], f[1], extended=bool(self._ext.get()), bus=self._bus.get())
-            self._send_msg.configure(text=f"Sent {f[0]:X}  {_hex(f[1])}", text_color="gray60")
+            self._send_msg.configure(text=f"Sent {f[0]:X}  {_hex(f[1])}", text_color=("gray38", "gray60"))
 
     def _send_repeat(self):
         f = self._frame()
@@ -304,17 +305,17 @@ class CanBusPage(ctk.CTkFrame):
                 raise ValueError
         except ValueError:
             self._send_msg.configure(text="Repeat time must be a whole number of ms, 5 or more.",
-                                     text_color="#e5a50a")
+                                     text_color=("#9a6700", "#e5a50a"))
             return
         self._repeat_n += 1
         self._session.repeat(self._repeat_n, f[0], f[1], ms, extended=bool(self._ext.get()), bus=self._bus.get())
         self._send_msg.configure(text=f"Repeating {f[0]:X}  {_hex(f[1])} every {ms} ms "
-                                      "(Stop all repeats to end)", text_color="gray60")
+                                      "(Stop all repeats to end)", text_color=("gray38", "gray60"))
 
     def _stop_repeats(self):
         if self._session is not None:
             self._session.stop_repeat()
-        self._send_msg.configure(text="All repeats stopped.", text_color="gray60")
+        self._send_msg.configure(text="All repeats stopped.", text_color=("gray38", "gray60"))
 
     def _copy_to_send(self, _event):
         sel = self.tree.selection()

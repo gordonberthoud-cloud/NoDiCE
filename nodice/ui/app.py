@@ -12,6 +12,7 @@ asks for confirmation + auto-backup first.
 
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -72,14 +73,15 @@ def merge_csv_files(sources, dest):
             if not os.path.exists(src):
                 continue
             with open(src, newline="", encoding="utf-8") as inp:
-                for j, line in enumerate(inp):
-                    if j == 0:
-                        if not first and line == header:
-                            continue
-                        if not first:
-                            out.write("\n")    # parameters changed: new header block
-                        header = line
+                line = inp.readline()
+                if not line:
+                    continue                    # empty session file
+                if first or line != header:
+                    if not first:
+                        out.write("\n")        # parameters changed: new header block
+                    header = line
                     out.write(line)
+                shutil.copyfileobj(inp, out, 1 << 20)   # the rest in 1 MB blocks
             first = False
 
 
@@ -113,7 +115,8 @@ def _set_windows_app_id():
 class NoDiceApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        ctk.set_appearance_mode(theme.APPEARANCE)
+        ctk.set_appearance_mode(Settings().get("appearance") or theme.APPEARANCE)
+        ctk.AppearanceModeTracker.add(theme.changed)   # re-color tables and plots on a switch
         ctk.set_default_color_theme(theme.COLOR_THEME)
         self.title(f"NoDiCE  v{__version__}")
         self.geometry(theme.WINDOW_SIZE)
@@ -225,7 +228,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(sb, text="\U0001f527 NoDiCE",
                      font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(22, 2))
         ctk.CTkLabel(sb, text=f"v{__version__}", font=ctk.CTkFont(size=11),
-                     text_color="gray55").pack()
+                     text_color=("gray40", "gray55")).pack()
         ctk.CTkLabel(sb, text="").pack(pady=6)
 
         self._nav = {}
@@ -242,7 +245,7 @@ class NoDiceApp(ctk.CTk):
         # Battery voltage, visible on every page; click for the meter.
         self._vbatt_btn = ctk.CTkButton(sb, text="\U0001f50b  -- V", anchor="w", height=36,
                                         fg_color="transparent", hover_color=("gray70", "gray30"),
-                                        text_color="gray55", font=ctk.CTkFont(size=15, weight="bold"),
+                                        text_color=("gray40", "gray55"), font=ctk.CTkFont(size=15, weight="bold"),
                                         command=self._show_vbatt)
         self._vbatt_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 6))
 
@@ -271,7 +274,7 @@ class NoDiceApp(ctk.CTk):
         self.progress.pack(fill="x", pady=4)
         self.status_var = tk.StringVar(value="Ready.")
         ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
-                     text_color="gray60").pack(fill="x")
+                     text_color=("gray38", "gray60")).pack(fill="x")
 
         self._update_untested_banner()
         self._show("connection")
@@ -337,7 +340,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(f, text="Connection Settings",
                      font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Adapter, car platform, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
-                     text_color="gray60").pack(anchor="w", padx=18)
+                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
 
         grid = ctk.CTkFrame(f, fg_color="transparent")
         grid.pack(fill="x", padx=18, pady=10)
@@ -345,7 +348,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
                       command=self._refresh_devices).grid(row=0, column=2, padx=6)
         self._plat_om = self._labeled_option(grid, 1, "Car Platform:", self.platform_var, [])
-        self._plat_note = ctk.CTkLabel(grid, text="", text_color="#e5a50a", anchor="w", justify="left", wraplength=360)
+        self._plat_note = ctk.CTkLabel(grid, text="", text_color=("#9a6700", "#e5a50a"), anchor="w", justify="left", wraplength=360)
         self._plat_note.grid(row=1, column=2, sticky="w", padx=6)
         self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
         self._pins_om = self._labeled_option(grid, 2, "CAN pins:", self.pins_var, [])
@@ -495,14 +498,14 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(f, text="Checksums", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Check and correct the checksums of a full 2 MB P1 ME9.0 file. "
                      "Works on the file only; nothing is sent to the car.",
-                     text_color="gray60").pack(anchor="w", padx=18)
+                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
         body = ctk.CTkFrame(f, fg_color="transparent")
         body.pack(fill="x", padx=18, pady=(10, 0))
         self.cs_file = self._file_row(body, "File (.bin):", types=[("Binary", "*.bin"), ("All files", "*.*")])
         ctk.CTkLabel(body, text="The ECU checks two tables when it starts: the code table at 0x0A0000 and the "
                      "calibration table inside the maps. Edited maps need both corrected, or the car "
                      "won't start. Your original file is never changed: corrections go to a new file.",
-                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
+                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(anchor="w", pady=8)
         ctk.CTkButton(row, text="\U0001f50d  Check", command=self._on_cs_check).pack(side="left")
@@ -579,10 +582,10 @@ class NoDiceApp(ctk.CTk):
             ctk.CTkLabel(f, text=t, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
 
         def body(t):
-            ctk.CTkLabel(f, text=t, text_color="gray60", wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
+            ctk.CTkLabel(f, text=t, text_color=("gray38", "gray60"), wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
 
         def bullet(t):
-            ctk.CTkLabel(f, text="  \u2022  " + t, text_color="gray60", wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
+            ctk.CTkLabel(f, text="  \u2022  " + t, text_color=("gray38", "gray60"), wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
 
         ctk.CTkLabel(f, text="PIN / Security", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         body("Where a security PIN is and isn't needed on your car.")
@@ -620,16 +623,21 @@ class NoDiceApp(ctk.CTk):
         self.frames["settings"] = f
         ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
-                     text_color="gray60").pack(anchor="w", padx=18)
+                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
 
         def section(title, note):
             box = ctk.CTkFrame(f, corner_radius=10)
             box.pack(fill="x", padx=18, pady=(14, 0))
             ctk.CTkLabel(box, text=title, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
-            ctk.CTkLabel(box, text=note, text_color="gray60", justify="left").pack(anchor="w", padx=14)
+            ctk.CTkLabel(box, text=note, text_color=("gray38", "gray60"), justify="left").pack(anchor="w", padx=14)
             row = ctk.CTkFrame(box, fg_color="transparent")
             row.pack(anchor="w", padx=14, pady=10)
             return row
+
+        row = section("Appearance", "Light, Dark, or System (follows Windows' light / dark setting).")
+        self.appearance_var = tk.StringVar(value=self.settings.get("appearance") or theme.APPEARANCE)
+        ctk.CTkSegmentedButton(row, values=list(theme.APPEARANCE_CHOICES), variable=self.appearance_var,
+                               command=self._on_appearance).pack(side="left")
 
         row = section("Updates", f"You have NoDiCE v{__version__}.")
         self._update_btn = ctk.CTkButton(
@@ -639,7 +647,7 @@ class NoDiceApp(ctk.CTk):
 
         row = section("Error log", f"Details of anything that went wrong are saved to:\n{error_log_path()}")
         ctk.CTkButton(row, text="\U0001f4c4  View Error Log", command=self._on_error_log).pack(side="left")
-        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
 
         row = section("CAN traffic logs (Read and Flash)",
@@ -647,7 +655,7 @@ class NoDiceApp(ctk.CTk):
                       f"belongs to. The newest {traffic.KEEP} are kept (a whole-flash read can be a few hundred MB):\n"
                       + can_log_dir())
         ctk.CTkButton(row, text="\U0001f4c4  View CAN Logs", command=self._on_can_logs).pack(side="left")
-        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=lambda: open_in_explorer(can_log_dir())).pack(side="left", padx=8)
         self.record_traffic_var = tk.BooleanVar(value=bool(self.settings.get("record_traffic")))
         operations.RECORD_TRAFFIC = bool(self.record_traffic_var.get())
@@ -664,8 +672,13 @@ class NoDiceApp(ctk.CTk):
         row = section("Remembered settings",
                       "Your adapter, CAN pins, target ECU and list order are remembered here:\n"
                       + self.settings.path)
-        ctk.CTkButton(row, text="\U0001f4c2  Open folder", fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(row, text="\U0001f4c2  Open folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=lambda: open_in_explorer(self.settings.path)).pack(side="left")
+
+    def _on_appearance(self, choice):
+        ctk.set_appearance_mode(choice)
+        self._remember("appearance", choice)
+        theme.changed()
 
     # ---- Flasher ------------------------------------------------------------
     LOADERS = ("Volvo (stock)", "NoDiCE fast (experimental)")
@@ -686,7 +699,7 @@ class NoDiceApp(ctk.CTk):
             command=self._explain_untested)
         self._flasher_title = ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold"))
         self._flasher_title.pack(anchor="w", padx=18, pady=(14, 2))
-        self._flasher_sub = ctk.CTkLabel(f, text="", text_color="gray60")
+        self._flasher_sub = ctk.CTkLabel(f, text="", text_color=("gray38", "gray60"))
         self._flasher_sub.pack(anchor="w", padx=18)
 
         cols = ctk.CTkFrame(f, fg_color="transparent")
@@ -697,7 +710,7 @@ class NoDiceApp(ctk.CTk):
             c = ctk.CTkFrame(cols, corner_radius=10)
             c.grid(row=0, column=col, sticky="nsew", padx=4)
             ctk.CTkLabel(c, text=title, font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
-            ctk.CTkLabel(c, text=sub, text_color="gray60").pack(anchor="w", padx=14)
+            ctk.CTkLabel(c, text=sub, text_color=("gray38", "gray60")).pack(anchor="w", padx=14)
             return c
 
         def row(c, label):
@@ -766,7 +779,7 @@ class NoDiceApp(ctk.CTk):
                         command=self._on_allow_boot).pack(anchor="w", padx=14, pady=(2, 0))
         ctk.CTkLabel(self._fast_opts, text="NoDiCE fast: reads all 2 MB; flashing only rewrites the blocks "
                      "that differ from the file. Experimental -- try it on a spare ECU first.",
-                     text_color="#e5a50a", wraplength=420, justify="left").pack(anchor="w", padx=14)
+                     text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")
@@ -776,16 +789,18 @@ class NoDiceApp(ctk.CTk):
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
                       command=self._on_flash).pack(side="left")
         self._compare_btn = ctk.CTkButton(brow, text="⇄  Compare ECU to file", width=170,
-                                          fg_color="gray35", hover_color="gray45",
+                                          fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                                           command=self._on_compare)
 
         # Tools row + Advanced
         tools = ctk.CTkFrame(f, fg_color="transparent")
         tools.pack(fill="x", padx=18, pady=(2, 0))
         ctk.CTkButton(tools, text="⏹  Stop", width=90, fg_color=theme.GREY, command=self._on_stop).pack(side="left")
-        ctk.CTkButton(tools, text="▶  Wake buses", width=120, fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(tools, text="▶  Wake buses", width=120, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_wakeup).pack(side="left", padx=(14, 6))
-        ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(tools, text="\U0001f552  Set clock", width=110, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
                                       border_width=1, command=self._toggle_advanced)
@@ -803,7 +818,7 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(self._adv, text="Leave these empty / 0x0 for the engine ECU: NoDiCE uses its built-in P1 ME9.0 "
                      "bootloader. No PIN is needed to read, log or flash the engine ECU on a P1 -- see the PIN "
                      "page for why, and where a PIN does matter.",
-                     text_color="gray60", wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
+                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
         self._adv_open = False
 
         self.flasher_log = self._log_box(f)
@@ -883,10 +898,10 @@ class NoDiceApp(ctk.CTk):
             self._flash_info.configure(text="Can't open that file.", text_color=theme.RED); return
         if not path.lower().endswith(".bin") or len(data) != checksums.IMAGE_SIZE:
             self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for 2 MB P1 ME9.0 .bin files.)",
-                                       text_color="gray60"); return
+                                       text_color=("gray38", "gray60")); return
         res = checksums.check(data)
         if res["problem"]:
-            self._flash_info.configure(text="⚠  " + res["problem"], text_color="#e5a50a")
+            self._flash_info.configure(text="⚠  " + res["problem"], text_color=("#9a6700", "#e5a50a"))
         elif res["ok"]:
             n = len(res["blocks"]) - res["unchecked"]
             self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  checksums OK ({n} blocks)", text_color=theme.GREEN)
@@ -907,8 +922,8 @@ class NoDiceApp(ctk.CTk):
                                            fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
                                            command=self._toggle_connection)
         self._connect_btn.pack(side="right")
-        ctk.CTkButton(hdr, text="↺  Reset Min/Max", width=130, fg_color="gray35",
-                      hover_color="gray25", command=self._reset_minmax).pack(side="right", padx=8)
+        ctk.CTkButton(hdr, text="↺  Reset Min/Max", width=130, fg_color=("gray52", "gray35"),
+                      hover_color=("gray42", "gray25"), command=self._reset_minmax).pack(side="right", padx=8)
 
         # One search box for both the Parameters list and the plot pickers.
         srow = ctk.CTkFrame(f, fg_color="transparent")
@@ -917,7 +932,7 @@ class NoDiceApp(ctk.CTk):
         self._param_q = tk.StringVar()
         ctk.CTkEntry(srow, textvariable=self._param_q, width=300,
                      placeholder_text="Search parameters (name, description, unit)").pack(side="left", padx=6)
-        ctk.CTkButton(srow, text="✕", width=28, height=26, fg_color="gray35", hover_color="gray45",
+        ctk.CTkButton(srow, text="✕", width=28, height=26, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=lambda: self._param_q.set("")).pack(side="left")
         self._search_after = None
         self._param_q.trace_add("write", lambda *_a: self._schedule_param_search())
@@ -938,12 +953,14 @@ class NoDiceApp(ctk.CTk):
                                       font=ctk.CTkFont(size=17, weight="bold"),
                                       command=self._toggle_logging)
         self._log_btn.pack(side="left")
-        ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
-                      command=self._save_log).pack(side="left", padx=10)
+        self._save_log_btn = ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
+                                           command=self._save_log)
+        self._save_log_btn.pack(side="left", padx=10)
+        self._saving_log = False
         info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
-        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color="gray55", anchor="e")
+        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color=("gray40", "gray55"), anchor="e")
         self._log_status.pack(anchor="e")
-        self._poll_info = ctk.CTkLabel(info, text="Space starts / stops logging", text_color="gray55", anchor="e")
+        self._poll_info = ctk.CTkLabel(info, text="Space starts / stops logging", text_color=("gray40", "gray55"), anchor="e")
         self._poll_info.pack(anchor="e")
         self._update_log_button()
         self.bind_all("<KeyPress-space>", self._on_space, add="+")
@@ -953,20 +970,28 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(file_row, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left")
         ctk.CTkButton(file_row, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
         ctk.CTkButton(file_row, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
-        ctk.CTkButton(file_row, text="\U0001f5d1  Clear All", width=100, fg_color="gray40", command=self._clear_params).pack(side="left", padx=6)
-        self._params_status = ctk.CTkLabel(file_row, text="No file loaded", text_color="gray55")
+        ctk.CTkButton(file_row, text="\U0001f5d1  Clear All", width=100, fg_color=("gray55", "gray40"), command=self._clear_params).pack(side="left", padx=6)
+        self._params_status = ctk.CTkLabel(file_row, text="No file loaded", text_color=("gray40", "gray55"))
         self._params_status.pack(side="right", padx=6)
 
         tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
-        self._style_tree()
-        self.tree = ttk.Treeview(tree_frame, columns=theme.TREE_COLS, show="headings",
+        theme.follow(self._style_tree)
+        # The On column is the tree column (#0) so it can show a toggle switch
+        # image: a plain ☑/☐ character was tiny and hard to hit.
+        self.tree = ttk.Treeview(tree_frame, columns=theme.TREE_COLS, show="tree headings",
+                                 displaycolumns=theme.TREE_COLS[1:],
                                  selectmode="browse", style="Volvo.Treeview")
-        for col, hdr, w in zip(theme.TREE_COLS, theme.TREE_HDRS, theme.TREE_WIDTHS):
-            anchor = "center" if col == "enabled" else "w"
+        self.tree.heading("#0", text="On", command=lambda: self._sort_by("enabled"))
+        self.tree.column("#0", width=64, minwidth=64, anchor="center", stretch=False)
+        for col, hdr, w in zip(theme.TREE_COLS[1:], theme.TREE_HDRS[1:], theme.TREE_WIDTHS[1:]):
             self.tree.heading(col, text=hdr, command=lambda c=col: self._sort_by(c))
-            self.tree.column(col, width=w, minwidth=30, anchor=anchor, stretch=False)
-        self.tree.tag_configure("disabled", foreground=theme.TREE_DISABLED_FG)
-        self.tree.tag_configure("match_low", foreground="#e5a50a")   # low-confidence port: check it
+            self.tree.column(col, width=w, minwidth=30, anchor="w", stretch=False)
+        self._toggle_img = {}
+        theme.follow(self._draw_toggles)
+        def tree_tags():
+            self.tree.tag_configure("disabled", foreground=theme.pal()["disabled"])
+            self.tree.tag_configure("match_low", foreground=theme.pal()["warn"])  # low-confidence port: check it
+        theme.follow(tree_tags)
         vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -984,34 +1009,34 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(act, text="\U0001f517  Match to A2L…", width=140, command=self._match_to_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
-        ctk.CTkButton(act, text="Enable All", width=90, fg_color="gray35", command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
-        ctk.CTkButton(act, text="Disable All", width=90, fg_color="gray35", command=lambda: self._set_all(False)).pack(side="left")
+        ctk.CTkButton(act, text="Enable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
+        ctk.CTkButton(act, text="Disable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(False)).pack(side="left")
         ctk.CTkLabel(act, text="Drag rows to reorder  •  double-click to edit",
-                     text_color="gray55").pack(side="right", padx=6)
+                     text_color=("gray40", "gray55")).pack(side="right", padx=6)
 
     def _build_plot_tab(self, tab):
         toolbar = ctk.CTkFrame(tab, fg_color="transparent"); toolbar.pack(fill="x", pady=(4, 6))
-        ctk.CTkLabel(toolbar, text="Plots:", text_color="gray70").pack(side="left", padx=(2, 6))
-        ctk.CTkButton(toolbar, text="−", width=28, height=26, fg_color="gray35",
+        ctk.CTkLabel(toolbar, text="Plots:", text_color=("gray30", "gray70")).pack(side="left", padx=(2, 6))
+        ctk.CTkButton(toolbar, text="−", width=28, height=26, fg_color=("gray52", "gray35"),
                       command=lambda: self._set_plot_count(self._plot_count - 1)).pack(side="left")
         self._plot_count_lbl = ctk.CTkLabel(toolbar, text="1", width=24, font=ctk.CTkFont(size=13, weight="bold"))
         self._plot_count_lbl.pack(side="left", padx=2)
-        ctk.CTkButton(toolbar, text="+", width=28, height=26, fg_color="gray35",
+        ctk.CTkButton(toolbar, text="+", width=28, height=26, fg_color=("gray52", "gray35"),
                       command=lambda: self._set_plot_count(self._plot_count + 1)).pack(side="left")
-        ctk.CTkLabel(toolbar, text="Window:", text_color="gray70").pack(side="left", padx=(16, 4))
+        ctk.CTkLabel(toolbar, text="Window:", text_color=("gray30", "gray70")).pack(side="left", padx=(16, 4))
         self._plot_win = ctk.CTkOptionMenu(toolbar, values=theme.WINDOW_CHOICES, width=78, height=26,
                                            command=self._on_window_change)
         self._plot_win.set("30s"); self._plot_win.pack(side="left")
         self._pause_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(toolbar, text="Pause", variable=self._pause_var, width=70).pack(side="left", padx=(16, 4))
-        ctk.CTkButton(toolbar, text="Clear Traces", width=95, height=26, fg_color="gray35",
+        ctk.CTkButton(toolbar, text="Clear Traces", width=95, height=26, fg_color=("gray52", "gray35"),
                       command=self._clear_traces).pack(side="left", padx=(8, 0))
         self._only_plotted_var = tk.BooleanVar(value=False)
-        self._only_btn = ctk.CTkButton(toolbar, text="Hide unselected", width=130, height=26, fg_color="gray35",
+        self._only_btn = ctk.CTkButton(toolbar, text="Hide unselected", width=130, height=26, fg_color=("gray52", "gray35"),
                                        command=self._toggle_only_plotted)
         self._only_btn.pack(side="left", padx=(8, 0))
         ctk.CTkLabel(toolbar, text="Click a name: off → Y1 → Y2  •  double-click an axis to set its range",
-                     text_color="gray55").pack(side="right", padx=6)
+                     text_color=("gray40", "gray55")).pack(side="right", padx=6)
 
         self._plots_container = ctk.CTkFrame(tab, fg_color="transparent")
         self._plots_container.pack(fill="both", expand=True)
@@ -1057,12 +1082,18 @@ class NoDiceApp(ctk.CTk):
             style.theme_use("clam")
         except Exception:
             pass
-        style.configure("Volvo.Treeview", background=theme.TREE_BG, foreground=theme.TREE_FG,
-                        fieldbackground=theme.TREE_BG, borderwidth=0, rowheight=24, font=("Consolas", 11),
-                        bordercolor=theme.TREE_BG, lightcolor=theme.TREE_BG, darkcolor=theme.TREE_BG)
-        style.configure("Volvo.Treeview.Heading", background=theme.TREE_HEAD_BG, foreground=theme.TREE_FG,
-                        borderwidth=1, relief="flat", font=("Segoe UI", 10, "bold"))
-        style.map("Volvo.Treeview", background=[("selected", theme.TREE_SEL)], foreground=[("selected", "white")])
+        p = theme.pal()
+        import tkinter.font as tkfont
+        body = theme.table_font(10)
+        # Row height from the font's real height, so rows aren't cramped when
+        # Windows display scaling is 125 % / 150 % (a fixed 24 px squashed them).
+        row_h = int(tkfont.Font(font=body).metrics("linespace") * 1.55) + 2
+        style.configure("Volvo.Treeview", background=p["tree_bg"], foreground=p["tree_fg"],
+                        fieldbackground=p["tree_bg"], borderwidth=0, rowheight=row_h, font=body,
+                        bordercolor=p["tree_bg"], lightcolor=p["tree_bg"], darkcolor=p["tree_bg"])
+        style.configure("Volvo.Treeview.Heading", background=p["head_bg"], foreground=p["tree_fg"],
+                        borderwidth=1, relief="flat", font=theme.table_font(10, "bold"), padding=(4, 3))
+        style.map("Volvo.Treeview", background=[("selected", p["sel"])], foreground=[("selected", "white")])
 
     def _log(self, box, text):
         box.insert("end", text + "\n"); box.see("end")
@@ -1300,6 +1331,10 @@ class NoDiceApp(ctk.CTk):
     def _on_wakeup(self):
         d, p = self.selected_device(), self.selected_pins()
         self._run(lambda: operations.wakeup(d, p, self._cb_status()))
+
+    def _on_set_clock(self):
+        d, p = self.selected_device(), self.selected_pins()
+        self._run(lambda: operations.set_clock(d, p, self._cb_status()))
 
     def _on_test(self):
         d, p = self.selected_device(), self.selected_pins()
@@ -1700,6 +1735,36 @@ class NoDiceApp(ctk.CTk):
         hay = f"{prm.name} {prm.description} {prm.unit}".lower()
         return all(w in hay for w in q.split())
 
+    def _draw_toggles(self):
+        """On/off switch pictures for the On column, drawn for the current
+        theme and row height (updated in place, so every row follows)."""
+        from PIL import Image, ImageDraw, ImageTk
+        import tkinter.font as tkfont
+        p = theme.pal()
+        h = max(14, int(tkfont.Font(font=theme.table_font(10)).metrics("linespace") * 1.05))
+        w = int(h * 1.9)
+        k = 4                                   # draw big, shrink: smooth edges
+        for on in (True, False):
+            img = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            track = "#2ea043" if on else ("#5a5f66" if theme.mode() == "dark" else "#c4c8cc")
+            d.rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=h * k // 2, fill=track)
+            pad = 2 * k
+            r_ = h * k - 2 * pad
+            x0 = w * k - pad - r_ if on else pad
+            d.ellipse((x0, pad, x0 + r_, pad + r_), fill="#ffffff" if on else
+                      ("#c9ced3" if theme.mode() == "dark" else "#ffffff"))
+            img = img.resize((w, h), Image.LANCZOS)
+            if on in self._toggle_img:
+                self._toggle_img[on].paste(img)
+            else:
+                self._toggle_img[on] = ImageTk.PhotoImage(img, master=self)
+
+    def _row_tags(self, prm):
+        if not prm.enabled:
+            return ("disabled",)
+        return ("match_low",) if prm.match in ("low", "layout", "edited") else ()
+
     def _refill_tree(self, push=True):
         self.tree.delete(*self.tree.get_children())
         self._row_by_name = {}
@@ -1709,10 +1774,8 @@ class NoDiceApp(ctk.CTk):
                 continue
             iid = f"row{idx}"
             self._row_by_name[prm.name] = iid
-            tags = () if prm.enabled else ("disabled",)
-            if prm.enabled and prm.match in ("low", "layout", "edited"):
-                tags = ("match_low",)
-            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=tags)
+            self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=self._row_tags(prm),
+                             image=self._toggle_img[bool(prm.enabled)])
         if push:
             self._push_params_live()
 
@@ -1756,27 +1819,65 @@ class NoDiceApp(ctk.CTk):
         except ValueError:
             return None
 
+    def _set_row_enabled(self, iid, state):
+        """Switch one row on/off in place (no rebuild of the list)."""
+        idx = self._param_index_from_iid(iid)
+        if idx is None or not 0 <= idx < len(self.params):
+            return
+        prm = self.params[idx]
+        if prm.enabled == state:
+            return
+        prm.enabled = state
+        vals = self._row_values(prm)
+        self._row_cache[iid] = vals
+        self.tree.item(iid, values=vals, tags=self._row_tags(prm), image=self._toggle_img[bool(state)])
+
     def _on_tree_click(self, event):
         self._drag = None
-        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
+        self._paint = None
+        region, column = self.tree.identify_region(event.x, event.y), self.tree.identify_column(event.x)
+        on_col = column == "#0" and region in ("tree", "cell")
+        if region == "cell" and not on_col:
             iid = self.tree.identify_row(event.y)
             if iid and not self._param_q.get().strip():
                 self._drag = {"iid": iid, "moved": False,
                               "by_iid": {i: self.params[self._param_index_from_iid(i)]
                                          for i in self.tree.get_children()}}
-        if self.tree.identify_region(event.x, event.y) == "cell":
-            if self.tree.identify_column(event.x) == "#1":  # On column
-                iid = self.tree.identify_row(event.y)
-                idx = self._param_index_from_iid(iid)
-                if idx is not None and 0 <= idx < len(self.params):
-                    if self._params_locked():
-                        return "break"
-                    self.params[idx].enabled = not self.params[idx].enabled
-                    self._refill_tree()
+        if on_col:                                # the On switch: anywhere in that cell
+            iid = self.tree.identify_row(event.y)
+            idx = self._param_index_from_iid(iid) if iid else None
+            if idx is not None and 0 <= idx < len(self.params):
+                if self._params_locked():
                     return "break"
+                state = not self.params[idx].enabled
+                self._set_row_enabled(iid, state)
+                # Keep the button down and drag up/down: every row passed over
+                # gets the same state, like painting.
+                self._paint = {"state": state, "last": self.tree.index(iid)}
+                self._push_params_live()
+                return "break"
 
     # Drag a row up or down to reorder the list (not while recording).
     def _on_tree_drag(self, event):
+        paint = getattr(self, "_paint", None)
+        if paint:
+            kids = self.tree.get_children()
+            if not kids:
+                return "break"
+            inside = 0 <= event.y < self.tree.winfo_height()
+            target = self.tree.identify_row(event.y) if inside else ""
+            if target:
+                pos = self.tree.index(target)
+            else:                                 # dragged past the top / bottom edge
+                step = -1 if event.y < self.tree.winfo_height() / 2 else 1
+                pos = min(max(paint["last"] + step, 0), len(kids) - 1)
+            lo, hi = sorted((paint["last"], pos))
+            for iid in kids[lo:hi + 1]:            # fill rows a fast drag skipped
+                self._set_row_enabled(iid, paint["state"])
+            paint["last"] = pos
+            paint["moved"] = True
+            self.tree.see(kids[pos])               # scrolls when you drag off the edge
+            return "break"
         d = getattr(self, "_drag", None)
         if not d:
             return
@@ -1794,6 +1895,11 @@ class NoDiceApp(ctk.CTk):
         self.tree.selection_set(d["iid"])
 
     def _on_tree_drop(self, event):
+        paint, self._paint = getattr(self, "_paint", None), None
+        if paint:
+            if paint.get("moved"):
+                self._push_params_live()
+            return "break"
         d, self._drag = getattr(self, "_drag", None), None
         self.tree.configure(cursor="")
         if not d or not d["moved"]:
@@ -1807,6 +1913,8 @@ class NoDiceApp(ctk.CTk):
             self.tree.selection_set(self._row_by_name.get(moved.name, ""))
 
     def _on_tree_double(self, event):
+        if self.tree.identify_column(event.x) == "#0":
+            return "break"                       # quick clicks on the switch just toggle it
         if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
             self._edit_param()
 
@@ -2018,7 +2126,7 @@ class NoDiceApp(ctk.CTk):
         on = not self._only_plotted_var.get()
         self._only_plotted_var.set(on)
         self._only_btn.configure(text="Show all" if on else "Hide unselected",
-                                 fg_color=theme.BLUE if on else "gray35")
+                                 fg_color=theme.BLUE if on else ("gray52", "gray35"))
         self._sync_plots()
 
     def _on_window_change(self, val):
@@ -2120,6 +2228,9 @@ class NoDiceApp(ctk.CTk):
         return f"Datalog_{max(highest + 1, self._log_save_counter):03d}"
 
     def _start_logging(self):
+        if getattr(self, "_saving_log", False):
+            self._status("Still saving the last log: one moment.")
+            return
         if self._recording:
             messagebox.showinfo("Already recording", parent=self, message="Logging is already running.")
             return
@@ -2208,20 +2319,37 @@ class NoDiceApp(ctk.CTk):
                                             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
         if not path:
             return
-        try:
-            merge_csv_files(sessions, path)
-        except Exception as exc:
-            messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{exc}")
+        # Joining an hour of logging can be tens of MB: do it on a worker
+        # thread so the window keeps responding (it froze for a while before).
+        self._saving_log = True
+        self._save_log_btn.configure(state="disabled", text="Saving…")
+        self._log_status.configure(text=f"Saving {os.path.basename(path)}…")
+
+        def work():
+            try:
+                merge_csv_files(sessions, path)
+                self._post("log_saved", {"path": path, "sessions": sessions})
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                self._post("log_saved", {"path": path, "error": str(exc)})
+        threading.Thread(target=work, daemon=True).start()
+
+    def _log_saved(self, res):
+        self._saving_log = False
+        self._save_log_btn.configure(state="normal", text="\U0001f4be  Save Log…")
+        path = res["path"]
+        if "error" in res:
+            self._update_log_status()
+            messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{res['error']}")
             return
-        for f in sessions:
+        for f in res["sessions"]:
             try:
                 os.remove(f)
             except OSError:
                 pass
-        self._log_temp_files = []
+        self._log_temp_files = [f for f in self._log_temp_files if f not in res["sessions"]]
         self._log_session_n = 0
         self._log_save_counter += 1
-        self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color="#4CAF50")
+        self._log_status.configure(text=f"\u2705  Saved → {os.path.basename(path)}", text_color=("#2e7d32", "#4CAF50"))
 
     def _on_record_traffic(self):
         on = bool(self.record_traffic_var.get())
@@ -2284,17 +2412,17 @@ class NoDiceApp(ctk.CTk):
 
     def _update_log_status(self):
         conn = "Connected" if self._connected else "Disconnected"
-        color = "#4CAF50" if self._connected else "gray55"
+        color = ("#2e7d32", "#4CAF50") if self._connected else ("gray40", "gray55")
         sessions = len(self._log_temp_files)
         if self._recording and sessions:
             name = os.path.basename(self._log_temp_files[-1])
             rec = f"● Recording → {name} ({sessions} session{'s' if sessions > 1 else ''})"
-            color = "#4CAF50"
+            color = ("#2e7d32", "#4CAF50")
         elif sessions:
             last = os.path.basename(self._log_temp_files[-1])
             rec = f"■ Paused — {sessions} session{'s' if sessions > 1 else ''} ({last}) — not saved"
             if not self._connected:
-                color = "#e67e22"
+                color = ("#b85c00", "#e67e22")
         else:
             rec = "No log started"
         self._log_status.configure(text=f"{conn} • {rec}", text_color=color)
@@ -2338,7 +2466,15 @@ class NoDiceApp(ctk.CTk):
             self._status("Update found. It will install when you check again after the current job.")
             return
         if status == "available":
-            # Found something -- install it, then relaunch.
+            ver = res.get("version")
+            what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
+            if not messagebox.askyesno("Update found", parent=self,
+                                       message=f"Update found, would you like to install now?\n\n{what}\n"
+                                               "NoDiCE closes and reopens to install it."):
+                self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+                self._status("Update not installed. Check for Updates again whenever you're ready.")
+                return
+            # Install it, then relaunch.
             self._update_btn.configure(state="disabled", text="Installing…")
             self._status(res.get("message", "Update found, installing…"))
             def work():
@@ -2438,6 +2574,8 @@ class NoDiceApp(ctk.CTk):
                         self._logger_disconnected()
                 elif kind == "update_result":
                     self._handle_update_result(payload)
+                elif kind == "log_saved":
+                    self._log_saved(payload)
                 elif kind == "update_applied":
                     self._handle_update_applied(payload)
                 elif kind == "vbatt":

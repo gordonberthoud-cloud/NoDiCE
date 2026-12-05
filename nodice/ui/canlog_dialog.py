@@ -33,7 +33,7 @@ class CanLogDialog(ctk.CTkToplevel):
         self._rows = []
 
         ctk.CTkLabel(self, text=f"Saved in: {can_log_dir()}", anchor="w",
-                     text_color="gray65").pack(fill="x", padx=14, pady=(12, 4))
+                     text_color=("gray35", "gray65")).pack(fill="x", padx=14, pady=(12, 4))
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=14, pady=4)
 
@@ -50,7 +50,7 @@ class CanLogDialog(ctk.CTkToplevel):
 
         right = ctk.CTkFrame(body, fg_color="transparent")
         right.pack(side="left", fill="both", expand=True, padx=(8, 0))
-        self._note = ctk.CTkLabel(right, text="", anchor="w", text_color="gray65")
+        self._note = ctk.CTkLabel(right, text="", anchor="w", text_color=("gray35", "gray65"))
         self._note.pack(fill="x")
         self._box = ctk.CTkTextbox(right, font=ctk.CTkFont(family="Consolas", size=12), wrap="none")
         self._box.pack(fill="both", expand=True)
@@ -61,7 +61,7 @@ class CanLogDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="\U0001f4c2  Open log folder", width=150,
                       command=self._open_folder).pack(side="left", padx=6)
         ctk.CTkButton(row, text="↻  Refresh", width=100, command=self._load).pack(side="left", padx=6)
-        ctk.CTkButton(row, text="Close", width=90, fg_color="gray40", command=self.destroy).pack(side="right")
+        ctk.CTkButton(row, text="Close", width=90, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="right")
         self._load()
         self.after(50, self.lift)
 
