@@ -30,6 +30,7 @@ from .platforms import p1
 
 REQ_ID = 0x7E0       # engine ECU, physical request
 RESP_ID = 0x7E8      # engine ECU reply
+FUNC_ID = 0x7DF      # "anyone": every emissions ECU answers on 0x7E8-0x7EF
 FUNC_ID = 0x7DF      # functional (everyone) request
 
 # ---------------------------------------------------------------------------
@@ -99,7 +100,8 @@ class ObdConnection:
                 ch.set_config([(c.J1962_PINS, self.pins)])
             ch.set_config([(c.DATA_RATE, self.baud), (c.LOOPBACK, 0),
                            (c.BIT_SAMPLE_POINT, p1.sample_point_for(self.baud))])
-            ch.start_pass_filter([0x00, 0x00, 0x07, 0xFF], [0x00, 0x00, RESP_ID >> 8, RESP_ID & 0xFF])
+            # Replies from any emissions ECU (0x7E8-0x7EF), not just 0x7E8.
+            ch.start_pass_filter([0x00, 0x00, 0x07, 0xF8], [0x00, 0x00, RESP_ID >> 8, RESP_ID & 0xFF])
             ch.clear_rx_buffer()
             self._ch = ch
         except BaseException:
@@ -127,15 +129,37 @@ class ObdConnection:
     def _recv(self, deadline):
         while time.monotonic() < deadline:
             for can_id, payload in self._ch.read(max_msgs=1, timeout=50):
-                if (can_id & 0x7FF) == RESP_ID and payload:
+                if 0x7E8 <= (can_id & 0x7FF) <= 0x7EF and payload:
+                    self.reply_id = can_id & 0x7FF
                     return bytes(payload)
         return None
 
+    tx_id = REQ_ID          # switches to 0x7DF if the engine ECU ignores 0x7E0
+    reply_id = RESP_ID
+    answered = False        # has anything answered yet in this session?
+
     def request(self, payload, timeout=1.0):
-        """Send one J1979 request (a single frame) and return the reply payload."""
+        """Send one J1979 request and return the reply payload. If the very
+        first request gets no answer on 0x7E0, it is asked once more to
+        everyone (0x7DF) before giving up."""
+        try:
+            data = self._request(payload, timeout)
+        except ObdError as exc:
+            if self.answered or self.tx_id == FUNC_ID or "no answer" not in str(exc):
+                raise
+            self.tx_id = FUNC_ID
+            try:
+                data = self._request(payload, timeout)
+            except ObdError:
+                self.tx_id = REQ_ID
+                raise ObdError(NO_OBD) from None
+        self.answered = True
+        return data
+
+    def _request(self, payload, timeout):
         payload = bytes(payload)
         self._ch.clear_rx_buffer()
-        self._send(REQ_ID, bytes([len(payload)]) + payload)
+        self._send(self.tx_id, bytes([len(payload)]) + payload)
         deadline = time.monotonic() + timeout
         while True:
             f = self._recv(deadline)
@@ -147,7 +171,7 @@ class ObdConnection:
             elif kind == 1:                                # first frame: ask for the rest
                 total = ((f[0] & 0xF) << 8) | f[1]
                 data = bytearray(f[2:8])
-                self._send(REQ_ID, b"\x30\x00\x00")
+                self._send(self.reply_id - 8, b"\x30\x00\x00")   # flow control to whoever answered
                 seq = 1
                 while len(data) < total:
                     cf = self._recv(time.monotonic() + timeout)
@@ -257,6 +281,10 @@ def supported_pids(conn, mode, frame=None):
     return out
 
 
+NO_OBD = ("no ECU answered standard OBD-II (11-bit CAN, 500k, asked 0x7E0 and 0x7DF). "
+          "The Volvo code list below doesn't need it")
+
+
 def read_all(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Everything the DTC tab shows, in one session. Each part fails on its own."""
     say = on_status or (lambda m: None)
@@ -267,6 +295,11 @@ def read_all(device, pins=p1.PINS_DEFAULT, on_status=None):
             res["readiness"] = parse_readiness(conn.request([0x01, 0x01]))
         except ObdError as exc:
             res["readiness_error"] = str(exc)
+            if str(exc) == NO_OBD:
+                # Nothing answers OBD-II at all: don't wait through every request.
+                res["obd_error"] = NO_OBD
+                say("DTC read finished.")
+                return res
         for mode, key, what in ((0x03, "stored", "stored"), (0x07, "pending", "pending"),
                                 (0x0A, "permanent", "permanent")):
             say(f"Reading {what} codes...")

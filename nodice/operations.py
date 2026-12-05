@@ -194,9 +194,16 @@ def read_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):
     on_status = on_status or (lambda m: None)
     with D2Connection(device, pins) as conn:
         on_status("Asking the engine ECU for its Volvo code list (D2)...")
-        raw = d2.request.process(conn.can, d2.messages.ECU.ECM_ME, [0xAE, 0x11], timeout_ms=1500)
-    return {"raw": raw, "codes": [f"ECM-{raw[i]:02X}{raw[i + 1]:02X}" for i in range(0, len(raw) - 1, 2)
-                                  if (raw[i], raw[i + 1]) not in ((0, 0), (0xFF, 0xFF))]}
+        raw = d2.request.process(conn.can, d2.messages.ECU.ECM_ME, [0xAE, 0x11], timeout_ms=1500, trim=True)
+    return {"raw": raw, "codes": parse_volvo_dtcs(raw)}
+
+
+def parse_volvo_dtcs(raw):
+    """AE 11 reply (after ECU + EE 11): 2-byte codes, shown the way VIDA does,
+    ECM-XXXX. Confirmed on Gordon's P1 ME9 (74 0C 22 00 29 00 -> ECM-740C,
+    ECM-2200, ECM-2900) and in other D2 notes. 0000 / FFFF = empty slot."""
+    return [f"ECM-{raw[i]:02X}{raw[i + 1]:02X}" for i in range(0, len(raw) - 1, 2)
+            if (raw[i], raw[i + 1]) not in ((0, 0), (0xFF, 0xFF))]
 
 
 def clear_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):

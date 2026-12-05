@@ -2,7 +2,7 @@
 
 Dark theme, left sidebar (Connection / Flasher / Logger), colored action
 buttons, and the full Logger (parameters table with live values + min/max,
-Live Plot, Live Log). Built with customtkinter + matplotlib, which the launcher
+Graphs, and a Messages strip). Built with customtkinter + matplotlib, which the launcher
 installs automatically on first run.
 
 All adapter work runs on background threads and reports back through a
@@ -915,44 +915,49 @@ class NoDiceApp(ctk.CTk):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["logger"] = f
 
-        hdr = ctk.CTkFrame(f, fg_color="transparent")
-        hdr.pack(fill="x", padx=18, pady=(14, 2))
-        ctk.CTkLabel(hdr, text="ECU Logger", font=ctk.CTkFont(size=19, weight="bold")).pack(side="left")
-        self._connect_btn = ctk.CTkButton(hdr, text="\U0001f50c  Connect ECU", width=155,
-                                           fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
-                                           command=self._toggle_connection)
-        self._connect_btn.pack(side="right")
-        ctk.CTkButton(hdr, text="↺  Reset Min/Max", width=130, fg_color=("gray52", "gray35"),
-                      hover_color=("gray42", "gray25"), command=self._reset_minmax).pack(side="right", padx=8)
+        # No page title: the sidebar already says Logger, and the rows are
+        # worth more to the table.
 
-        # One search box for both the Parameters list and the plot pickers.
-        srow = ctk.CTkFrame(f, fg_color="transparent")
-        srow.pack(fill="x", padx=18, pady=(4, 0))
-        ctk.CTkLabel(srow, text="\U0001f50e").pack(side="left")
+        # One search, shown at the top of both tabs (same text in each).
         self._param_q = tk.StringVar()
-        ctk.CTkEntry(srow, textvariable=self._param_q, width=300,
-                     placeholder_text="Search parameters (name, description, unit)").pack(side="left", padx=6)
-        ctk.CTkButton(srow, text="✕", width=28, height=26, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=lambda: self._param_q.set("")).pack(side="left")
         self._search_after = None
         self._param_q.trace_add("write", lambda *_a: self._schedule_param_search())
 
         tabs = ctk.CTkTabview(f, anchor="nw", command=lambda: self._refresh_live_ui())
         self._logger_tabs = tabs
-        tabs.pack(fill="both", expand=True, padx=14, pady=(2, 4))
-        tabs.add("Parameters"); tabs.add("Live Plot"); tabs.add("Live Log")
+        tabs.pack(fill="both", expand=True, padx=14, pady=(8, 4))
+        tabs.add("Parameters"); tabs.add("Graphs")
         self._build_params_tab(tabs.tab("Parameters"))
-        self._build_plot_tab(tabs.tab("Live Plot"))
-        self._build_livelog_tab(tabs.tab("Live Log"))
+        self._build_plot_tab(tabs.tab("Graphs"))
 
         bottom = ctk.CTkFrame(f, fg_color="transparent")
         bottom.pack(fill="x", padx=18, pady=(0, 10))
+        # Messages (was the Live Log tab): closed until you want it, and it
+        # opens by itself when something goes wrong.
+        self._msg_btn = ctk.CTkButton(bottom, text="▸  Messages", width=120, height=24, anchor="w",
+                                      fg_color="transparent", hover_color=("gray80", "gray25"),
+                                      text_color=("gray30", "gray70"), command=self._toggle_messages)
+        self._msg_btn.pack(anchor="w")
+        self._msg_frame = ctk.CTkFrame(bottom, fg_color="transparent")
+        self.live_log = ctk.CTkTextbox(self._msg_frame, height=110, font=ctk.CTkFont(family="Consolas", size=12))
+        self.live_log.pack(fill="x")
+        self._msg_open = False
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
-        # One big Start/Stop button (Space toggles it too, for logging on the road).
-        self._log_btn = ctk.CTkButton(ctrl, text="", width=250, height=46,
-                                      font=ctk.CTkFont(size=17, weight="bold"),
-                                      command=self._toggle_logging)
+        self._msg_anchor = ctrl
+        # Connect, Start/Stop and Save Log side by side (Space toggles logging,
+        # for logging on the road).
+        self._connect_btn = ctk.CTkButton(ctrl, text="\U0001f50c  Connect ECU", width=170, height=46,
+                                           font=ctk.CTkFont(size=15),
+                                           fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
+                                           command=self._toggle_connection)
+        self._connect_btn.pack(side="left", padx=(0, 10))
+        # Big label, with a small "Space bar" line under it on the button itself.
+        from .twoline import TwoLineButton
+        self._log_btn = TwoLineButton(ctrl, text="", subtext="Space bar", width=260, height=46,
+                                      font=ctk.CTkFont(size=17, weight="bold"), command=self._toggle_logging)
         self._log_btn.pack(side="left")
+        from .tooltip import Tooltip
+        Tooltip(self._log_btn, "Space starts / stops logging (when you're not typing in a box)")
         self._save_log_btn = ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
                                            command=self._save_log)
         self._save_log_btn.pack(side="left", padx=10)
@@ -960,19 +965,31 @@ class NoDiceApp(ctk.CTk):
         info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
         self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color=("gray40", "gray55"), anchor="e")
         self._log_status.pack(anchor="e")
-        self._poll_info = ctk.CTkLabel(info, text="Space starts / stops logging", text_color=("gray40", "gray55"), anchor="e")
+        self._poll_info = ctk.CTkLabel(info, text="", text_color=("gray40", "gray55"), anchor="e")
         self._poll_info.pack(anchor="e")
         self._update_log_button()
         self.bind_all("<KeyPress-space>", self._on_space, add="+")
 
+    def _search_box(self, parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(row, text="\U0001f50e").pack(side="left")
+        ctk.CTkEntry(row, textvariable=self._param_q, width=300,
+                     placeholder_text="Search parameters (name, description, unit)").pack(side="left", padx=6)
+        ctk.CTkButton(row, text="✕", width=28, height=26, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
+                      command=lambda: self._param_q.set("")).pack(side="left")
+        return row
+
     def _build_params_tab(self, tab):
-        file_row = ctk.CTkFrame(tab, fg_color="transparent"); file_row.pack(fill="x", pady=(4, 6))
-        ctk.CTkButton(file_row, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left")
-        ctk.CTkButton(file_row, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
-        ctk.CTkButton(file_row, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
-        ctk.CTkButton(file_row, text="\U0001f5d1  Clear All", width=100, fg_color=("gray55", "gray40"), command=self._clear_params).pack(side="left", padx=6)
-        self._params_status = ctk.CTkLabel(file_row, text="No file loaded", text_color=("gray40", "gray55"))
-        self._params_status.pack(side="right", padx=6)
+        # One row: search on the left, then the file buttons, then the file name.
+        top = self._search_box(tab)
+        top.pack(fill="x", pady=(4, 6))
+        ctk.CTkButton(top, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left", padx=(18, 0))
+        ctk.CTkButton(top, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
+        ctk.CTkButton(top, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
+        ctk.CTkButton(top, text="\U0001f5d1  Clear All", width=100, fg_color=("gray55", "gray40"),
+                      command=self._clear_params).pack(side="left", padx=6)
+        self._params_status = ctk.CTkLabel(top, text="No file loaded", text_color=("gray40", "gray55"))
+        self._params_status.pack(side="left", padx=6)
 
         tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
         theme.follow(self._style_tree)
@@ -1011,10 +1028,13 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
         ctk.CTkButton(act, text="Disable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(False)).pack(side="left")
+        ctk.CTkButton(act, text="↺  Reset Min/Max", width=125, fg_color=("gray52", "gray35"),
+                      hover_color=("gray42", "gray25"), command=self._reset_minmax).pack(side="left", padx=(4, 0))
         ctk.CTkLabel(act, text="Drag rows to reorder  •  double-click to edit",
                      text_color=("gray40", "gray55")).pack(side="right", padx=6)
 
     def _build_plot_tab(self, tab):
+        self._search_box(tab).pack(fill="x", pady=(4, 2))
         toolbar = ctk.CTkFrame(tab, fg_color="transparent"); toolbar.pack(fill="x", pady=(4, 6))
         ctk.CTkLabel(toolbar, text="Plots:", text_color=("gray30", "gray70")).pack(side="left", padx=(2, 6))
         ctk.CTkButton(toolbar, text="−", width=28, height=26, fg_color=("gray52", "gray35"),
@@ -1047,8 +1067,17 @@ class NoDiceApp(ctk.CTk):
         ]
         self._apply_plot_layout()
 
-    def _build_livelog_tab(self, tab):
-        self.live_log = self._log_box(tab)
+    def _toggle_messages(self, show=None):
+        show = (not self._msg_open) if show is None else show
+        if show == self._msg_open:
+            return
+        self._msg_open = show
+        if show:
+            self._msg_frame.pack(fill="x", before=self._msg_anchor)
+            self.live_log.see("end")
+        else:
+            self._msg_frame.pack_forget()
+        self._msg_btn.configure(text=("▾  Messages" if show else "▸  Messages"))
 
     # -- generic widgets ------------------------------------------------------
     def _file_row(self, parent, label, save=False, types=None):
@@ -1215,14 +1244,17 @@ class NoDiceApp(ctk.CTk):
         """Show the full error text where the user is looking, and keep a copy
         (with traceback) in an error log they can send over."""
         self._post("log", (log, f"  {prefix}: {exc}"))
+        if log == "live":
+            self._post("show_messages")
         path = _write_error_log(exc)
         if path:
             self._post("log", (log, f"  (details saved to {path})"))
         first = (str(exc).strip().splitlines() or [""])[0]
         if len(first) > 160:
             first = first[:157] + "..."
-        self._post("status", f"{prefix}: {first}  (full text in the Output box)" if first
-                   else f"{prefix} -- see the Output box above.")
+        where = "Messages" if log == "live" else "the Output box"
+        self._post("status", f"{prefix}: {first}  (full text in {where})" if first
+                   else f"{prefix} -- see {where}.")
 
     def _cb_status(self):
         return lambda m: self._post("status", m)
@@ -2163,7 +2195,7 @@ class NoDiceApp(ctk.CTk):
         problem = self._param_problem()
         if problem:
             self._status(problem)
-            self._log(self.live_log, problem)
+            self._log(self.live_log, problem); self._toggle_messages(True)
             messagebox.showwarning("Check your parameters", parent=self, message=problem)
             return
         if self.busy:
@@ -2432,7 +2464,7 @@ class NoDiceApp(ctk.CTk):
     def _update_poll_info(self):
         session = getattr(self, "_logger_session", None)
         if not self._connected or session is None:
-            self._poll_info.configure(text="Space starts / stops logging")
+            self._poll_info.configure(text="")
             return
         params = session.parameters
         nbytes = sum(p.size for p in params)
@@ -2552,6 +2584,8 @@ class NoDiceApp(ctk.CTk):
                         box = {"conn": self.conn_log, "flasher": self.flasher_log,
                                "live": self.live_log}.get(which, self.flasher_log)
                         self._log(box, text)
+                elif kind == "show_messages":
+                    self._toggle_messages(True)
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
                 elif kind == "progress":
@@ -2628,7 +2662,7 @@ class NoDiceApp(ctk.CTk):
                 if self._row_cache.get(iid) != vals:
                     self._row_cache[iid] = vals
                     self.tree.item(iid, values=vals)
-        elif tab == "Live Plot":
+        elif tab == "Graphs":
             for i in range(self._plot_count):
                 self._plot_slots[i].update_values(self._live)
             if not self._pause_var.get():
