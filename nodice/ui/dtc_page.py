@@ -148,6 +148,8 @@ class DtcPage(ctk.CTkFrame):
             n += 1
 
         notes = []
+        if res.get("can_bits"):
+            notes.append(f"Standard OBD-II answered on {res['can_bits']}-bit CAN.")
         if "obd_error" in res:
             notes.append("Standard OBD-II: " + res["obd_error"] + ".")
         for key, what in (("stored_error", "Stored codes"), ("pending_error", "Pending codes"),

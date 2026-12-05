@@ -6,8 +6,8 @@ from nodice import obd
 
 
 class _FakeCh:
-    def __init__(self, replies):
-        self.sent, self.replies = [], list(replies)
+    def __init__(self, replies, resp_id=obd.RESP_ID):
+        self.sent, self.replies, self.resp_id = [], list(replies), resp_id
 
     def clear_rx_buffer(self):
         pass
@@ -16,12 +16,19 @@ class _FakeCh:
         self.sent.append((can_id, bytes(data), extended))
 
     def read(self, max_msgs=1, timeout=50):
-        return [(obd.RESP_ID, self.replies.pop(0))] if self.replies else []
+        return [(self.resp_id, self.replies.pop(0))] if self.replies else []
 
 
-def _conn(replies):
+def _conn(replies, extended=False):
     c = obd.ObdConnection.__new__(obd.ObdConnection)
-    c._ch = _FakeCh(replies)
+    c.extended = extended
+    c.answered = False
+    if extended:
+        c.tx_id, c.func_id, c.reply_id = obd.EXT_REQ, obd.EXT_FUNC, obd.EXT_RESP
+        c._ch = _FakeCh(replies, resp_id=obd.EXT_RESP)
+    else:
+        c.tx_id, c.func_id, c.reply_id = obd.REQ_ID, obd.FUNC_ID, obd.RESP_ID
+        c._ch = _FakeCh(replies)
     return c
 
 
@@ -69,6 +76,35 @@ class IsoTp(unittest.TestCase):
         c = _conn([bytes([0x03, 0x7F, 0x0A, 0x11, 0, 0, 0, 0])])
         with self.assertRaises(obd.ObdError):
             c.request([0x0A])
+
+
+class Extended29Bit(unittest.TestCase):
+    def test_fc_target_math(self):
+        c = _conn([], extended=True)
+        # A reply from the engine ECU (0x18DAF110) -> flow control to 0x18DA10F1.
+        self.assertEqual(c._fc_target(0x18DAF110), 0x18DA10F1)
+        # A reply from another module (source 0x28) -> 0x18DA28F1.
+        self.assertEqual(c._fc_target(0x18DAF128), 0x18DA28F1)
+
+    def test_accepts_only_tester_addressed(self):
+        c = _conn([], extended=True)
+        self.assertTrue(c._accepts(0x18DAF110))   # ...F1<source>, to the tester
+        self.assertTrue(c._accepts(0x18DAF128))
+        self.assertFalse(c._accepts(0x18DA10F1))  # a request, not a reply
+        self.assertFalse(c._accepts(0x7E8))
+
+    def test_single_frame_29bit(self):
+        c = _conn([bytes([0x06, 0x41, 0x01, 0x00, 0x07, 0x65, 0x00, 0x00])], extended=True)
+        self.assertEqual(c.request([0x01, 0x01]), bytes([0x41, 0x01, 0x00, 0x07, 0x65, 0x00]))
+        self.assertEqual(c._ch.sent[0], (obd.EXT_REQ, bytes([2, 1, 1, 0, 0, 0, 0, 0]), True))
+
+    def test_multi_frame_flow_control_target_29bit(self):
+        c = _conn([bytes([0x10, 0x0A, 0x43, 0x04, 0x03, 0x00, 0x04, 0x20]),
+                   bytes([0x21, 0x01, 0x71, 0x01, 0x72, 0x00, 0x00, 0x00])], extended=True)
+        self.assertEqual(obd.parse_dtcs(c.request([0x03])), ["P0300", "P0420", "P0171", "P0172"])
+        # The flow-control frame must go to the engine ECU's request id, 29-bit.
+        self.assertEqual(c._ch.sent[1][0], 0x18DA10F1)
+        self.assertEqual(c._ch.sent[1][2], True)
 
 
 if __name__ == "__main__":
