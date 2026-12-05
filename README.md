@@ -222,6 +222,12 @@ need these — the window is the normal way in.
 
 ---
 
+## Light / dark mode
+
+Settings → Appearance: **Light**, **Dark** (the default) or **System**, which
+follows Windows' own light / dark setting and switches with it. Tables, plots
+and popups all follow it. Your choice is remembered.
+
 ## DTCs tab
 
 **Read codes** asks the engine ECU, using standard OBD-II (the same requests a

@@ -50,10 +50,10 @@ class VoltageDialog(ctk.CTkToplevel):
         self._head.pack(anchor="w", padx=20, pady=(16, 2))
         self._value = ctk.CTkLabel(self, text=fmt(volts), font=ctk.CTkFont(size=34, weight="bold"))
         self._value.pack(anchor="w", padx=20)
-        self._desc = ctk.CTkLabel(self, text="", text_color="gray70", font=ctk.CTkFont(size=13))
+        self._desc = ctk.CTkLabel(self, text="", text_color=("gray30", "gray70"), font=ctk.CTkFont(size=13))
         self._desc.pack(anchor="w", padx=20)
 
-        self._canvas = tk.Canvas(self, width=METER_W, height=METER_H, highlightthickness=0, bg="#2b2b2b")
+        self._canvas = tk.Canvas(self, width=METER_W, height=METER_H, highlightthickness=0, bg=theme.pal()["canvas"])
         self._canvas.pack(padx=20, pady=(10, 4))
 
         self._msg = ctk.CTkLabel(self, text="", wraplength=METER_W, justify="left", font=ctk.CTkFont(size=13))
@@ -161,6 +161,8 @@ class VoltageDialog(ctk.CTkToplevel):
     def _draw_meter(self, volts):
         c = self._canvas
         c.delete("all")
+        p = theme.pal()
+        c.configure(bg=p["canvas"])
         top, bar_h = 14, 18
         bands = [(vbatt.SCALE_MIN, vbatt.LOW, "bad"), (vbatt.LOW, vbatt.GOOD, "okay"),
                  (vbatt.GOOD, vbatt.HIGH_OK, "good"), (vbatt.HIGH_OK, vbatt.HIGH_BAD, "okay"),
@@ -169,8 +171,8 @@ class VoltageDialog(ctk.CTkToplevel):
             c.create_rectangle(self._x(lo), top, self._x(hi), top + bar_h, fill=ZONE_COLORS[z], width=0)
         for v in range(int(vbatt.SCALE_MIN), int(vbatt.SCALE_MAX) + 1):
             x = self._x(v)
-            c.create_line(x, top + bar_h, x, top + bar_h + 4, fill="gray70")
-            c.create_text(x, top + bar_h + 13, text=str(v), fill="gray75", font=("Segoe UI", 9))
+            c.create_line(x, top + bar_h, x, top + bar_h + 4, fill=p["tick"])
+            c.create_text(x, top + bar_h + 13, text=str(v), fill=p["ticktext"], font=("Segoe UI", 9))
         x = self._x(vbatt.LOW)
         c.create_line(x, top - 4, x, top + bar_h + 2, fill="white", dash=(3, 2))
         if volts is not None:

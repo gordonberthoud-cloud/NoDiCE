@@ -1,6 +1,10 @@
 """Shared look-and-feel constants, matching the v1.5.0 wrapper UI."""
 
-APPEARANCE = "dark"
+import customtkinter as ctk
+
+# Light / Dark / System (follows Windows). Chosen in Settings, remembered.
+APPEARANCE_CHOICES = ("Light", "Dark", "System")
+APPEARANCE = "Dark"                # default until you pick one
 COLOR_THEME = "blue"
 
 WINDOW_SIZE = "1260x840"
@@ -16,14 +20,52 @@ RED = "#c0392b"
 RED_HOVER = "#922b21"
 PURPLE = "#8e44ad"
 PURPLE_HOVER = "#6c3483"
-GREY = "gray40"
+GREY = ("gray55", "gray40")
 
-# Dark Treeview palette.
-TREE_BG = "#2b2b2b"
-TREE_FG = "#dce4ee"
-TREE_HEAD_BG = "#1e1e1e"
-TREE_SEL = "#1f538d"
-TREE_DISABLED_FG = "#7a8288"
+# Background of the frames that hold a table or a plot (custom widgets take
+# a (light, dark) pair and switch by themselves).
+TREE_BG = ("#ffffff", "#2b2b2b")
+
+# Plain Tk / ttk widgets and the plots can't take a (light, dark) pair, so
+# they read the colors for the current mode from here and are re-colored
+# when the mode changes.
+PALETTES = {
+    "dark": dict(tree_bg="#2b2b2b", tree_fg="#dce4ee", head_bg="#1e1e1e", sel="#1f538d",
+                 disabled="#7a8288", warn="#e5a50a", tx="#4FA3E0", off="gray55",
+                 fig="#1b1b1b", axes="#242424", grid="#3a3a3a", text="#dce4ee",
+                 canvas="#2b2b2b", tick="gray70", ticktext="gray75"),
+    "light": dict(tree_bg="#ffffff", tree_fg="#1a1a1a", head_bg="#dcdcdc", sel="#3b8ed0",
+                  disabled="#9a9a9a", warn="#9a6700", tx="#1f6aa5", off="gray45",
+                  fig="#ffffff", axes="#fbfbfb", grid="#d4d4d4", text="#1a1a1a",
+                  canvas="#dbdbdb", tick="gray40", ticktext="gray25"),
+}
+
+
+def mode():
+    """'light' or 'dark': what is on screen now (System already resolved)."""
+    return "light" if ctk.get_appearance_mode() == "Light" else "dark"
+
+
+def pal():
+    return PALETTES[mode()]
+
+
+_listeners = []
+
+
+def follow(fn):
+    """Call `fn` now, and again whenever the screen switches light <-> dark
+    (from Settings, or Windows itself when set to System)."""
+    _listeners.append(fn)
+    fn()
+
+
+def changed(_mode=None):
+    for fn in list(_listeners):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - its window was closed: stop calling it
+            _listeners.remove(fn)
 
 # Logger parameters table columns (mirrors the old UI).
 TREE_COLS = (
@@ -43,3 +85,13 @@ PLOT_COLORS = [
     "#38bdf8", "#f472b6", "#a3e635", "#fbbf24", "#c084fc", "#fb7185",
     "#2dd4bf", "#fb923c", "#818cf8", "#4ade80", "#e879f9", "#facc15",
 ]
+# The same colors, darker, so they stay readable on a white plot.
+_PLOT_LIGHT = dict(zip(PLOT_COLORS, [
+    "#0284c7", "#db2777", "#65a30d", "#d97706", "#9333ea", "#e11d48",
+    "#0d9488", "#ea580c", "#4f46e5", "#16a34a", "#c026d3", "#ca8a04",
+]))
+
+
+def plot_color(color):
+    """A plot color as drawn in the current mode."""
+    return _PLOT_LIGHT.get(color, color) if mode() == "light" else color

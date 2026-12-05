@@ -21,6 +21,7 @@ DEFAULTS = {
     "a2l_by_platform": {},
     "sort": SORT_USED,
     "flash_warning": True,
+    "appearance": "Dark",    # Light / Dark / System
     "record_traffic": True,
     "xref_proven": {},
     "xref_a2l": "",
