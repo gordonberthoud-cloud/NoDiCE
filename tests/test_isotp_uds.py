@@ -1,0 +1,180 @@
+"""Unit tests for the clean-room ISO-TP transport and UDS/KWP clients.
+
+These exercise the framing and service logic against a scripted fake CAN
+channel. No hardware, no car -- the platforms that use these are flagged
+NEVER TESTED; this just proves the bytes are shaped correctly.
+"""
+
+from collections import deque
+
+import pytest
+
+from nodice.can.frame import CanFrame
+from nodice.protocols.isotp import IsoTpLink, IsoTpError
+from nodice.protocols import uds, kwp
+
+
+class FakeChannel:
+    """A CAN channel that records sent frames and replays a scripted rx queue.
+
+    `responder(frame) -> list[CanFrame] | None` can push answers in reaction to
+    each sent frame, which lets us model an ECU's flow control / replies.
+    """
+
+    def __init__(self, responder=None):
+        self.sent = []
+        self.rx = deque()
+        self.responder = responder
+
+    def send(self, frame, timeout_ms=200):
+        self.sent.append(frame)
+        if self.responder is not None:
+            for reply in self.responder(frame) or []:
+                self.rx.append(reply)
+
+    def send_many(self, frames, timeout_ms=200):
+        for f in frames:
+            self.send(f, timeout_ms)
+
+    def receive_one(self, timeout_ms=1000):
+        return self.rx.popleft() if self.rx else None
+
+    def receive(self, max_frames=16, timeout_ms=100):
+        out = []
+        while self.rx and len(out) < max_frames:
+            out.append(self.rx.popleft())
+        return out
+
+
+def link(ch, **kw):
+    return IsoTpLink(ch, tx_id=0x7E0, rx_id=0x7E8, extended=False, **kw)
+
+
+# -- single frame ------------------------------------------------------------
+
+def test_single_frame_send_pads_to_eight():
+    ch = FakeChannel()
+    link(ch).send(b"\x22\xF1\x90")
+    assert len(ch.sent) == 1
+    f = ch.sent[0]
+    assert f.can_id == 0x7E0 and not f.extended
+    assert f.data[0] == 0x03                 # SF, length 3
+    assert f.data[1:4] == b"\x22\xF1\x90"
+    assert len(f.data) == 8                  # padded
+
+
+def test_single_frame_recv():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x03\x62\xF1\x90\x00\x00\x00\x00", extended=False))
+    assert link(ch).recv() == b"\x62\xF1\x90"
+
+
+def test_recv_ignores_other_ids():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x123, b"\x03\xDE\xAD\xBE", extended=False))
+    ch.rx.append(CanFrame(0x7E8, b"\x02\x50\x03", extended=False))
+    assert link(ch).recv() == b"\x50\x03"
+
+
+# -- multi-frame send with flow control --------------------------------------
+
+def test_multiframe_send_honours_flow_control():
+    # On the First Frame, the "ECU" answers with a Flow Control CTS.
+    def responder(frame):
+        if (frame.data[0] >> 4) == 0x1:      # First Frame
+            return [CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)]
+        return None
+
+    ch = FakeChannel(responder)
+    payload = bytes(range(20))               # 20 bytes -> FF + 2 CF
+    link(ch).send(payload)
+    frames = ch.sent
+    assert (frames[0].data[0] >> 4) == 0x1
+    assert frames[0].data[1] == 20
+    assert frames[0].data[2:8] == payload[:6]
+    assert (frames[1].data[0]) == 0x21       # CF seq 1
+    assert frames[1].data[1:8] == payload[6:13]
+    assert (frames[2].data[0]) == 0x22       # CF seq 2
+    assert frames[2].data[1:8] == payload[13:20]
+
+
+def test_multiframe_send_overflow_raises():
+    def responder(frame):
+        if (frame.data[0] >> 4) == 0x1:
+            return [CanFrame(0x7E8, b"\x32\x00\x00", extended=False)]  # overflow
+        return None
+
+    ch = FakeChannel(responder)
+    with pytest.raises(IsoTpError):
+        link(ch).send(bytes(20))
+
+
+# -- multi-frame receive ------------------------------------------------------
+
+def test_multiframe_recv_sends_flow_control_and_reassembles():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x10\x14" + bytes(range(6)), extended=False))  # FF, len 20
+    ch.rx.append(CanFrame(0x7E8, b"\x21" + bytes(range(6, 13)), extended=False))
+    ch.rx.append(CanFrame(0x7E8, b"\x22" + bytes(range(13, 20)), extended=False))
+    got = link(ch).recv()
+    assert got == bytes(range(20))
+    # We should have emitted a Flow Control CTS after the First Frame.
+    assert any((f.data[0] >> 4) == 0x3 and (f.data[0] & 0x0F) == 0 for f in ch.sent)
+
+
+# -- UDS client --------------------------------------------------------------
+
+def test_uds_read_did():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x06\x62\xF1\x90\x41\x42\x43\x00", extended=False))
+    client = uds.UdsClient(link(ch))
+    assert client.read_did(uds.DID_VIN) == b"ABC"
+
+
+def test_uds_negative_response_raises_named():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x03\x7F\x22\x31", extended=False))  # request out of range
+    client = uds.UdsClient(link(ch))
+    with pytest.raises(uds.UdsError) as exc:
+        client.read_did(0x1234)
+    assert exc.value.nrc == 0x31
+    assert "out of range" in str(exc.value)
+
+
+def test_uds_response_pending_then_answer():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x03\x7F\x19\x78", extended=False))  # pending
+    ch.rx.append(CanFrame(0x7E8, b"\x07\x59\x02\xFF\x00\x00\x01\x0A", extended=False))
+    client = uds.UdsClient(link(ch), timeout_ms=50)
+    dtcs = client.read_dtcs()
+    assert dtcs == [(0x000001, 0x0A)]
+
+
+def test_uds_read_memory_builds_format_byte():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x03\x63\xAA\xBB\x00\x00\x00\x00", extended=False))
+    client = uds.UdsClient(link(ch))
+    client.read_memory_by_address(0x080000, 0x100, addr_bytes=3, size_bytes=2)
+    req = ch.sent[0].data[1:]                  # drop the ISO-TP PCI byte
+    assert req[0] == 0x23
+    assert req[1] == 0x23                      # size=2 nibble, addr=3 nibble
+    assert req[2:5] == (0x80000).to_bytes(3, "big")
+    assert req[5:7] == (0x100).to_bytes(2, "big")
+
+
+# -- KWP client --------------------------------------------------------------
+
+def test_kwp_read_dtcs():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x05\x58\x01\x12\x34\x60", extended=False))
+    client = kwp.KwpClient(link(ch))
+    assert client.read_dtcs() == [(0x1234, 0x60)]
+
+
+def test_kwp_negative_response():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x03\x7F\x27\x33", extended=False))  # security denied
+    client = kwp.KwpClient(link(ch))
+    with pytest.raises(kwp.KwpError) as exc:
+        client.request_seed()
+    assert exc.value.nrc == 0x33

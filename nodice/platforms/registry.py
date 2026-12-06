@@ -96,6 +96,28 @@ def has_cap(platform, cap):
     return cap in CAPS.get(platform, set())
 
 
+# Which protocol stack each platform talks. This is metadata the UI uses to say
+# how a platform works and to pick the right client once a platform is proven;
+# the car actions themselves stay gated by supported() (P1 only) until each
+# stack has been tried on a real car.
+#   d2    Volvo proprietary D2 over CAN  (nodice.protocols.d2)       -- P1, P2, P80
+#   uds   ISO 14229 over ISO-TP          (nodice.protocols.uds)      -- *_UDS, P3, SPA
+#   kwp   KWP2000 over ISO-TP            (nodice.protocols.kwp)      -- Ford_KWP
+#   tp20  KWP2000 over VAG TP2.0         (nodice.protocols.tp20)     -- VAG
+PROTOCOL = {
+    "P1": "d2", "P2": "d2", "P2_250": "d2", "P80": "d2",
+    "P1_UDS": "uds", "P2_UDS": "uds", "P3": "uds", "SPA": "uds",
+    "Ford_UDS": "uds", "Haval_UDS": "uds",
+    "Ford_KWP": "kwp",
+    "VAG": "tp20", "VAG_MED91": "tp20", "VAG_MED912": "tp20",
+}
+
+
+def protocol(platform):
+    """The protocol stack a platform uses: 'd2', 'uds', 'kwp' or 'tp20'."""
+    return PROTOCOL.get(platform, "d2")
+
+
 # D2 modules that answer trouble-code requests, per platform. Each entry is
 # (address, label, bus) with bus "hs" (engine, 500k/250k) or "ms" (body, 125k).
 # Addresses are the old tool's D2ECUType values. A module that isn't fitted

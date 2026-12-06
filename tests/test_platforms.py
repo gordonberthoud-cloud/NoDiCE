@@ -40,6 +40,18 @@ class Platforms(unittest.TestCase):
         self.assertEqual(bybus[0x1A], "ms")
         self.assertEqual(registry.dtc_modules("P3"), [])
 
+    def test_protocol_map(self):
+        self.assertEqual(registry.protocol("P1"), "d2")
+        self.assertEqual(registry.protocol("P80"), "d2")
+        self.assertEqual(registry.protocol("P1_UDS"), "uds")
+        self.assertEqual(registry.protocol("P3"), "uds")
+        self.assertEqual(registry.protocol("Ford_KWP"), "kwp")
+        self.assertEqual(registry.protocol("VAG"), "tp20")
+        # Every listed platform has a protocol, and only P1 is proven.
+        for p in registry.PLATFORMS:
+            self.assertIn(registry.protocol(p), {"d2", "uds", "kwp", "tp20"})
+        self.assertEqual(registry.SUPPORTED, {"P1"})
+
 
 if __name__ == "__main__":
     unittest.main()

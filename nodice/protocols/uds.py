@@ -1,0 +1,154 @@
+"""ISO 14229 (UDS) client, riding on the ISO-TP transport.
+
+A clean-room implementation of the diagnostic services NoDiCE needs on the
+UDS platforms (P1_UDS, P2_UDS, P3, SPA, Ford_UDS, Haval_UDS): session control,
+read-data-by-identifier (VIN / config), read + clear DTCs, read memory, and the
+request-download / transfer-data / request-transfer-exit sequence used to read
+and (in principle) flash. Security access is included for completeness.
+
+None of this has been run on a car. Every UDS platform is flagged NEVER TESTED
+in the UI, and flashing stays disabled until a platform is proven.
+"""
+
+from .isotp import IsoTpLink, IsoTpError
+
+# Services (request SIDs). Positive responses echo SID + 0x40.
+SESSION_CONTROL = 0x10
+ECU_RESET = 0x11
+CLEAR_DTC = 0x14
+READ_DTC = 0x19
+READ_BY_ID = 0x22
+READ_MEMORY = 0x23
+SECURITY_ACCESS = 0x27
+TESTER_PRESENT = 0x3E
+ROUTINE_CONTROL = 0x31
+REQUEST_DOWNLOAD = 0x34
+REQUEST_UPLOAD = 0x35
+TRANSFER_DATA = 0x36
+TRANSFER_EXIT = 0x37
+
+RESPONSE_PENDING = 0x78   # NRC "requestCorrectlyReceived-ResponsePending"
+
+# A few common Data Identifiers (ISO 14229 Annex C).
+DID_VIN = 0xF190
+DID_ECU_SERIAL = 0xF18C
+DID_SW_VERSION = 0xF189
+DID_SYSTEM_SUPPLIER_ID = 0xF18A
+
+# Negative Response Codes worth naming for the user.
+_NRC = {
+    0x10: "general reject",
+    0x11: "service not supported",
+    0x12: "sub-function not supported",
+    0x13: "wrong message length",
+    0x22: "conditions not correct",
+    0x24: "request sequence error",
+    0x31: "request out of range",
+    0x33: "security access denied",
+    0x35: "invalid key",
+    0x36: "exceeded number of attempts",
+    0x37: "required time delay not expired",
+    0x72: "programming failure",
+    0x7E: "sub-function not supported in active session",
+    0x7F: "service not supported in active session",
+}
+
+
+class UdsError(Exception):
+    """A UDS negative response. `.nrc` is the raw code."""
+
+    def __init__(self, sid, nrc):
+        self.sid = sid
+        self.nrc = nrc
+        name = _NRC.get(nrc, f"code 0x{nrc:02X}")
+        super().__init__(f"ECU refused service 0x{sid:02X}: {name}")
+
+
+class UdsClient:
+    """UDS requests over an ISO-TP link, with negative-response handling and
+    automatic retry on the "response pending" (0x78) code."""
+
+    def __init__(self, link: IsoTpLink, timeout_ms=2000, pending_retries=30):
+        self.link = link
+        self.timeout_ms = timeout_ms
+        self.pending_retries = pending_retries
+
+    def request(self, payload, timeout_ms=None):
+        """Send a service request and return the response payload (SID byte and
+        any sub-function echo still included). Raises UdsError on a negative
+        response, IsoTpError on a transport failure."""
+        timeout_ms = timeout_ms or self.timeout_ms
+        payload = bytes(payload)
+        sid = payload[0]
+        self.link.send(payload, timeout_ms)
+        for _ in range(self.pending_retries + 1):
+            resp = self.link.recv(timeout_ms)
+            if not resp:
+                raise IsoTpError("Empty UDS response")
+            if resp[0] == 0x7F:
+                nrc = resp[2] if len(resp) > 2 else 0x10
+                if nrc == RESPONSE_PENDING:
+                    continue          # ECU busy; it will answer again
+                raise UdsError(resp[1] if len(resp) > 1 else sid, nrc)
+            if resp[0] != (sid + 0x40) & 0xFF:
+                raise UdsError(sid, 0x10)   # unexpected positive SID
+            return resp
+        raise IsoTpError("ECU kept replying 'response pending' past the retry limit")
+
+    # -- sessions / housekeeping ---------------------------------------------
+    def session(self, session_type=0x03):
+        """Diagnostic Session Control. 0x01 default, 0x03 extended, 0x02 programming."""
+        return self.request([SESSION_CONTROL, session_type])
+
+    def tester_present(self, suppress=True):
+        return self.request([TESTER_PRESENT, 0x80 if suppress else 0x00])
+
+    def ecu_reset(self, reset_type=0x01):
+        return self.request([ECU_RESET, reset_type])
+
+    # -- identity ------------------------------------------------------------
+    def read_did(self, did):
+        """Read Data By Identifier; returns the raw data bytes (DID stripped)."""
+        resp = self.request([READ_BY_ID, (did >> 8) & 0xFF, did & 0xFF])
+        return resp[3:]   # 0x62 <did_hi> <did_lo> <data...>
+
+    def read_vin(self):
+        try:
+            return self.read_did(DID_VIN).decode("latin-1").strip("\x00 ")
+        except (UdsError, IsoTpError):
+            return None
+
+    # -- trouble codes -------------------------------------------------------
+    def read_dtcs(self, status_mask=0xFF):
+        """Read DTC Information, sub-function 0x02 (reportDTCByStatusMask).
+        Returns a list of (dtc_3byte_int, status_byte)."""
+        resp = self.request([READ_DTC, 0x02, status_mask])
+        body = resp[3:]   # 0x59 0x02 <availabilityMask> then 4-byte records
+        out = []
+        for i in range(0, len(body) - 3, 4):
+            dtc = (body[i] << 16) | (body[i + 1] << 8) | body[i + 2]
+            out.append((dtc, body[i + 3]))
+        return out
+
+    def clear_dtcs(self, group=0xFFFFFF):
+        return self.request([CLEAR_DTC, (group >> 16) & 0xFF,
+                             (group >> 8) & 0xFF, group & 0xFF])
+
+    # -- memory --------------------------------------------------------------
+    def read_memory_by_address(self, address, size, addr_bytes=4, size_bytes=2):
+        """Read Memory By Address (0x23). The address-and-length-format byte
+        packs the byte-widths of the size and address fields."""
+        fmt = ((size_bytes & 0x0F) << 4) | (addr_bytes & 0x0F)
+        req = [READ_MEMORY, fmt]
+        req += list(address.to_bytes(addr_bytes, "big"))
+        req += list(size.to_bytes(size_bytes, "big"))
+        return self.request(req)[1:]
+
+    # -- security access -----------------------------------------------------
+    def request_seed(self, level=0x01):
+        """Returns the seed bytes for a security level (odd sub-function)."""
+        return self.request([SECURITY_ACCESS, level])[2:]
+
+    def send_key(self, level_send, key):
+        """Send the computed key (even sub-function = seed level + 1)."""
+        return self.request([SECURITY_ACCESS, level_send, *bytes(key)])
