@@ -136,10 +136,27 @@ def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
 
 
 def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
-    """Set Clock button: set the dashboard clock to this PC's time."""
+    """Set Clock button: set the dashboard clock to this PC's time.
+
+    The old tool only ever set the clock at the very end of a flash, right
+    after waking the buses (WakeUpFinish -> SetDIMTime). A cold DIM that hasn't
+    just been woken can ignore the time message, so we do the same here: wake
+    every bus first, then send the time to the DIM on the 125k MS bus.
+
+    Every frame is recorded to a CAN traffic log (Settings -> CAN traffic logs)
+    so a run that still doesn't move the clock can be inspected.
+    """
     on_status = on_status or (lambda m: None)
-    with D2Connection(device, pins, with_ms=True) as conn:
-        if not set_dim_clock(conn, on_status, settle=0.3):
+    rec = _new_recorder("set-clock")
+    with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+        if conn.ms is None:
+            raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
+        try:
+            d2.bootloader.wake_up(conn.buses)
+            on_status("Woke the buses (HS + MS); sending the time to the dashboard...")
+        except Exception as exc:  # noqa: BLE001 - keep going; the time send is what matters
+            on_status(f"(Couldn't send the wakeup first: {exc}; sending the time anyway...)")
+        if not set_dim_clock(conn, on_status):
             raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
 
 
