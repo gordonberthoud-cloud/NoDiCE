@@ -1367,7 +1367,13 @@ class NoDiceApp(ctk.CTk):
 
     def _on_set_clock(self):
         d, p = self.selected_device(), self.selected_pins()
-        self._run(lambda: operations.set_clock(d, p, self._cb_status()))
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.set_clock(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
 
     def _on_test(self):
         d, p = self.selected_device(), self.selected_pins()
