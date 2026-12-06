@@ -264,9 +264,9 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
 def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                   pins, on_status, on_progress, should_stop, key_fn=None):
     """Write firmware to a UDS/KWP ECU via the standard download sequence.
-    NEVER TESTED. Most ECUs require a security unlock whose seed->key algorithm
-    is not public; without a `key_fn` the ECU will refuse at that step, which is
-    reported plainly rather than guessed at."""
+    NEVER TESTED. Most ECUs require a security unlock; `key_fn(seed)->key` does
+    it (built from the car's PIN on Volvo UDS, or the ECU's SA2 bytecode on
+    VAG). Without it the ECU refuses at that step, reported plainly."""
     kind = registry.protocol(platform)
     fw = load_firmware(firmware_path, base_address=base_address)
     rec = _new_recorder("Flash")
@@ -282,10 +282,11 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                 on_status("Security access (seed/key)...")
                 if key_fn is None:
                     client.request_seed()       # will raise if the ECU demands a key
-                    on_status("(No seed->key algorithm for this ECU; continuing -- "
+                    on_status("(No PIN/SA2 given for this ECU; continuing -- "
                               "a locked ECU will refuse the write.)")
                 else:
                     client.unlock(key_fn)
+                    on_status("Security access granted.")
             for addr, data in fw.chunks:
                 if should_stop():
                     break
@@ -1166,7 +1167,7 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
-                   pause_point=None, platform=None):
+                   pause_point=None, platform=None, security=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
 
     `pause_point()` is called between write batches (the SBL is idle there:
@@ -1191,9 +1192,13 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     should_stop = should_stop or (lambda: False)
 
     if platform is not None and registry.protocol(platform) != "d2":
+        from .protocols import security as _sec
+        sec = security or {}
+        key_fn = _sec.build_key_fn(registry.protocol(platform),
+                                   pin=sec.get("pin"), sa2_program=sec.get("sa2"))
         on_state("write")
         res = _client_flash(device, platform, ecu_addr, firmware_path, base_address,
-                            pins, on_status, on_progress, should_stop)
+                            pins, on_status, on_progress, should_stop, key_fn=key_fn)
         on_state("done")
         return res
 
