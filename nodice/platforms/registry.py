@@ -7,7 +7,7 @@ can keep an A2L for each), but car actions say plainly they aren't supported.
 
 PLATFORMS = [
     "P1", "P1_UDS", "P2", "P2_250", "P2_UDS", "P80", "P3", "SPA",
-    "Ford_KWP", "Ford_UDS", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912",
+    "Ford_KWP", "Ford_UDS", "Ford_S197", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912",
 ]
 DEFAULT = "P1"
 SUPPORTED = {"P1"}
@@ -84,6 +84,9 @@ CAPS = {
     "SPA":       _UDS_CAPS,
     "Ford_KWP":  {"read", "flash", "obd", "pin"},
     "Ford_UDS":  _UDS_CAPS,
+    # 2005-2010 Mustang PCM. Step 1 only: identify + generic OBD-II codes.
+    # read/flash/logger arrive with later steps (nodice/platforms/ford_s197.py).
+    "Ford_S197": {"obd"},
     "Haval_UDS": _UDS_CAPS,
     "VAG":       {"read", "flash", "pin"},
     "VAG_MED91": {"read", "flash", "pin"},
@@ -104,17 +107,19 @@ def has_cap(platform, cap):
 #   uds   ISO 14229 over ISO-TP          (nodice.protocols.uds)      -- *_UDS, P3, SPA
 #   kwp   KWP2000 over ISO-TP            (nodice.protocols.kwp)      -- Ford_KWP
 #   tp20  KWP2000 over VAG TP2.0         (nodice.protocols.tp20)     -- VAG
+#   ford  pre-UDS Ford CAN PCM, 11-bit 0x7E0/0x7E8 (platforms/ford_s197) -- Ford_S197
 PROTOCOL = {
     "P1": "d2", "P2": "d2", "P2_250": "d2", "P80": "d2",
     "P1_UDS": "uds", "P2_UDS": "uds", "P3": "uds", "SPA": "uds",
     "Ford_UDS": "uds", "Haval_UDS": "uds",
     "Ford_KWP": "kwp",
+    "Ford_S197": "ford",
     "VAG": "tp20", "VAG_MED91": "tp20", "VAG_MED912": "tp20",
 }
 
 
 def protocol(platform):
-    """The protocol stack a platform uses: 'd2', 'uds', 'kwp' or 'tp20'."""
+    """The protocol stack a platform uses: 'd2', 'uds', 'kwp', 'tp20' or 'ford'."""
     return PROTOCOL.get(platform, "d2")
 
 

@@ -49,7 +49,7 @@ class Platforms(unittest.TestCase):
         self.assertEqual(registry.protocol("VAG"), "tp20")
         # Every listed platform has a protocol, and only P1 is proven.
         for p in registry.PLATFORMS:
-            self.assertIn(registry.protocol(p), {"d2", "uds", "kwp", "tp20"})
+            self.assertIn(registry.protocol(p), {"d2", "uds", "kwp", "tp20", "ford"})
         self.assertEqual(registry.SUPPORTED, {"P1"})
 
 
