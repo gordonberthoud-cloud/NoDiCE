@@ -278,6 +278,7 @@ class NoDiceApp(ctk.CTk):
                      text_color=("gray38", "gray60")).pack(fill="x")
 
         self._update_untested_banner()
+        self._apply_feature_gating()
         self._show("connection")
         self._resize_after = None
         self._last_size = None
@@ -325,6 +326,37 @@ class NoDiceApp(ctk.CTk):
                           font=ctk.CTkFont(size=14))
         b.pack(fill="x", padx=10, pady=2)
         return b
+
+    # Which capability each sidebar page needs to be visible (None = always).
+    _NAV_ORDER = ["connection", "flasher", "logger", "dtc", "checksum", "pin", "canbus"]
+    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"),
+                "checksum": ("checksum",), "pin": ("pin",)}
+
+    def _nav_visible(self, key, plat):
+        caps = self._NAV_CAP.get(key)
+        return True if caps is None else any(platforms.has_cap(plat, c) for c in caps)
+
+    def _apply_feature_gating(self):
+        """Show only the sidebar pages that apply to the selected platform
+        (Gordon: pick P1 and the P2/P3-only things shouldn't appear). Connection,
+        Flasher, CAN and Settings are always available."""
+        if not getattr(self, "_nav", None):
+            return
+        plat = self.selected_platform()
+        for key in self._NAV_ORDER:          # repack in order so nothing jumps
+            self._nav[key].pack_forget()
+        for key in self._NAV_ORDER:
+            if self._nav_visible(key, plat):
+                self._nav[key].pack(fill="x", padx=10, pady=2)
+        if self._page in self._NAV_CAP and not self._nav_visible(self._page, plat):
+            self._show("connection")         # current page was hidden
+        # Experimental dashboard controls only where the platform has a DIM.
+        dim_row = getattr(self, "_dim_row", None)
+        if dim_row is not None:
+            if platforms.has_cap(plat, "dimset"):
+                dim_row.pack(fill="x", pady=(0, 4))
+            else:
+                dim_row.pack_forget()
 
     def _show(self, name):
         self._page = name
@@ -457,6 +489,9 @@ class NoDiceApp(ctk.CTk):
         st = getattr(self, "_a2l_state", None)
         if st is not None and st.platform != plat:
             self._a2l_state = A2LState(plat)      # each platform has its own A2L
+        if hasattr(self, "dtc"):
+            self.dtc.refresh_modules()            # module picker follows the platform
+        self._apply_feature_gating()
 
     def _platform_ok(self):
         """Car actions only for supported platforms; say so plainly otherwise."""
@@ -836,6 +871,20 @@ class NoDiceApp(ctk.CTk):
                      "bootloader. No PIN is needed to read, log or flash the engine ECU on a P1 -- see the PIN "
                      "page for why, and where a PIN does matter.",
                      text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
+
+        # Experimental dashboard (DIM) controls -- writes to the cluster on the
+        # body bus. Command bytes come from a VIDA capture, not yet car-proven.
+        self._dim_row = ctk.CTkFrame(self._adv, fg_color="transparent")
+        ctk.CTkLabel(self._dim_row, text="Dashboard (experimental, not yet car-proven):",
+                     anchor="w").pack(anchor="w", padx=14)
+        dbtns = ctk.CTkFrame(self._dim_row, fg_color="transparent")
+        dbtns.pack(anchor="w", padx=14, pady=(2, 10))
+        for text, action in (("°C", "temp_c"), ("°F", "temp_f"), ("12h", "clock_12"),
+                             ("24h", "clock_24"), ("Gauge sweep", "sweep"), ("Lamp test", "lamps")):
+            ctk.CTkButton(dbtns, text=text, width=70, fg_color=("gray52", "gray35"),
+                          hover_color=("gray45", "gray45"),
+                          command=lambda a=action: self._on_dim(a)).pack(side="left", padx=(0, 6))
+        self._dim_row.pack(fill="x", pady=(0, 4))
         self._adv_open = False
 
         self.flasher_log = self._log_box(f)
@@ -1375,8 +1424,22 @@ class NoDiceApp(ctk.CTk):
                 out(f"  ECU:        no answer at 0x7A -- {res.get('ecu_error')}")
             plat = res.get("platform")
             out(f"  Platform:   {plat or 'not sure'}" + ("  (D2, not UDS: the CEM answered in D2)" if plat == "P1" else ""))
-            if "config_raw" in res:
-                out("  Vehicle configuration (raw, from the CEM; not decoded yet): " + hexs(res["config_raw"]))
+            cfg = res.get("config")
+            if cfg:
+                tyre = cfg.get("tyre") or {}
+                if tyre.get("mm"):
+                    out(f"  Tyre circumference: ~{tyre['mm']} mm (option {tyre['index']}; "
+                        "best-effort, not yet confirmed on a car)")
+                elif tyre.get("index") is not None:
+                    out(f"  Tyre circumference: option byte {tyre['index']} "
+                        "(not a known factory step; check the raw bytes)")
+                out("  Vehicle configuration (raw, from the CEM): " + cfg["hex"])
+                out("  (Volvo's full option list is private; NoDiCE reads the raw config and the one "
+                    "mapping that's public, tyre size. VIDA/VDASH decode the rest against their own tables.)")
+            elif "config_raw" in res:
+                out("  Vehicle configuration (raw, from the CEM): " + hexs(res["config_raw"]))
+            elif "config_error" in res:
+                out(f"  Vehicle configuration: no answer -- {res.get('config_error')}")
             if "vin_error" in res and "ecu_error" in res:
                 out("  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)")
             self._post("identified", res)
@@ -1410,6 +1473,16 @@ class NoDiceApp(ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.set_clock(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_dim(self, action):
+        d, p = self.selected_device(), self.selected_pins()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.dim_action(d, p, action, self._cb_status())
             finally:
                 self._note_traffic_log()
         self._run(work)
@@ -2699,6 +2772,10 @@ class NoDiceApp(ctk.CTk):
                     self.dtc.show(payload)
                 elif kind == "dtc_cleared":
                     self.dtc.cleared(payload)
+                elif kind == "dtc_module_result":
+                    self.dtc.show_module(payload)
+                elif kind == "dtc_module_cleared":
+                    self.dtc.module_cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "values":
