@@ -46,7 +46,7 @@ from .a2l_dialog import A2LPicker, A2LState
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
-from .treeutil import enable_autosize
+from .treeutil import autohide as enable_autohide, enable_autosize
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
@@ -575,8 +575,21 @@ class NoDiceApp(ctk.CTk):
         self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
         self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
 
+    @staticmethod
+    def _slim_ctk(frame):
+        """Slim the CustomTkinter scrollable-frame scrollbar to match the ttk
+        ones (thin, subtle). Best-effort -- its scrollbar is a private attr."""
+        try:
+            frame._scrollbar.configure(width=8)
+        except Exception:  # noqa: BLE001 - CTk internals changed; keep the default
+            pass
+        return frame
+
     def _build_pin(self):
-        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12,
+                                   scrollbar_button_color=("gray72", "gray45"),
+                                   scrollbar_button_hover_color=("gray60", "gray60"))
+        self._slim_ctk(f)
         self.frames["pin"] = f
 
         def head(t):
@@ -620,7 +633,10 @@ class NoDiceApp(ctk.CTk):
 
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
-        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)   # grows as sections are added
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12,   # grows as sections are added
+                                   scrollbar_button_color=("gray72", "gray45"),
+                                   scrollbar_button_hover_color=("gray60", "gray60"))
+        self._slim_ctk(f)
         self.frames["settings"] = f
         ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
@@ -1010,10 +1026,12 @@ class NoDiceApp(ctk.CTk):
             self.tree.tag_configure("disabled", foreground=theme.pal()["disabled"])
             self.tree.tag_configure("match_low", foreground=theme.pal()["warn"])  # low-confidence port: check it
         theme.follow(tree_tags)
-        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview,
+                            style="Volvo.Vertical.TScrollbar")
+        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview,
+                            style="Volvo.Horizontal.TScrollbar")
         self.tree.grid(row=0, column=0, sticky="nsew"); vsb.grid(row=0, column=1, sticky="ns"); hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=enable_autohide(vsb), xscrollcommand=enable_autohide(hsb))
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
@@ -1124,6 +1142,27 @@ class NoDiceApp(ctk.CTk):
         style.configure("Volvo.Treeview.Heading", background=p["head_bg"], foreground=p["tree_fg"],
                         borderwidth=1, relief="flat", font=theme.table_font(10, "bold"), padding=(4, 3))
         style.map("Volvo.Treeview", background=[("selected", p["sel"])], foreground=[("selected", "white")])
+        self._style_scrollbars(style, p)
+
+    @staticmethod
+    def _style_scrollbars(style, p):
+        """Slim, flat, Claude-style scrollbars: no arrow buttons, a thin rounded
+        thumb that brightens on hover, trough blended into the background. Re-run
+        on every light/dark switch. Used via style="Volvo.Vertical.TScrollbar"."""
+        for orient in ("Vertical", "Horizontal"):
+            name = f"Volvo.{orient}.TScrollbar"
+            # A layout with only the thumb -- drops the up/down (left/right) arrows.
+            thumb = f"{orient}.Scrollbar.thumb"
+            try:
+                style.layout(name, [(thumb, {"expand": "1", "sticky": "nswe"})])
+            except Exception:  # noqa: BLE001 - theme without a thumb element; keep default layout
+                pass
+            style.configure(name, troughcolor=p["sb_trough"], background=p["sb_thumb"],
+                            borderwidth=0, relief="flat", arrowsize=0,
+                            width=8, gripcount=0, bordercolor=p["sb_trough"],
+                            lightcolor=p["sb_thumb"], darkcolor=p["sb_thumb"])
+            style.map(name, background=[("active", p["sb_thumb_hover"]),
+                                        ("!active", p["sb_thumb"])])
 
     def _log(self, box, text):
         box.insert("end", text + "\n"); box.see("end")

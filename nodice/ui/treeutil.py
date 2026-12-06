@@ -42,6 +42,23 @@ def fit_column(tree, col, data_font=None, head_font=None):
     tree.column(col, width=max(30, min(width, 900)))
 
 
+def autohide(scrollbar):
+    """Return a scroll callback that hides a grid-managed scrollbar when there's
+    nothing to scroll (content fully visible) and shows it otherwise -- the
+    minimal "fades away when not needed" look. Pass it as the widget's
+    yscrollcommand / xscrollcommand; the scrollbar must already be grid()'d."""
+    def _set(first, last):
+        try:
+            if float(first) <= 0.0 and float(last) >= 1.0:
+                scrollbar.grid_remove()
+            else:
+                scrollbar.grid()
+        except Exception:  # noqa: BLE001 - not grid-managed; just move the thumb
+            pass
+        scrollbar.set(first, last)
+    return _set
+
+
 def enable_autosize(tree, **fonts):
     """Bind double-click on a column separator to fit that column."""
     def on_double(event):
