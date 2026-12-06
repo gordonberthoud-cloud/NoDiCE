@@ -152,3 +152,94 @@ class UdsClient:
     def send_key(self, level_send, key):
         """Send the computed key (even sub-function = seed level + 1)."""
         return self.request([SECURITY_ACCESS, level_send, *bytes(key)])
+
+    def unlock(self, key_fn, level=0x01):
+        """Full security handshake: request a seed, compute the key with
+        `key_fn(seed_bytes) -> key_bytes`, send it. Returns the ECU's reply.
+
+        The seed->key algorithm is specific to each ECU and is NOT public, so
+        `key_fn` has to be supplied by the caller. Without it, flashing a UDS
+        ECU stops here -- which is expected until a real key is known."""
+        seed = self.request_seed(level)
+        if all(b == 0 for b in seed):
+            return None                       # already unlocked (all-zero seed)
+        return self.send_key(level + 1, key_fn(bytes(seed)))
+
+    # -- programming (request download / transfer / exit) --------------------
+    def request_download(self, address, size, addr_bytes=4, size_bytes=4,
+                         data_format=0x00):
+        """Request Download (0x34). Returns the ECU's max block length (the most
+        bytes it will take per Transfer Data request, data byte included)."""
+        alfid = ((size_bytes & 0x0F) << 4) | (addr_bytes & 0x0F)
+        req = [REQUEST_DOWNLOAD, data_format, alfid]
+        req += list(address.to_bytes(addr_bytes, "big"))
+        req += list(size.to_bytes(size_bytes, "big"))
+        resp = self.request(req)
+        # 0x74 <lengthFormatIdentifier> <maxNumberOfBlockLength...>
+        n = (resp[1] >> 4) & 0x0F
+        return int.from_bytes(resp[2:2 + n], "big") if n else 0
+
+    def request_upload(self, address, size, addr_bytes=4, size_bytes=4,
+                       data_format=0x00):
+        """Request Upload (0x35) -- same shape as download, for reading."""
+        alfid = ((size_bytes & 0x0F) << 4) | (addr_bytes & 0x0F)
+        req = [REQUEST_UPLOAD, data_format, alfid]
+        req += list(address.to_bytes(addr_bytes, "big"))
+        req += list(size.to_bytes(size_bytes, "big"))
+        resp = self.request(req)
+        n = (resp[1] >> 4) & 0x0F
+        return int.from_bytes(resp[2:2 + n], "big") if n else 0
+
+    def transfer_data(self, block_counter, data):
+        """Transfer Data (0x36). `block_counter` wraps 0x00..0xFF, starting 1."""
+        return self.request([TRANSFER_DATA, block_counter & 0xFF, *bytes(data)])
+
+    def transfer_exit(self):
+        """Request Transfer Exit (0x37)."""
+        return self.request([TRANSFER_EXIT])
+
+    def download(self, address, data, addr_bytes=4, size_bytes=4, max_block=None,
+                 on_progress=None):
+        """Write `data` to `address`: request download, stream it in blocks the
+        ECU's max-block-length allows, then transfer exit. Returns bytes written.
+        This is the standard sequence; a real flash still needs the ECU unlocked
+        first (see unlock) and usually an erase routine (see routine_control)."""
+        on_progress = on_progress or (lambda n: None)
+        allowed = self.request_download(address, len(data), addr_bytes, size_bytes)
+        # maxNumberOfBlockLength includes the service + counter bytes (2).
+        block = max(1, (allowed or (max_block or 0) or 0x102) - 2)
+        counter = 1
+        sent = 0
+        while sent < len(data):
+            chunk = data[sent:sent + block]
+            self.transfer_data(counter, chunk)
+            counter = (counter + 1) & 0xFF
+            sent += len(chunk)
+            on_progress(sent)
+        self.transfer_exit()
+        return sent
+
+    def upload(self, address, size, addr_bytes=4, size_bytes=4, max_block=None,
+               on_progress=None):
+        """Read `size` bytes from `address` via request upload + transfer data."""
+        on_progress = on_progress or (lambda n: None)
+        allowed = self.request_upload(address, size, addr_bytes, size_bytes)
+        block = max(1, (allowed or (max_block or 0) or 0x102) - 1)
+        out = bytearray()
+        counter = 1
+        while len(out) < size:
+            resp = self.transfer_data(counter, b"")   # some ECUs want the counter only
+            out.extend(resp[2:])
+            counter = (counter + 1) & 0xFF
+            on_progress(len(out))
+            if len(resp) <= 2:
+                break
+        self.transfer_exit()
+        return bytes(out[:size])
+
+    def routine_control(self, sub_function, routine_id, data=b""):
+        """Routine Control (0x31): 0x01 start, 0x02 stop, 0x03 results. Used to
+        run an erase routine before a download on most UDS ECUs."""
+        req = [ROUTINE_CONTROL, sub_function,
+               (routine_id >> 8) & 0xFF, routine_id & 0xFF, *bytes(data)]
+        return self.request(req)

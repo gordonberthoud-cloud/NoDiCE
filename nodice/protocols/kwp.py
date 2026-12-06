@@ -110,3 +110,45 @@ class KwpClient:
 
     def send_key(self, level_send, key):
         return self.request([SECURITY_ACCESS, level_send, *bytes(key)])
+
+    def unlock(self, key_fn, level=0x01):
+        """Seed/key handshake. `key_fn(seed)->key` is ECU-specific and not
+        public, so a real flash supplies it; without it, flashing stops here."""
+        seed = self.request_seed(level)
+        if all(b == 0 for b in seed):
+            return None
+        return self.send_key(level + 1, key_fn(bytes(seed)))
+
+    # -- programming (classic KWP2000 download) ------------------------------
+    def request_download(self, address, size, data_format=0x00):
+        """Request Download (0x34): 3-byte address, format byte, 3-byte size.
+        Returns the ECU's max block length if it reports one, else 0."""
+        req = [REQUEST_DOWNLOAD,
+               (address >> 16) & 0xFF, (address >> 8) & 0xFF, address & 0xFF,
+               data_format,
+               (size >> 16) & 0xFF, (size >> 8) & 0xFF, size & 0xFF]
+        resp = self.request(req)
+        return resp[1] if len(resp) > 1 else 0
+
+    def transfer_data(self, data):
+        """Transfer Data (0x36). KWP2000 carries no block counter."""
+        return self.request([TRANSFER_DATA, *bytes(data)])
+
+    def request_transfer_exit(self):
+        return self.request([REQUEST_TRANSFER_EXIT])
+
+    def download(self, address, data, block=0x80, on_progress=None):
+        """Request download, stream the bytes, request transfer exit. The ECU
+        must be unlocked first (see unlock); real flashing also needs the
+        platform's SBL, which clean-room code can't supply."""
+        on_progress = on_progress or (lambda n: None)
+        reported = self.request_download(address, len(data))
+        step = max(1, (reported or block))
+        sent = 0
+        while sent < len(data):
+            chunk = data[sent:sent + step]
+            self.transfer_data(chunk)
+            sent += len(chunk)
+            on_progress(sent)
+        self.request_transfer_exit()
+        return sent

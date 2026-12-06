@@ -498,12 +498,22 @@ class NoDiceApp(ctk.CTk):
         self._apply_feature_gating()
 
     def _platform_ok(self):
-        """Car actions only for supported platforms; say so plainly otherwise."""
+        """Gate before any car action. P1 runs as proven. Every other platform
+        is allowed now too (Gordon enabled them), but it has NEVER been tested
+        on a car, so it goes ahead only after a clear one-time confirmation each
+        session; the flash itself still shows its own warning on top of this."""
         plat = self.selected_platform()
-        if platforms.supported(plat):
+        if platforms.tested(plat):
             return True
-        messagebox.showinfo(f"{plat} isn't supported yet", parent=self, message=platforms.unsupported_message(plat))
-        return False
+        if plat in getattr(self, "_untested_ok", set()):
+            return True
+        if not messagebox.askyesno(
+                f"{plat}: never tested on a car", parent=self, icon="warning", default="no",
+                message=platforms.UNTESTED_TEXT.format(p=plat)
+                + "\n\nNoDiCE will still try. Go ahead on " + plat + "?"):
+            return False
+        self._untested_ok = getattr(self, "_untested_ok", set()) | {plat}
+        return True
 
     def _can_tab_connected(self):
         """The CAN tab holds the adapter open; say so instead of failing."""
@@ -1411,7 +1421,8 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected."); return
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         def work():
-            res = operations.read_identity(device, pins, self._cb_status())
+            res = operations.read_identity(device, pins, self._cb_status(),
+                                           platform=self.selected_platform())
             out = lambda t: self._post("log", ("conn", t))
             car = res.get("car") or {}
             out("  ---------------- Identify ----------------")
@@ -1552,7 +1563,8 @@ class NoDiceApp(ctk.CTk):
                 else:
                     n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
                                                 on_status=self._cb_status(), on_progress=inc,
-                                                should_stop=self._should_stop_or_pause)
+                                                should_stop=self._should_stop_or_pause,
+                                                platform=self.selected_platform())
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
@@ -1633,7 +1645,8 @@ class NoDiceApp(ctk.CTk):
                 res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
                                                 start=start, on_status=self._cb_status(),
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
-                                                pause_point=self._flash_pause_point)
+                                                pause_point=self._flash_pause_point,
+                                                platform=self.selected_platform())
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:

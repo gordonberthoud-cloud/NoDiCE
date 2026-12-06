@@ -25,8 +25,11 @@ import time
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
 from . import checksums, j2534
-from .platforms import p1
-from .protocols import d2
+from .platforms import p1, generic, registry
+from .protocols import d2, isotp
+from .protocols import uds as uds_proto
+from .protocols import kwp as kwp_proto
+from .protocols import tp20
 from .logging_params import load_parameters
 from .formats import load_firmware
 
@@ -122,6 +125,184 @@ class D2Connection:
 
 
 # ---------------------------------------------------------------------------
+# Non-D2 platforms: UDS / KWP / TP2.0 over ISO-TP (all NEVER TESTED)
+# ---------------------------------------------------------------------------
+
+class ClientConnection:
+    """Opens the adapter and an ISO-TP link for a UDS/KWP/TP2.0 platform, and
+    hands back a protocol client. Context manager, like D2Connection.
+
+    The identifiers and baud come from the platform; none of this has run on a
+    car, so the caller shows the NEVER-TESTED warning first. `client` is a
+    uds.UdsClient, kwp.KwpClient, or (for TP2.0) a kwp.KwpClient on a TP2.0
+    link; `kind` is the protocol family string.
+    """
+
+    def __init__(self, device, platform, pins=None, ecu=0x10, recorder=None):
+        self.device = device
+        self.platform = platform
+        self.pins = pins
+        self.ecu = ecu
+        self.recorder = recorder
+        self.kind = registry.protocol(platform)
+        self._lib = None
+        self._channel = None
+        self.channel = None
+        self.link = None
+        self.client = None
+
+    def __enter__(self):
+        baud = registry.default_baud(self.platform)
+        self._lib = j2534.shared.acquire(self.device.function_library)
+        try:
+            if self.kind == "tp20":
+                # VAG: 11-bit CAN, dynamic channel to the module.
+                self._channel, self.channel = generic.open_can_channel(
+                    self._lib, baud=baud, extended=False, pins=self.pins)
+                chan = RecordingChannel(self.channel, self.recorder, "HS") if self.recorder else self.channel
+                self.link = tp20.Tp20Link(chan, dest=0x01).open()
+                self.client = kwp_proto.KwpClient(self.link)
+            else:
+                tx, rx, ext = generic.iso_tp_ids(self.kind, ecu=self.ecu)
+                self._channel, self.channel = generic.open_can_channel(
+                    self._lib, baud=baud, extended=ext, pins=self.pins)
+                chan = RecordingChannel(self.channel, self.recorder, "HS") if self.recorder else self.channel
+                self.link = isotp.IsoTpLink(chan, tx_id=tx, rx_id=rx, extended=ext)
+                self.client = (uds_proto.UdsClient(self.link) if self.kind == "uds"
+                               else kwp_proto.KwpClient(self.link))
+        except BaseException:
+            j2534.shared.release(self._lib)
+            self._lib = None
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._channel is not None:
+                try:
+                    self._channel.disconnect()
+                except Exception:
+                    pass
+        finally:
+            if self._lib is not None:
+                j2534.shared.release(self._lib)
+                self._lib = None
+
+
+def _client_identity(conn, on_status):
+    """Identity for a UDS/KWP platform: VIN and whatever id the stack offers."""
+    result = {"platform": conn.platform, "protocol": conn.kind, "untested": True}
+    client = conn.client
+    try:
+        if conn.kind == "uds" or conn.kind == "tp20":
+            if hasattr(client, "session"):
+                try:
+                    client.session(0x03)
+                except Exception:
+                    pass
+            on_status("Asking for the VIN (UDS read-by-identifier)...")
+            vin = client.read_vin() if hasattr(client, "read_vin") else None
+            if vin:
+                result["vin"] = vin
+        else:  # kwp
+            on_status("Reading ECU identification (KWP2000)...")
+            result["ecu_raw"] = client.read_identification()
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = str(exc)
+    return result
+
+
+def _client_read_dtcs(conn, on_status):
+    on_status("Reading trouble codes...")
+    client = conn.client
+    if conn.kind == "uds":
+        return client.read_dtcs()
+    return client.read_dtcs()   # KWP/TP20 both expose read_dtcs
+
+
+def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_size,
+                         pins, on_status, on_progress, should_stop):
+    """Read regions from a UDS/KWP ECU via the upload service. NEVER TESTED."""
+    kind = registry.protocol(platform)
+    rec = _new_recorder("Read", max_frames=READ_LOG_FRAMES)
+    on_status = noting(rec, on_status)
+    image = bytearray(b"\xFF" * image_size) if image_size else bytearray()
+    total_done = 0
+    try:
+        with ClientConnection(device, platform, pins=pins, ecu=ecu_addr, recorder=rec) as conn:
+            client = conn.client
+            if hasattr(client, "session"):
+                try:
+                    client.session(0x03)        # extended diagnostic session
+                except Exception as exc:  # noqa: BLE001
+                    on_status(f"(session request not accepted: {exc})")
+            for lo, hi in regions:
+                if should_stop():
+                    break
+                size = hi - lo
+                on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
+                base = total_done
+                data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
+                if image_size:
+                    image[lo:lo + len(data)] = data
+                else:
+                    image += data
+                total_done += len(data)
+            with open(out_path, "wb") as fh:
+                fh.write(bytes(image))
+            on_status(f"Saved {len(image)} bytes to {out_path}.")
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
+    return len(image)
+
+
+def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
+                  pins, on_status, on_progress, should_stop, key_fn=None):
+    """Write firmware to a UDS/KWP ECU via the standard download sequence.
+    NEVER TESTED. Most ECUs require a security unlock whose seed->key algorithm
+    is not public; without a `key_fn` the ECU will refuse at that step, which is
+    reported plainly rather than guessed at."""
+    kind = registry.protocol(platform)
+    fw = load_firmware(firmware_path, base_address=base_address)
+    rec = _new_recorder("Flash")
+    on_status = noting(rec, on_status)
+    written = 0
+    try:
+        with ClientConnection(device, platform, pins=pins, ecu=ecu_addr, recorder=rec) as conn:
+            client = conn.client
+            if hasattr(client, "session"):
+                on_status("Entering the programming session...")
+                client.session(0x02)            # programming session
+            if hasattr(client, "unlock"):
+                on_status("Security access (seed/key)...")
+                if key_fn is None:
+                    client.request_seed()       # will raise if the ECU demands a key
+                    on_status("(No seed->key algorithm for this ECU; continuing -- "
+                              "a locked ECU will refuse the write.)")
+                else:
+                    client.unlock(key_fn)
+            for addr, data in fw.chunks:
+                if should_stop():
+                    break
+                on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
+                written += client.download(addr, bytes(data), on_progress=on_progress)
+            on_status("Written (NEVER TESTED -- verify on the car).")
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
+    return {"written": True, "bytes": written}
+
+
+# ---------------------------------------------------------------------------
 # Simple actions
 # ---------------------------------------------------------------------------
 
@@ -193,7 +374,7 @@ def dim_action(device, pins, action, on_status=None):
     on_status(f"Sent: {what}. (Experimental -- check the dashboard; tell me if it didn't take.)")
 
 
-def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
+def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
     """Identify: ask the CEM (0x50) for the VIN and vehicle configuration, and
     the engine ECU (0x7A) for its identification (B9 F0, part numbers).
 
@@ -201,10 +382,16 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
     (requestVIN = B9 FB, requestVehicleConfiguration = B9 FC); it defined them
     but never used them. The VIN is decoded to text and mapped to a platform
     with the old getPlatfromFromVIN() rule; raw bytes are kept for debugging.
+
+    On a UDS/KWP platform the identity comes from that stack instead (NEVER
+    TESTED on a car).
     """
     from .vehicle import decode_ecu_ident, decode_vin, describe_vin, platform_from_vin
 
     on_status = on_status or (lambda m: None)
+    if platform is not None and registry.protocol(platform) != "d2":
+        with ClientConnection(device, platform, pins=pins) as conn:
+            return _client_identity(conn, on_status)
     result = {}
     with D2Connection(device, pins) as conn:
         on_status("Asking the CEM for the VIN...")
@@ -811,7 +998,7 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 
 def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
                  pins=p1.PINS_DEFAULT, sbl_path=None,
-                 on_status=None, on_progress=None, should_stop=None):
+                 on_status=None, on_progress=None, should_stop=None, platform=None):
     """Read one or more [start, end) regions in one bootloader session. Read-only.
 
     With `image_size`, the file is that big, each region sits at its own
@@ -823,10 +1010,17 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     (built-in P1 ME9.0 one unless another is chosen), read, and ALWAYS wake
     the buses at the end. The ME9.0 SBL reads byte by byte with 0x9C + 0xB4
     (it has no 0xBC); other SBLs use 0xBC; no SBL = checksum read via the PBL.
+
+    On a UDS/KWP platform (`platform` set to a non-D2 one) the read instead
+    uses the standard upload service -- NEVER TESTED on a car.
     """
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
+
+    if platform is not None and registry.protocol(platform) != "d2":
+        return _client_read_regions(device, platform, ecu_addr, regions, out_path,
+                                    image_size, pins, on_status, on_progress, should_stop)
 
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
@@ -972,7 +1166,7 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
-                   pause_point=None):
+                   pause_point=None, platform=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
 
     `pause_point()` is called between write batches (the SBL is idle there:
@@ -995,6 +1189,13 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
+
+    if platform is not None and registry.protocol(platform) != "d2":
+        on_state("write")
+        res = _client_flash(device, platform, ecu_addr, firmware_path, base_address,
+                            pins, on_status, on_progress, should_stop)
+        on_state("done")
+        return res
 
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None

@@ -178,3 +178,80 @@ def test_kwp_negative_response():
     with pytest.raises(kwp.KwpError) as exc:
         client.request_seed()
     assert exc.value.nrc == 0x33
+
+
+# -- UDS programming sequence ------------------------------------------------
+
+def test_uds_download_streams_blocks_and_exits():
+    # Reply to each request. A First Frame (0x1n) carries the service at byte 2;
+    # we queue the flow-control CTS and the eventual response together.
+    def reply_for(sid):
+        if sid == uds.REQUEST_DOWNLOAD:
+            # 0x74, lengthFormatIdentifier 0x10 (1 length byte), maxBlock 0x06 -> 4 data
+            return CanFrame(0x7E8, b"\x03\x74\x10\x06\x00\x00\x00\x00", extended=False)
+        if sid == uds.TRANSFER_DATA:
+            return CanFrame(0x7E8, b"\x02\x76\x01\x00\x00\x00\x00\x00", extended=False)
+        if sid == uds.TRANSFER_EXIT:
+            return CanFrame(0x7E8, b"\x01\x77\x00\x00\x00\x00\x00\x00", extended=False)
+        return None
+
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:                              # First Frame
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            r = reply_for(frame.data[2])
+            return [fc, r] if r else [fc]
+        if kind == 0x0:                              # Single Frame
+            r = reply_for(frame.data[1])
+            return [r] if r else None
+        return None                                  # consecutive frames
+
+    ch = FakeChannel(responder)
+    client = uds.UdsClient(link(ch), timeout_ms=50)
+    written = client.download(0x00080000, bytes(range(10)))   # 10 bytes, 4/block -> 3 blocks
+    assert written == 10
+    # Single-frame request: [PCI, 0x36, counter, data...] -> counter at index 2.
+    counters = [f.data[2] for f in ch.sent if len(f.data) > 2 and f.data[1] == uds.TRANSFER_DATA]
+    assert counters[:3] == [1, 2, 3]
+    assert any(len(f.data) > 1 and f.data[1] == uds.TRANSFER_EXIT for f in ch.sent)
+
+
+def test_uds_request_download_parses_max_block():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x04\x74\x20\x01\x00\x00\x00\x00", extended=False))
+    client = uds.UdsClient(link(ch))
+    assert client.request_download(0x1000, 0x40, addr_bytes=2, size_bytes=2) == 0x0100
+
+
+def test_kwp_download_sequence():
+    def reply_for(sid):
+        if sid == kwp.REQUEST_DOWNLOAD:
+            return CanFrame(0x7E8, b"\x02\x74\x80\x00\x00\x00\x00\x00", extended=False)
+        if sid == kwp.TRANSFER_DATA:
+            return CanFrame(0x7E8, b"\x01\x76\x00\x00\x00\x00\x00\x00", extended=False)
+        if sid == kwp.REQUEST_TRANSFER_EXIT:
+            return CanFrame(0x7E8, b"\x01\x77\x00\x00\x00\x00\x00\x00", extended=False)
+        return None
+
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            r = reply_for(frame.data[2])
+            return [fc, r] if r else [fc]
+        if kind == 0x0:
+            r = reply_for(frame.data[1])
+            return [r] if r else None
+        return None
+
+    ch = FakeChannel(responder)
+    client = kwp.KwpClient(link(ch), timeout_ms=50)
+    assert client.download(0x8000, bytes(5), block=2) == 5
+    assert any(len(f.data) > 1 and f.data[1] == kwp.REQUEST_TRANSFER_EXIT for f in ch.sent)
+
+
+def test_uds_unlock_all_zero_seed_is_noop():
+    ch = FakeChannel()
+    ch.rx.append(CanFrame(0x7E8, b"\x06\x67\x01\x00\x00\x00\x00\x00", extended=False))  # zero seed
+    client = uds.UdsClient(link(ch))
+    assert client.unlock(lambda seed: b"\x00\x00\x00\x00") is None
