@@ -10,6 +10,7 @@ thread-safe queue drained on a timer. Everything reads safely; Flash writes and
 asks for confirmation + auto-backup first.
 """
 
+import json
 import os
 import queue
 import shutil
@@ -1707,17 +1708,21 @@ class NoDiceApp(ctk.CTk):
         # Every label the A2L knows is looked up there and found in your .bin;
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
+        self._load_plot_config()     # restore the saved live-plot layout, if any
 
     def _save_params(self):
         if not self.ecu_path:
             return self._save_params_as()
-        save_parameters(self.ecu_path, self.params); self._status("Saved.")
+        save_parameters(self.ecu_path, self.params)
+        self._save_plot_config()
+        self._status("Saved.")
 
     def _save_params_as(self):
         path = self._ask_save("ecu:save", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
+        self._save_plot_config()
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
 
     def _clear_params(self):
@@ -2128,6 +2133,56 @@ class NoDiceApp(ctk.CTk):
     def _on_plot_pick(self):
         if self._only_plotted_var.get():
             self.after(10, self._sync_plots)       # a row switched off disappears
+
+    # -- live-plot settings saved alongside the .ecu --------------------------
+    @staticmethod
+    def _plot_sidecar(ecu_path):
+        """Where the plot layout for a given .ecu is kept (next to it)."""
+        return (ecu_path + ".plot.json") if ecu_path else None
+
+    def _save_plot_config(self):
+        """Save the live-plot layout next to the .ecu: which parameters are
+        plotted on which axis (per plot), the manual axis ranges, the window
+        length, and the Hide-unselected state."""
+        side = self._plot_sidecar(self.ecu_path)
+        if not side:
+            return
+        cfg = {
+            "hide_unselected": bool(self._only_plotted_var.get()),
+            "window": self._plot_win.get(),
+            "plots": [slot.get_config() for slot in self._plot_slots],
+        }
+        try:
+            with open(side, "w") as fh:
+                json.dump(cfg, fh, indent=2)
+        except OSError:
+            pass   # best effort; never block saving the parameters themselves
+
+    def _load_plot_config(self):
+        """Restore the live-plot layout saved next to the .ecu, if any."""
+        side = self._plot_sidecar(self.ecu_path)
+        if not side:
+            return
+        try:
+            with open(side) as fh:
+                cfg = json.load(fh)
+        except (OSError, ValueError):
+            return
+        plots = cfg.get("plots") or []
+        for i, slot in enumerate(self._plot_slots):
+            slot.apply_config(plots[i] if i < len(plots) else {})
+        win = cfg.get("window")
+        if win:
+            try:
+                self._plot_win.set(win)
+                self._on_window_change(win)
+            except Exception:  # noqa: BLE001
+                pass
+        hide = bool(cfg.get("hide_unselected"))
+        if hide != bool(self._only_plotted_var.get()):
+            self._toggle_only_plotted()   # flips the var and re-syncs
+        else:
+            self._sync_plots()
 
     def _toggle_only_plotted(self):
         on = not self._only_plotted_var.get()

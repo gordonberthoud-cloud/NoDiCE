@@ -232,6 +232,30 @@ class LivePlotSlot(ctk.CTkFrame):
         self._ylim[which] = rng
         self.redraw()
 
+    # -- save / restore (for the .ecu sidecar) --------------------------------
+    def get_config(self):
+        """The plot's saved state: which parameters are on which axis, and any
+        manual Y1/Y2 ranges. Off parameters are left out."""
+        return {
+            "axes": {n: a for n, a in self.axis_map.items() if a != "off"},
+            "ylim": {k: (list(v) if v else None) for k, v in self._ylim.items()},
+        }
+
+    def apply_config(self, cfg):
+        """Restore a saved get_config(). Call before sync_parameters so the
+        axis choices survive the list rebuild (sync keeps them for parameters
+        that are still enabled)."""
+        cfg = cfg or {}
+        for name, axis in (cfg.get("axes") or {}).items():
+            if axis in ("Y1", "Y2"):
+                self.axis_map[name] = axis
+                self._give_color(name)
+        yl = cfg.get("ylim") or {}
+        for k in ("Y1", "Y2"):
+            v = yl.get(k)
+            self._ylim[k] = tuple(v) if v else None
+        self.redraw()
+
     # -- settings -------------------------------------------------------------
     def set_window_sec(self, sec):
         self._window_sec = sec
