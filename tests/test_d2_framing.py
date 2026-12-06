@@ -30,6 +30,25 @@ def test_vin_request_is_single_frame():
     assert list(frames[0].data) == [0xCB, 0x50, 0xB9, 0xFB, 0x00, 0x00, 0x00, 0x00]
 
 
+def test_read_and_clear_dtcs_any_module():
+    # read_dtcs/clear_dtcs address whatever module id is passed (here DEM/Haldex).
+    # read: DEM(0x1A), [0xAE,0x11] -> logical 1A AE 11 = 3 bytes, prefix 0xCB
+    r = messages.read_dtcs(messages.ECU.DEM)
+    assert list(r[0].data) == [0xCB, 0x1A, 0xAE, 0x11, 0x00, 0x00, 0x00, 0x00]
+    c = messages.clear_dtcs(messages.ECU.DEM)
+    assert list(c[0].data) == [0xCB, 0x1A, 0xAF, 0x11, 0x00, 0x00, 0x00, 0x00]
+
+
+def test_dim_display_setting_messages():
+    # DIM(0x51) B8 settings + gauge sweep / lamp test, all single frames to 0x51.
+    assert list(messages.dim_set_temp_unit(True)[0].data)[:5] == [0xCD, 0x51, 0xB8, 0x02, 0x01]
+    assert list(messages.dim_set_temp_unit(False)[0].data)[5] == 0x00
+    assert list(messages.dim_set_temp_unit(True)[0].data)[5] == 0x01
+    assert list(messages.dim_set_clock_24h(True)[0].data)[:5] == [0xCD, 0x51, 0xB8, 0x03, 0x01]
+    assert list(messages.dim_gauge_sweep()[0].data)[:4] == [0xCB, 0x51, 0xB2, 0x02]
+    assert list(messages.dim_lamp_test()[0].data)[:5] == [0xCD, 0x51, 0xB0, 0x09, 0x01]
+
+
 def test_multi_frame_split():
     # 20-byte logical message spans multiple frames.
     # ecu(1) + request(0) + params(19) = 20 bytes -> frames of 7,7,6.

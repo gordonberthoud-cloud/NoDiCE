@@ -160,6 +160,39 @@ def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
             raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
 
 
+# Dashboard (DIM) display settings. EXPERIMENTAL -- the command bytes come from
+# a VIDA capture (see cem-dim-dem-research), not the old tool's source, and have
+# not been confirmed on a car. Each is a write to the cluster on the 125k MS
+# bus; the UI labels them experimental. Buses are woken first, like Set clock.
+_DIM_ACTIONS = {
+    "temp_c":   (lambda: d2.messages.dim_set_temp_unit(True),  "outside temperature to °C"),
+    "temp_f":   (lambda: d2.messages.dim_set_temp_unit(False), "outside temperature to °F"),
+    "clock_24": (lambda: d2.messages.dim_set_clock_24h(True),  "clock to 24-hour"),
+    "clock_12": (lambda: d2.messages.dim_set_clock_24h(False), "clock to 12-hour"),
+    "sweep":    (lambda: d2.messages.dim_gauge_sweep(),        "a gauge sweep"),
+    "lamps":    (lambda: d2.messages.dim_lamp_test(),          "a warning-lamp test"),
+}
+
+
+def dim_action(device, pins, action, on_status=None):
+    """Send one experimental DIM display command (see _DIM_ACTIONS)."""
+    on_status = on_status or (lambda m: None)
+    frames_fn, what = _DIM_ACTIONS[action]
+    rec = _new_recorder("dim-" + action)
+    with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+        if conn.ms is None:
+            raise RuntimeError("Couldn't reach the dashboard: " + _no_ms_reason(conn))
+        try:
+            d2.bootloader.wake_up(conn.buses)
+        except Exception:  # noqa: BLE001 - the write is what matters
+            pass
+        time.sleep(CLOCK_SETTLE_S)
+        on_status(f"Setting {what}...")
+        conn.ms.send_many(frames_fn())
+        time.sleep(0.2)
+    on_status(f"Sent: {what}. (Experimental -- check the dashboard; tell me if it didn't take.)")
+
+
 def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Identify: ask the CEM (0x50) for the VIN and vehicle configuration, and
     the engine ECU (0x7A) for its identification (B9 F0, part numbers).
@@ -184,7 +217,10 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None):
             result["vin_error"] = str(exc)
         on_status("Asking the CEM for the vehicle configuration...")
         try:
-            result["config_raw"] = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
+            from .vehicle import decode_vehicle_config
+            cfg_raw = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
+            result["config_raw"] = cfg_raw
+            result["config"] = decode_vehicle_config(cfg_raw)
         except Exception as exc:
             result["config_error"] = str(exc)
         # Engine ECU identification (part numbers). Read-only, like the VIN.
@@ -215,12 +251,48 @@ def read_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):
     return {"raw": raw, "codes": parse_volvo_dtcs(raw)}
 
 
-def parse_volvo_dtcs(raw):
-    """AE 11 reply (after ECU + EE 11): 2-byte codes, shown the way VIDA does,
-    ECM-XXXX. Confirmed on Gordon's P1 ME9 (74 0C 22 00 29 00 -> ECM-740C,
-    ECM-2200, ECM-2900) and in other D2 notes. 0000 / FFFF = empty slot."""
-    return [f"ECM-{raw[i]:02X}{raw[i + 1]:02X}" for i in range(0, len(raw) - 1, 2)
+def parse_volvo_dtcs(raw, prefix="ECM"):
+    """AE 11 reply (after module + EE 11): 2-byte codes, shown the way VIDA does,
+    <module>-XXXX. Confirmed on Gordon's P1 ME9 (74 0C 22 00 29 00 -> ECM-740C,
+    ECM-2200, ECM-2900) and in other D2 notes. 0000 / FFFF = empty slot.
+
+    `prefix` labels which module the codes came from (ECM, DEM, CEM, ...)."""
+    return [f"{prefix}-{raw[i]:02X}{raw[i + 1]:02X}" for i in range(0, len(raw) - 1, 2)
             if (raw[i], raw[i + 1]) not in ((0, 0), (0xFF, 0xFF))]
+
+
+# D2 code prefix shown per module address, the way VIDA labels them.
+_DTC_PREFIX = {0x7A: "ECM", 0x1A: "DEM", 0x50: "CEM", 0x58: "SRS", 0x29: "CCM", 0x51: "DIM"}
+
+
+def read_module_dtcs(device, pins, module, on_status=None):
+    """Read one module's Volvo D2 codes (AE 11). `module` is (addr, label, bus).
+
+    Engine (ECM) is on the HS bus; body modules (DEM/Haldex, CEM, SRS, ...) are
+    on the 125k MS bus, so the request is sent on whichever bus the module is
+    on. A module that isn't fitted just doesn't answer. Read-only."""
+    on_status = on_status or (lambda m: None)
+    addr, label, bus = module
+    prefix = _DTC_PREFIX.get(addr, f"{addr:02X}")
+    with D2Connection(device, pins, with_ms=(bus == "ms")) as conn:
+        chan = conn.ms if bus == "ms" else conn.can
+        if chan is None:
+            raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
+        on_status(f"Asking {label} for its codes (D2)...")
+        raw = d2.request.process(chan, addr, [0xAE, 0x11], timeout_ms=1500, trim=True)
+    return {"addr": addr, "label": label, "raw": raw, "codes": parse_volvo_dtcs(raw, prefix)}
+
+
+def clear_module_dtcs(device, pins, module, on_status=None):
+    """Clear one module's D2 codes (AF 11), on the module's own bus."""
+    on_status = on_status or (lambda m: None)
+    addr, label, bus = module
+    with D2Connection(device, pins, with_ms=(bus == "ms")) as conn:
+        chan = conn.ms if bus == "ms" else conn.can
+        if chan is None:
+            raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
+        on_status(f"Clearing {label}'s codes (D2)...")
+        d2.request.process(chan, addr, [0xAF, 0x11], timeout_ms=3000)
 
 
 def clear_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):

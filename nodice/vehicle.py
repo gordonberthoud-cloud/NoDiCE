@@ -170,3 +170,35 @@ def decode_ecu_ident(raw):
     text = "".join(chr(b) if 32 <= b < 127 else " " for b in raw)
     words = [w for w in text.split() if len(w) >= 4]
     return parts, " ".join(words)
+
+
+# P1 CEM "Tyre circumference" option. Values 1..9 map to 1905..2025 mm in 15 mm
+# steps; 16 = 2040 mm. From MarvinParanoid/VolvoDiagToolkit's config-cem.yaml
+# (MIT). These are the only factory steps. The byte position in the B9 FC reply
+# is not yet confirmed on a car, so the decode is best-effort and labelled so.
+TYRE_CIRCUMFERENCE_MM = {i: 1905 + (i - 1) * 15 for i in range(1, 10)}
+TYRE_CIRCUMFERENCE_MM[16] = 2040
+_TYRE_CFG_BYTE = 6
+
+
+def tyre_circumference_mm(index):
+    """mm for a P1 tyre-circumference option index, or None if not a known step."""
+    return TYRE_CIRCUMFERENCE_MM.get(index)
+
+
+def decode_vehicle_config(raw):
+    """Best-effort decode of the CEM vehicle-configuration reply (B9 FC).
+
+    Volvo's full option list isn't public, so this keeps the raw bytes (what
+    VIDA/VDASH decode against their own tables) and pulls out the one option
+    whose mapping is known and factory-limited: tyre circumference. The byte
+    position isn't confirmed on a car yet, so `tyre` is marked unverified.
+    Returns a dict the Identify screen renders.
+    """
+    raw = bytes(raw)
+    hexstr = " ".join(f"{b:02X}" for b in raw)
+    out = {"raw": raw, "hex": hexstr, "tyre": None}
+    if len(raw) > _TYRE_CFG_BYTE:
+        idx = raw[_TYRE_CFG_BYTE]
+        out["tyre"] = {"index": idx, "mm": tyre_circumference_mm(idx)}
+    return out
