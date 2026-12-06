@@ -194,7 +194,7 @@ def _client_identity(conn, on_status):
     result = {"platform": conn.platform, "protocol": conn.kind, "untested": True}
     client = conn.client
     try:
-        if conn.kind == "uds" or conn.kind == "tp20":
+        if conn.kind == "uds":
             if hasattr(client, "session"):
                 try:
                     client.session(0x03)
@@ -204,7 +204,12 @@ def _client_identity(conn, on_status):
             vin = client.read_vin() if hasattr(client, "read_vin") else None
             if vin:
                 result["vin"] = vin
-        else:  # kwp
+        else:  # kwp and tp20 (VAG/EDC17) both ride the KWP service layer
+            if hasattr(client, "start_session"):
+                try:
+                    client.start_session()
+                except Exception:
+                    pass
             on_status("Reading ECU identification (KWP2000)...")
             result["ecu_raw"] = client.read_identification()
     except Exception as exc:  # noqa: BLE001
@@ -233,7 +238,12 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
             client = conn.client
             if hasattr(client, "session"):
                 try:
-                    client.session(0x03)        # extended diagnostic session
+                    client.session(0x03)        # UDS: extended diagnostic session
+                except Exception as exc:  # noqa: BLE001
+                    on_status(f"(session request not accepted: {exc})")
+            elif hasattr(client, "start_session"):
+                try:
+                    client.start_session()      # KWP/TP20: diagnostic session
                 except Exception as exc:  # noqa: BLE001
                     on_status(f"(session request not accepted: {exc})")
             for lo, hi in regions:

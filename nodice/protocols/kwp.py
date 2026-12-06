@@ -152,3 +152,40 @@ class KwpClient:
             on_progress(sent)
         self.request_transfer_exit()
         return sent
+
+    # -- reading out (classic KWP2000 upload) --------------------------------
+    def request_upload(self, address, size, data_format=0x00):
+        """Request Upload (0x35): 3-byte address, format byte, 3-byte size.
+        Returns the ECU's reported max block length if it gives one, else 0.
+        Mirror of request_download -- the tester asks to read a block, then
+        pulls it with transfer_data."""
+        req = [REQUEST_UPLOAD,
+               (address >> 16) & 0xFF, (address >> 8) & 0xFF, address & 0xFF,
+               data_format,
+               (size >> 16) & 0xFF, (size >> 8) & 0xFF, size & 0xFF]
+        resp = self.request(req)
+        return resp[1] if len(resp) > 1 else 0
+
+    def upload(self, address, size, block=0x80, on_progress=None):
+        """Read `size` bytes from `address` via Request Upload (0x35) then
+        repeated Transfer Data (0x36) reads, finishing with Request Transfer
+        Exit (0x37). Each Transfer Data positive response carries the next run
+        of memory bytes (0x76 then the data).
+
+        Classic KWP2000, clean-room from the published standard; NEVER tested
+        on a car. EDC17 over TP2.0 is the intended first user -- the exact
+        upload format and addressing still need proving against a known-good
+        read of the owner's own ECU before this is trusted."""
+        on_progress = on_progress or (lambda n: None)
+        reported = self.request_upload(address, size)
+        step = max(1, (reported or block))
+        out = bytearray()
+        while len(out) < size:
+            resp = self.transfer_data(b"")      # 0x36 with no data = "send me more"
+            payload = resp[1:]                  # drop the 0x76 response SID
+            if not payload:
+                break                           # ECU signalled no more data
+            out.extend(payload)
+            on_progress(min(len(out), size))
+        self.request_transfer_exit()
+        return bytes(out[:size])

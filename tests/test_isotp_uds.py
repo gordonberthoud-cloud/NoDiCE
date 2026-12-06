@@ -255,3 +255,63 @@ def test_uds_unlock_all_zero_seed_is_noop():
     ch.rx.append(CanFrame(0x7E8, b"\x06\x67\x01\x00\x00\x00\x00\x00", extended=False))  # zero seed
     client = uds.UdsClient(link(ch))
     assert client.unlock(lambda seed: b"\x00\x00\x00\x00") is None
+
+
+def test_kwp_upload_sequence():
+    """Request Upload (0x35) then Transfer Data (0x36) reads, until size is met.
+
+    Each Transfer Data positive response carries two memory bytes; reading
+    four bytes takes two reads, then Request Transfer Exit (0x37) closes it.
+    This is the EDC17-over-TP2.0 read-out path (NEVER TESTED on a car)."""
+    data_bytes = deque([b"\xAA\xBB", b"\xCC\xDD"])
+
+    def reply_for(sid):
+        if sid == kwp.REQUEST_UPLOAD:
+            return CanFrame(0x7E8, b"\x02\x75\x02\x00\x00\x00\x00\x00", extended=False)
+        if sid == kwp.TRANSFER_DATA:
+            chunk = data_bytes.popleft() if data_bytes else b""
+            body = bytes([0x76]) + chunk
+            return CanFrame(0x7E8, bytes([len(body)]) + body + b"\x00" * (7 - len(body)),
+                            extended=False)
+        if sid == kwp.REQUEST_TRANSFER_EXIT:
+            return CanFrame(0x7E8, b"\x01\x77\x00\x00\x00\x00\x00\x00", extended=False)
+        return None
+
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:                       # multi-frame first frame -> flow control
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            r = reply_for(frame.data[2])
+            return [fc, r] if r else [fc]
+        if kind == 0x0:                       # single frame
+            r = reply_for(frame.data[1])
+            return [r] if r else None
+        return None
+
+    ch = FakeChannel(responder)
+    client = kwp.KwpClient(link(ch), timeout_ms=50)
+    got = client.upload(0x000000, 4, block=2)
+    assert got == b"\xAA\xBB\xCC\xDD"
+    assert any(len(f.data) > 1 and f.data[1] == kwp.REQUEST_TRANSFER_EXIT for f in ch.sent)
+
+
+def test_kwp_upload_stops_on_empty_payload():
+    """If the ECU returns a Transfer Data response with no data, the read ends
+    even if the requested size has not been reached."""
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            if frame.data[2] == kwp.REQUEST_UPLOAD:
+                return [fc, CanFrame(0x7E8, b"\x02\x75\x08\x00\x00\x00\x00\x00", extended=False)]
+            return [fc]
+        if kind == 0x0:
+            if frame.data[1] == kwp.TRANSFER_DATA:        # empty data -> no more
+                return [CanFrame(0x7E8, b"\x01\x76\x00\x00\x00\x00\x00\x00", extended=False)]
+            if frame.data[1] == kwp.REQUEST_TRANSFER_EXIT:
+                return [CanFrame(0x7E8, b"\x01\x77\x00\x00\x00\x00\x00\x00", extended=False)]
+        return None
+
+    ch = FakeChannel(responder)
+    client = kwp.KwpClient(link(ch), timeout_ms=50)
+    assert client.upload(0x1000, 0x100, block=8) == b""
