@@ -137,3 +137,45 @@ def test_volvo_ae11_reply_trimmed_and_parsed():
     # No codes: only ECU + EE 11 are valid, the rest is junk padding.
     raw = request.process(Ch([[0xCB, 0x7A, 0xEE, 0x11, 0x48, 0x07, 0xA7, 0xAF]]), 0x7A, [0xAE, 0x11], trim=True)
     assert raw == b"" and parse_volvo_dtcs(raw) == []
+
+
+class AddressingWidthMemory(unittest.TestCase):
+    """read_all / clear_codes remember which width answered, so a 29-bit car
+    isn't held up by a dead 11-bit attempt on every single read and clear."""
+
+    def setUp(self):
+        self._saved = obd._LAST_EXT
+        obd._LAST_EXT = None
+
+    def tearDown(self):
+        obd._LAST_EXT = self._saved
+
+    def test_order_defaults_to_11bit_first(self):
+        obd._LAST_EXT = None
+        self.assertEqual(obd._probe_order(), (False, True))
+
+    def test_order_follows_last_success(self):
+        obd._remember(True)
+        self.assertEqual(obd._probe_order(), (True, False))
+        obd._remember(False)
+        self.assertEqual(obd._probe_order(), (False, True))
+
+    def test_read_all_skips_dead_width_after_a_success(self):
+        tried = []
+
+        def fake_read(device, pins, say, extended):
+            tried.append(extended)
+            if extended:                       # only 29-bit answers (Gordon's car)
+                return {"can_bits": 29}
+            return {"obd_error": obd.NO_OBD}
+
+        orig = obd._read_all_on
+        obd._read_all_on = fake_read
+        try:
+            obd.read_all(object())             # first read: 11-bit then 29-bit
+            self.assertEqual(tried, [False, True])
+            tried.clear()
+            obd.read_all(object())             # now 29-bit is tried first, alone
+            self.assertEqual(tried, [True])
+        finally:
+            obd._read_all_on = orig

@@ -276,10 +276,12 @@ class NoDiceApp(ctk.CTk):
         bar.pack(fill="x", side="bottom", padx=16, pady=(0, 8))
         self.progress = ctk.CTkProgressBar(bar)
         self.progress.set(0)
-        self.progress.pack(fill="x", pady=4)
         self.status_var = tk.StringVar(value="Ready.")
-        ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
-                     text_color=("gray38", "gray60")).pack(fill="x")
+        self._status_label = ctk.CTkLabel(bar, textvariable=self.status_var, anchor="w",
+                                           text_color=("gray38", "gray60"))
+        self._status_label.pack(fill="x")
+        # The bar only appears while a job runs (see _run / _job_finished); when
+        # nothing is happening it stays hidden so the bottom row is just status.
 
         self._update_untested_banner()
         self._apply_feature_gating()
@@ -1305,8 +1307,11 @@ class NoDiceApp(ctk.CTk):
         self._job_status = "Working..."
         self._progress_max = 0
         self._job_done_n = 0
-        # Moving "busy" bar until real progress numbers arrive.
+        # Show the bar (hidden while idle) and keep it moving until real
+        # progress numbers arrive.
+        self.progress.pack(fill="x", pady=4, before=self._status_label)
         self.progress.configure(mode="indeterminate")
+        self.progress.set(0)
         self.progress.start()
         self._tick_job()
         threading.Thread(target=self._wrap(fn, log), daemon=True).start()
@@ -1362,11 +1367,11 @@ class NoDiceApp(ctk.CTk):
             self._vbatt_dialog.set_mode(VB_INFO)
         self.progress.stop()
         self.progress.configure(mode="determinate")
+        self.progress.set(0)
+        self.progress.pack_forget()      # back to hidden while idle
         took = self._fmt_elapsed(time.time() - self._job_start)
         if self._job_log == "flasher":
             self._log(self.flasher_log, f"  (finished after {took})")
-        done = bool(self._progress_max) and self._job_done_n >= self._progress_max
-        self.progress.set(1.0 if done else 0)
         self.status_var.set(f"{self._job_status}   (took {took})")
 
     def _wrap(self, fn, log="flasher"):
@@ -1397,8 +1402,16 @@ class NoDiceApp(ctk.CTk):
         self._post("status", f"{prefix}: {first}  (full text in {where})" if first
                    else f"{prefix} -- see {where}.")
 
+    # Flash/read phases where there's no number to show (one long blocking
+    # step): the bar runs its moving "busy" animation instead of sitting still.
+    _BUSY_STATES = {"fall_asleep", "start_pbl", "load_sbl", "start_sbl",
+                    "backup", "erase", "compare"}
+
     def _cb_status(self):
         return lambda m: self._post("status", m)
+
+    def _cb_state(self):
+        return lambda s: self._post("state", s)
 
     def _cb_progress(self, maximum):
         self._post("progress_max", maximum)
@@ -1689,6 +1702,7 @@ class NoDiceApp(ctk.CTk):
             try:
                 res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
                                                 start=start, on_status=self._cb_status(),
+                                                on_state=self._cb_state(),
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
                                                 pause_point=self._flash_pause_point,
                                                 platform=self.selected_platform(),
@@ -1741,6 +1755,7 @@ class NoDiceApp(ctk.CTk):
             try:
                 res = fast_ops.fast_flash(d, ecu, fw, pins=p, allow_boot=allow_boot,
                                           compare_only=compare_only, on_status=self._cb_status(),
+                                          on_state=self._cb_state(),
                                           on_progress=lambda n: bar["inc"](n), on_plan=planned,
                                           should_stop=self._should_stop_or_pause,
                                           pause_point=self._flash_pause_point)
@@ -2948,6 +2963,14 @@ class NoDiceApp(ctk.CTk):
                         self._log(box, text)
                 elif kind == "show_messages":
                     self._toggle_messages(True)
+                elif kind == "state":
+                    # Entering a phase we can't measure (e.g. the erase): make
+                    # the bar move again even if an earlier phase left it filling.
+                    if payload in self._BUSY_STATES and self.busy \
+                            and self.progress.cget("mode") != "indeterminate":
+                        self.progress.configure(mode="indeterminate")
+                        self.progress.set(0)
+                        self.progress.start()
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
                 elif kind == "progress":
