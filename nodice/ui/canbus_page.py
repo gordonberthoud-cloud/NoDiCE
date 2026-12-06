@@ -5,7 +5,9 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
+
+from . import dialogs as messagebox
 
 import customtkinter as ctk
 

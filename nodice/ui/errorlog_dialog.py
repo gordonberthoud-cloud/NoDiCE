@@ -3,8 +3,8 @@
 import os
 
 import customtkinter as ctk
-from tkinter import messagebox
 
+from . import dialogs as messagebox
 from ..paths import open_in_explorer
 from .icon import apply_popup_icon
 

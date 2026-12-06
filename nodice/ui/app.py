@@ -13,6 +13,7 @@ asks for confirmation + auto-backup first.
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -21,7 +22,9 @@ import traceback
 from collections import deque
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
+
+from . import dialogs as messagebox
 
 import customtkinter as ctk
 
@@ -192,6 +195,7 @@ class NoDiceApp(ctk.CTk):
         self._on_device_for_vbatt()
         self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._mark_logger_saved()        # baseline for the unsaved-changes prompt
         self._awake_held = False
         self.after(1000, self._awake_tick)
         self.after(120, self._drain)
@@ -516,6 +520,18 @@ class NoDiceApp(ctk.CTk):
                 message="NoDiCE is still talking to the car.\n\nClosing now stops it. Stopping a FLASH part-way "
                         "can leave the ECU unable to start until it's flashed again.\n\nClose anyway?"):
             return
+        if self.params and self._logger_dirty():
+            ans = messagebox.askyesnocancel(
+                "Unsaved logger changes", parent=self,
+                message="Your logger parameters or plot layout have changed "
+                        "since you last saved.\n\nSave them before closing?")
+            if ans is None:
+                return               # Cancel -> stay open
+            if ans:                  # Yes -> save, then close
+                self._save_params()
+                if self.params and self._logger_dirty():
+                    return           # save was cancelled at the file dialog
+            # No -> fall through and close without saving
         if getattr(self, "canbus", None) is not None:
             self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
@@ -1837,7 +1853,7 @@ class NoDiceApp(ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = self._ask_open("ecu:load", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open("ecu", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -1852,26 +1868,29 @@ class NoDiceApp(ctk.CTk):
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
         self._load_plot_config()     # restore the saved live-plot layout, if any
+        self._mark_logger_saved()
 
     def _save_params(self):
         if not self.ecu_path:
             return self._save_params_as()
         save_parameters(self.ecu_path, self.params)
         self._save_plot_config()
+        self._mark_logger_saved()
         self._status("Saved.")
 
     def _save_params_as(self):
-        path = self._ask_save("ecu:save", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save("ecu", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
         self._save_plot_config()
+        self._mark_logger_saved()
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
 
     def _clear_params(self):
         if self._params_locked():
             return
-        self.params = []; self._refill_tree(); self._status("Cleared.")
+        self.params = []; self._refill_tree(); self._mark_logger_saved(); self._status("Cleared.")
 
     def _schedule_param_search(self):
         if self._search_after is not None:
@@ -2277,6 +2296,38 @@ class NoDiceApp(ctk.CTk):
         if self._only_plotted_var.get():
             self.after(10, self._sync_plots)       # a row switched off disappears
 
+    # -- unsaved-changes tracking (params + live-plot layout) -----------------
+    def _logger_signature(self):
+        """A stable snapshot of everything a .ecu save would persist: the
+        parameter list and the live-plot layout. Compared at close time to
+        decide whether to offer to save."""
+        params = [
+            (p.name, p.addr, p.size, p.data_type, p.bitmask, p.unit,
+             p.is_signed, p.is_inverse, p.factor, p.offset, p.description,
+             bool(p.enabled), p.source_addr, p.match)
+            for p in self.params
+        ]
+        try:
+            plots = [slot.get_config() for slot in self._plot_slots]
+            hide = bool(self._only_plotted_var.get())
+            window = self._plot_win.get()
+        except Exception:  # noqa: BLE001 — UI not built yet / torn down
+            plots, hide, window = [], False, ""
+        try:
+            return json.dumps({"params": params, "plots": plots,
+                               "hide": hide, "window": window},
+                              sort_keys=True, default=str)
+        except TypeError:
+            return repr((params, plots, hide, window))
+
+    def _mark_logger_saved(self):
+        """Call after load / save / clear: the current state is now the
+        baseline, so closing won't prompt until something changes again."""
+        self._saved_sig = self._logger_signature()
+
+    def _logger_dirty(self):
+        return getattr(self, "_saved_sig", None) != self._logger_signature()
+
     # -- live-plot settings saved alongside the .ecu --------------------------
     @staticmethod
     def _plot_sidecar(ecu_path):
@@ -2582,28 +2633,76 @@ class NoDiceApp(ctk.CTk):
         d = self.settings.get("last_dir")
         return d if d and os.path.isdir(d) else DEFAULT_LOG_FOLDER
 
-    # Every Browse button remembers its own folder ("key"); one it hasn't used
-    # yet starts in the last folder used anywhere.
+    # Every Browse button remembers ITS OWN folder, keyed by "key". Buttons do
+    # not share: one that has never been used starts in the default folder, not
+    # wherever another button last pointed. (Related buttons share a key on
+    # purpose, e.g. Load .ecu and Save As .ecu both use "ecu".)
     def _dir_for(self, key):
         d = (self.settings.get("browse_dirs") or {}).get(key) if key else None
-        return d if d and os.path.isdir(d) else self._last_dir()
+        if d and os.path.isdir(d):
+            return d
+        return self._last_dir() if not key else DEFAULT_LOG_FOLDER
+
+    @staticmethod
+    def _free_name(folder, initialfile):
+        """If `initialfile` already exists in `folder`, bump a trailing number
+        (foo.csv -> foo_002.csv, bar_001.ecu -> bar_002.ecu) until it's free."""
+        if not initialfile or not os.path.isdir(folder):
+            return initialfile
+        if not os.path.exists(os.path.join(folder, initialfile)):
+            return initialfile
+        stem, ext = os.path.splitext(initialfile)
+        m = re.search(r"^(.*?)(\d+)$", stem)
+        if m:
+            base, width = m.group(1), len(m.group(2))
+            n = int(m.group(2)) + 1
+        else:
+            base, width, n = stem + "_", 3, 2
+        for _ in range(10000):
+            cand = f"{base}{n:0{width}d}{ext}"
+            if not os.path.exists(os.path.join(folder, cand)):
+                return cand
+            n += 1
+        return initialfile
 
     def _ask(self, save, key=None, **kw):
-        kw.setdefault("initialdir", self._dir_for(key))
+        initialdir = kw.setdefault("initialdir", self._dir_for(key))
         if save:
             try:
-                os.makedirs(kw["initialdir"], exist_ok=True)
+                os.makedirs(initialdir, exist_ok=True)
             except OSError:
                 pass
-        path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=kw.pop("parent", self), **kw)
-        if path:
+            # Pre-fill a non-colliding default name to help avoid overwrites.
+            if kw.get("initialfile"):
+                kw["initialfile"] = self._free_name(initialdir, kw["initialfile"])
+            # We run our own themed overwrite prompt below, so suppress the
+            # native one (it ignores dark mode).
+            kw["confirmoverwrite"] = False
+        parent = kw.pop("parent", self)
+        chooser = filedialog.asksaveasfilename if save else filedialog.askopenfilename
+        while True:
+            path = chooser(parent=parent, **kw)
+            if not path:
+                return ""  # user cancelled the file dialog itself
+            if save and os.path.exists(path):
+                name = os.path.basename(path)
+                ans = messagebox.askyesnocancel(
+                    "File exists", parent=parent,
+                    message=f"“{name}” already exists.\nDo you want to save over it?")
+                if ans is None:      # Cancel -> abort the whole operation
+                    return ""
+                if ans is False:     # No -> reopen the dialog, same folder
+                    kw["initialdir"] = os.path.dirname(path)
+                    kw.pop("initialfile", None)
+                    continue
+                # Yes -> fall through and use this path
             folder = os.path.dirname(path)
             if key:
                 dirs = dict(self.settings.get("browse_dirs") or {})
                 dirs[key] = folder
                 self.settings.set("browse_dirs", dirs)
             self._remember("last_dir", folder)
-        return path
+            return path
 
     def _ask_open(self, key=None, **kw):
         return self._ask(False, key, **kw)
