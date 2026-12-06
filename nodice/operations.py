@@ -10,7 +10,6 @@ Operations map 1:1 to the buttons in the window:
     LoggerSession                         -> Logger
     dump_memory                           -> Flasher (Read)
     flash_firmware                        -> Flasher (Flash)  [auto-backup + write]
-    pin_crack                             -> Flasher (PIN)
 
 Read-type operations cannot harm the ECU. flash_firmware WRITES; it takes a
 full backup of the target regions first and expects the UI to have confirmed.
@@ -333,6 +332,41 @@ class BusSession:
             on_status(f"Send failed: {exc}")
             return
         batch.append((time.perf_counter() - t0, bus, "TX", frame.can_id, frame.data, frame.extended))
+
+
+# ---------------------------------------------------------------------------
+# Adapter timing-quality probe (passive) -- first go/no-go for a CEM crack
+# ---------------------------------------------------------------------------
+
+def timing_steadiness_test(device, pins=p1.PINS_DEFAULT, on_status=None,
+                           should_stop=None, seconds=8):
+    """Measure how fine-grained and steady the adapter's RX timestamps are.
+
+    PASSIVE: it only listens to the HS bus and does arithmetic. Nothing is sent
+    to any module, so it is safe to run with the car's ignition on. It answers
+    the first question for a Mongoose-only CEM timing crack -- can the adapter
+    time events finely enough at all -- and returns timing_probe.summarize()'s
+    dict (numbers + a plain verdict). It does NOT touch the CEM.
+    """
+    from . import timing_probe
+    on_status = on_status or (lambda m: None)
+    should_stop = should_stop or (lambda: False)
+    samples = []
+    on_status("Listening to the bus (nothing is sent)...")
+    with D2Connection(device, pins, pass_all=True, with_ms=False) as conn:
+        deadline = time.monotonic() + max(2, seconds)
+        last_note = 0.0
+        while time.monotonic() < deadline and not should_stop():
+            for cid, ts in conn.can.receive_timed(max_frames=64, timeout_ms=50):
+                samples.append((cid, ts))
+            now = time.monotonic()
+            if now - last_note > 1.0:
+                last_note = now
+                on_status(f"Listening... {len(samples):,} frames, "
+                          f"{max(0, deadline - now):.0f}s left")
+    result = timing_probe.summarize(samples)
+    on_status(result.get("message", "Done."))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -956,25 +990,3 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         if rec is not None:
             rec.close()
     return {"written": True, "backup": out_backup_path, "bytes": total}
-
-
-# ---------------------------------------------------------------------------
-# PIN crack (D2) -- honest status
-# ---------------------------------------------------------------------------
-
-def pin_crack(device, pins=p1.PINS_DEFAULT, downward=False, on_status=None, should_stop=None):
-    """D2 PIN cracking.
-
-    The original tool's D2 PIN step was a stub (its tryPin always returned
-    false) -- D2 doesn't use the standard UDS security-access, so PIN cracking
-    needs per-ECU bootloader work. We surface that honestly rather than pretend
-    to run. We'll implement the real sequence once we've captured the ECM's
-    auth exchange from Gordon's car.
-    """
-    on_status = on_status or (lambda m: None)
-    on_status(
-        "PIN extraction isn't available on P1 (D2) cars yet. The old tool's D2 "
-        "version never sent anything, so it only ever timed out. No PIN is needed "
-        "to read, log or flash the engine ECU."
-    )
-    return {"implemented": False}

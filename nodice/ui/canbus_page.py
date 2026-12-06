@@ -52,6 +52,8 @@ class CanBusPage(ctk.CTkFrame):
         ctk.CTkButton(top, text="Clear", width=70, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._clear).pack(side="left", padx=4)
         ctk.CTkButton(top, text="\U0001f4be  Save…", width=90, command=self._save).pack(side="left", padx=4)
+        ctk.CTkButton(top, text="⏱  Timing test", width=120, fg_color="gray35", hover_color="gray45",
+                      command=self._timing_test).pack(side="left", padx=4)
         ctk.CTkLabel(top, text="Filter ID:").pack(side="left", padx=(14, 4))
         self._filter = tk.StringVar()
         ctk.CTkEntry(top, textvariable=self._filter, width=110, placeholder_text="e.g. FFFFE").pack(side="left")
@@ -324,6 +326,44 @@ class CanBusPage(ctk.CTkFrame):
         self._data.set(vals[5])
         self._ext.set(len(vals[3]) > 3)
         self._bus.set(vals[1])
+
+    # -- adapter timing-quality probe (safe, listen only) --------------------------
+    def _timing_test(self):
+        """Measure the adapter's RX-timestamp quality -- the first go/no-go for a
+        Mongoose-only CEM crack. Passive: nothing is sent, nothing touches the CEM."""
+        app = self.app
+        if self.connected:
+            messagebox.showinfo("Stop the live watch first", parent=self,
+                                message="The timing test needs the adapter to itself.\n\n"
+                                        "Disconnect the live watch, then run it again.")
+            return
+
+        def work():
+            res = operations.timing_steadiness_test(
+                app.selected_device(), app.selected_pins(),
+                on_status=app._cb_status(), should_stop=app.stop_flag.is_set)
+            self.after(0, lambda: self._show_timing(res))
+
+        app._run(work, log="live", car=True)
+
+    def _timing_report(self, res):
+        heads = {"promising": "Looks promising", "marginal": "Borderline",
+                 "no_go": "Not viable with this adapter", "too_few": "Not enough data"}
+        lines = [heads.get(res.get("verdict"), "Result"), "", res.get("message", "")]
+        if "step_us" in res:
+            lines += [
+                "",
+                f"Frames seen:      {res['frames']:,}",
+                f"Reference frame:  ID {res['ref_id']:X}  ({res['ref_count']:,} times)",
+                f"Timestamp step:   ~{res['step_us']} us  (finer is better)",
+                f"Typical spacing:  {res['period_us'] / 1000:.2f} ms",
+                f"Spacing jitter:   ~{res['jitter_us']:.0f} us  (includes the sender's own jitter)",
+            ]
+        return "\n".join(lines)
+
+    def _show_timing(self, res):
+        messagebox.showinfo("Adapter timing test", parent=self, message=self._timing_report(res))
+        self.app._status("Timing test done.")
 
     def shutdown(self):
         self._stop.set()
