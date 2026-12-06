@@ -326,9 +326,11 @@ class A2LPicker(ctk.CTkToplevel):
         for c, h, w in zip(COLS, HDRS, WIDTHS):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, minwidth=30, stretch=(c == "desc"), anchor="w")
-        vsb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
+        vsb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview,
+                            style="Volvo.Vertical.TScrollbar")
         self.tree.grid(row=0, column=0, sticky="nsew"); vsb.grid(row=0, column=1, sticky="ns")
+        from .treeutil import autohide
+        self.tree.configure(yscrollcommand=autohide(vsb))
         frame.grid_rowconfigure(0, weight=1); frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Double-Button-1>", lambda _e: self._add())
         enable_autosize(self.tree)

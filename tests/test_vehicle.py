@@ -2,7 +2,8 @@
 
 import unittest
 
-from nodice.vehicle import decode_vin, platform_from_vin
+from nodice.vehicle import (decode_vehicle_config, decode_vin, platform_from_vin,
+                            tyre_circumference_mm)
 
 
 class Vin(unittest.TestCase):
@@ -20,6 +21,24 @@ class Vin(unittest.TestCase):
         self.assertEqual(platform_from_vin("YV1AS982581234567"), "P3")
         self.assertIsNone(platform_from_vin("WF0XXXGCDX1234567"))
         self.assertIsNone(platform_from_vin(None))
+
+
+class VehicleConfig(unittest.TestCase):
+    def test_tyre_circumference_steps(self):
+        self.assertEqual(tyre_circumference_mm(1), 1905)
+        self.assertEqual(tyre_circumference_mm(9), 2025)
+        self.assertEqual(tyre_circumference_mm(16), 2040)
+        self.assertIsNone(tyre_circumference_mm(10))
+
+    def test_decode_keeps_raw_and_reads_tyre_byte(self):
+        raw = bytes([0x50, 0xFC, 0, 0, 0, 0, 5, 0, 0])  # byte 6 = 5 -> 1965 mm
+        cfg = decode_vehicle_config(raw)
+        self.assertEqual(cfg["raw"], raw)
+        self.assertTrue(cfg["hex"].startswith("50 FC"))
+        self.assertEqual(cfg["tyre"], {"index": 5, "mm": 1965})
+
+    def test_decode_short_reply_has_no_tyre(self):
+        self.assertIsNone(decode_vehicle_config(b"\x50\xFC")["tyre"])
 
 
 if __name__ == "__main__":

@@ -14,6 +14,44 @@ class Platforms(unittest.TestCase):
         self.assertIn("P3", registry.unsupported_message("P3"))
         self.assertEqual(registry.BUILTIN_A2L, {"P1"})
 
+    def test_capabilities_gating(self):
+        # P1 has everything, including the ME9-only checksum tables.
+        for cap in ("read", "flash", "checksum", "logger", "obd", "d2dtc",
+                    "dimclock", "dimset", "config", "pin"):
+            self.assertTrue(registry.has_cap("P1", cap), cap)
+        # Checksum is P1-only; D2 trouble codes are D2-platform-only.
+        self.assertFalse(registry.has_cap("P2", "checksum"))
+        self.assertFalse(registry.has_cap("P3", "checksum"))
+        self.assertFalse(registry.has_cap("P3", "d2dtc"))
+        self.assertTrue(registry.has_cap("P2", "d2dtc"))
+        # A UDS platform still has OBD + config, not the D2-only dashboard bits.
+        self.assertTrue(registry.has_cap("P3", "obd"))
+        self.assertFalse(registry.has_cap("P3", "dimclock"))
+
+    def test_dtc_modules(self):
+        mods = registry.dtc_modules("P1")
+        addrs = {a for a, _, _ in mods}
+        self.assertIn(0x7A, addrs)   # engine
+        self.assertIn(0x1A, addrs)   # Haldex / DEM (AWD)
+        self.assertIn(0x50, addrs)   # CEM
+        # Engine is on HS, body modules on MS.
+        bybus = {a: bus for a, _, bus in mods}
+        self.assertEqual(bybus[0x7A], "hs")
+        self.assertEqual(bybus[0x1A], "ms")
+        self.assertEqual(registry.dtc_modules("P3"), [])
+
+    def test_protocol_map(self):
+        self.assertEqual(registry.protocol("P1"), "d2")
+        self.assertEqual(registry.protocol("P80"), "d2")
+        self.assertEqual(registry.protocol("P1_UDS"), "uds")
+        self.assertEqual(registry.protocol("P3"), "uds")
+        self.assertEqual(registry.protocol("Ford_KWP"), "kwp")
+        self.assertEqual(registry.protocol("VAG"), "tp20")
+        # Every listed platform has a protocol, and only P1 is proven.
+        for p in registry.PLATFORMS:
+            self.assertIn(registry.protocol(p), {"d2", "uds", "kwp", "tp20"})
+        self.assertEqual(registry.SUPPORTED, {"P1"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,9 +17,11 @@ class ECU:
 
     BCM = 0x01
     CPM = 0x18
-    DEM = 0x1A
+    DEM = 0x1A      # Differential Electronic Module (Haldex AWD)
+    CCM = 0x29      # climate control
     CEM = 0x50
     DIM = 0x51
+    ICM = 0x54
     ECM_ME = 0x7A   # engine ECU (petrol) -- Gordon's ME9.0 target
     TCM = 0x6E
     SRS = 0x58
@@ -78,6 +80,47 @@ def register_memory_request(addr, data_length):
 def unregister_all_memory():
     """Clear all registered logging addresses (0xAA 0x00)."""
     return encode_request(ECU.ECM_ME, [0xAA, 0x00])
+
+
+def read_dtcs(ecu_id):
+    """Read a module's Volvo D2 trouble codes (0xAE 0x11).
+
+    The engine-ECU case (ECM_ME) is what Gordon's car was proven on; the same
+    request works for any module that keeps a 2-byte D2 code list (DEM/Haldex,
+    CEM, SRS, ...). Read-only.
+    """
+    return encode_request(ecu_id, [0xAE, 0x11])
+
+
+def clear_dtcs(ecu_id):
+    """Clear a module's D2 trouble codes (0xAF 0x11). Port of clearDTCMsgs()."""
+    return encode_request(ecu_id, [0xAF, 0x11])
+
+
+# ---- dashboard (DIM) display settings ---------------------------------------
+# EXPERIMENTAL. These come from a VIDA capture noted in research, not from the
+# old tool's source, and have NOT been confirmed on a car. They are writes to
+# the cluster on the 125k (MS) bus; the DIM acknowledges with 0xF8. The UI
+# marks them experimental and they are gated to platforms with a DIM.
+
+def dim_set_temp_unit(celsius):
+    """Outside-temperature unit: True = Celsius, False = Fahrenheit (B8 ...)."""
+    return encode_request(ECU.DIM, [0xB8, 0x02, 0x01, 0x01 if celsius else 0x00])
+
+
+def dim_set_clock_24h(h24):
+    """Clock format: True = 24-hour, False = 12-hour (B8 ...)."""
+    return encode_request(ECU.DIM, [0xB8, 0x03, 0x01, 0x01 if h24 else 0x00])
+
+
+def dim_gauge_sweep():
+    """Sweep the gauges once (B2 02) -- a visible self-test."""
+    return encode_request(ECU.DIM, [0xB2, 0x02])
+
+
+def dim_lamp_test():
+    """Turn on the cluster warning lamps briefly (B0 09 IO control)."""
+    return encode_request(ECU.DIM, [0xB0, 0x09, 0x01, 0xFF])
 
 
 def set_dim_time(hours, minutes):

@@ -13,6 +13,7 @@ asks for confirmation + auto-backup first.
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -21,7 +22,9 @@ import traceback
 from collections import deque
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
+
+from . import dialogs as messagebox
 
 import customtkinter as ctk
 
@@ -46,7 +49,7 @@ from .a2l_dialog import A2LPicker, A2LState
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
-from .treeutil import enable_autosize
+from .treeutil import autohide as enable_autohide, enable_autosize
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
@@ -192,6 +195,7 @@ class NoDiceApp(ctk.CTk):
         self._on_device_for_vbatt()
         self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._mark_logger_saved()        # baseline for the unsaved-changes prompt
         self._awake_held = False
         self.after(1000, self._awake_tick)
         self.after(120, self._drain)
@@ -278,6 +282,7 @@ class NoDiceApp(ctk.CTk):
                      text_color=("gray38", "gray60")).pack(fill="x")
 
         self._update_untested_banner()
+        self._apply_feature_gating()
         self._show("connection")
         self._resize_after = None
         self._last_size = None
@@ -325,6 +330,37 @@ class NoDiceApp(ctk.CTk):
                           font=ctk.CTkFont(size=14))
         b.pack(fill="x", padx=10, pady=2)
         return b
+
+    # Which capability each sidebar page needs to be visible (None = always).
+    _NAV_ORDER = ["connection", "flasher", "logger", "dtc", "checksum", "pin", "canbus"]
+    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"),
+                "checksum": ("checksum",), "pin": ("pin",)}
+
+    def _nav_visible(self, key, plat):
+        caps = self._NAV_CAP.get(key)
+        return True if caps is None else any(platforms.has_cap(plat, c) for c in caps)
+
+    def _apply_feature_gating(self):
+        """Show only the sidebar pages that apply to the selected platform
+        (Gordon: pick P1 and the P2/P3-only things shouldn't appear). Connection,
+        Flasher, CAN and Settings are always available."""
+        if not getattr(self, "_nav", None):
+            return
+        plat = self.selected_platform()
+        for key in self._NAV_ORDER:          # repack in order so nothing jumps
+            self._nav[key].pack_forget()
+        for key in self._NAV_ORDER:
+            if self._nav_visible(key, plat):
+                self._nav[key].pack(fill="x", padx=10, pady=2)
+        if self._page in self._NAV_CAP and not self._nav_visible(self._page, plat):
+            self._show("connection")         # current page was hidden
+        # Experimental dashboard controls only where the platform has a DIM.
+        dim_row = getattr(self, "_dim_row", None)
+        if dim_row is not None:
+            if platforms.has_cap(plat, "dimset"):
+                dim_row.pack(fill="x", pady=(0, 4))
+            else:
+                dim_row.pack_forget()
 
     def _show(self, name):
         self._page = name
@@ -457,14 +493,27 @@ class NoDiceApp(ctk.CTk):
         st = getattr(self, "_a2l_state", None)
         if st is not None and st.platform != plat:
             self._a2l_state = A2LState(plat)      # each platform has its own A2L
+        if hasattr(self, "dtc"):
+            self.dtc.refresh_modules()            # module picker follows the platform
+        self._apply_feature_gating()
 
     def _platform_ok(self):
-        """Car actions only for supported platforms; say so plainly otherwise."""
+        """Gate before any car action. P1 runs as proven. Every other platform
+        is allowed now too (Gordon enabled them), but it has NEVER been tested
+        on a car, so it goes ahead only after a clear one-time confirmation each
+        session; the flash itself still shows its own warning on top of this."""
         plat = self.selected_platform()
-        if platforms.supported(plat):
+        if platforms.tested(plat):
             return True
-        messagebox.showinfo(f"{plat} isn't supported yet", parent=self, message=platforms.unsupported_message(plat))
-        return False
+        if plat in getattr(self, "_untested_ok", set()):
+            return True
+        if not messagebox.askyesno(
+                f"{plat}: never tested on a car", parent=self, icon="warning", default="no",
+                message=platforms.UNTESTED_TEXT.format(p=plat)
+                + "\n\nNoDiCE will still try. Go ahead on " + plat + "?"):
+            return False
+        self._untested_ok = getattr(self, "_untested_ok", set()) | {plat}
+        return True
 
     def _can_tab_connected(self):
         """The CAN tab holds the adapter open; say so instead of failing."""
@@ -481,6 +530,18 @@ class NoDiceApp(ctk.CTk):
                 message="NoDiCE is still talking to the car.\n\nClosing now stops it. Stopping a FLASH part-way "
                         "can leave the ECU unable to start until it's flashed again.\n\nClose anyway?"):
             return
+        if self.params and self._logger_dirty():
+            ans = messagebox.askyesnocancel(
+                "Unsaved logger changes", parent=self,
+                message="Your logger parameters or plot layout have changed "
+                        "since you last saved.\n\nSave them before closing?")
+            if ans is None:
+                return               # Cancel -> stay open
+            if ans:                  # Yes -> save, then close
+                self._save_params()
+                if self.params and self._logger_dirty():
+                    return           # save was cancelled at the file dialog
+            # No -> fall through and close without saving
         if getattr(self, "canbus", None) is not None:
             self.canbus.shutdown()
         self.settings.set("device", self.device_var.get())
@@ -575,8 +636,21 @@ class NoDiceApp(ctk.CTk):
         self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
         self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
 
+    @staticmethod
+    def _slim_ctk(frame):
+        """Slim the CustomTkinter scrollable-frame scrollbar to match the ttk
+        ones (thin, subtle). Best-effort -- its scrollbar is a private attr."""
+        try:
+            frame._scrollbar.configure(width=8)
+        except Exception:  # noqa: BLE001 - CTk internals changed; keep the default
+            pass
+        return frame
+
     def _build_pin(self):
-        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12,
+                                   scrollbar_button_color=("gray72", "gray45"),
+                                   scrollbar_button_hover_color=("gray60", "gray60"))
+        self._slim_ctk(f)
         self.frames["pin"] = f
 
         def head(t):
@@ -620,7 +694,10 @@ class NoDiceApp(ctk.CTk):
 
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
-        f = ctk.CTkScrollableFrame(self._view, corner_radius=12)   # grows as sections are added
+        f = ctk.CTkScrollableFrame(self._view, corner_radius=12,   # grows as sections are added
+                                   scrollbar_button_color=("gray72", "gray45"),
+                                   scrollbar_button_hover_color=("gray60", "gray60"))
+        self._slim_ctk(f)
         self.frames["settings"] = f
         ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
         ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
@@ -820,6 +897,20 @@ class NoDiceApp(ctk.CTk):
                      "bootloader. No PIN is needed to read, log or flash the engine ECU on a P1 -- see the PIN "
                      "page for why, and where a PIN does matter.",
                      text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
+
+        # Experimental dashboard (DIM) controls -- writes to the cluster on the
+        # body bus. Command bytes come from a VIDA capture, not yet car-proven.
+        self._dim_row = ctk.CTkFrame(self._adv, fg_color="transparent")
+        ctk.CTkLabel(self._dim_row, text="Dashboard (experimental, not yet car-proven):",
+                     anchor="w").pack(anchor="w", padx=14)
+        dbtns = ctk.CTkFrame(self._dim_row, fg_color="transparent")
+        dbtns.pack(anchor="w", padx=14, pady=(2, 10))
+        for text, action in (("°C", "temp_c"), ("°F", "temp_f"), ("12h", "clock_12"),
+                             ("24h", "clock_24"), ("Gauge sweep", "sweep"), ("Lamp test", "lamps")):
+            ctk.CTkButton(dbtns, text=text, width=70, fg_color=("gray52", "gray35"),
+                          hover_color=("gray45", "gray45"),
+                          command=lambda a=action: self._on_dim(a)).pack(side="left", padx=(0, 6))
+        self._dim_row.pack(fill="x", pady=(0, 4))
         self._adv_open = False
 
         self.flasher_log = self._log_box(f)
@@ -1010,10 +1101,12 @@ class NoDiceApp(ctk.CTk):
             self.tree.tag_configure("disabled", foreground=theme.pal()["disabled"])
             self.tree.tag_configure("match_low", foreground=theme.pal()["warn"])  # low-confidence port: check it
         theme.follow(tree_tags)
-        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview,
+                            style="Volvo.Vertical.TScrollbar")
+        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview,
+                            style="Volvo.Horizontal.TScrollbar")
         self.tree.grid(row=0, column=0, sticky="nsew"); vsb.grid(row=0, column=1, sticky="ns"); hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=enable_autohide(vsb), xscrollcommand=enable_autohide(hsb))
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
@@ -1124,6 +1217,27 @@ class NoDiceApp(ctk.CTk):
         style.configure("Volvo.Treeview.Heading", background=p["head_bg"], foreground=p["tree_fg"],
                         borderwidth=1, relief="flat", font=theme.table_font(10, "bold"), padding=(4, 3))
         style.map("Volvo.Treeview", background=[("selected", p["sel"])], foreground=[("selected", "white")])
+        self._style_scrollbars(style, p)
+
+    @staticmethod
+    def _style_scrollbars(style, p):
+        """Slim, flat, Claude-style scrollbars: no arrow buttons, a thin rounded
+        thumb that brightens on hover, trough blended into the background. Re-run
+        on every light/dark switch. Used via style="Volvo.Vertical.TScrollbar"."""
+        for orient in ("Vertical", "Horizontal"):
+            name = f"Volvo.{orient}.TScrollbar"
+            # A layout with only the thumb -- drops the up/down (left/right) arrows.
+            thumb = f"{orient}.Scrollbar.thumb"
+            try:
+                style.layout(name, [(thumb, {"expand": "1", "sticky": "nswe"})])
+            except Exception:  # noqa: BLE001 - theme without a thumb element; keep default layout
+                pass
+            style.configure(name, troughcolor=p["sb_trough"], background=p["sb_thumb"],
+                            borderwidth=0, relief="flat", arrowsize=0,
+                            width=8, gripcount=0, bordercolor=p["sb_trough"],
+                            lightcolor=p["sb_thumb"], darkcolor=p["sb_thumb"])
+            style.map(name, background=[("active", p["sb_thumb_hover"]),
+                                        ("!active", p["sb_thumb"])])
 
     def _log(self, box, text):
         box.insert("end", text + "\n"); box.see("end")
@@ -1307,7 +1421,8 @@ class NoDiceApp(ctk.CTk):
             self._status("No adapter selected."); return
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         def work():
-            res = operations.read_identity(device, pins, self._cb_status())
+            res = operations.read_identity(device, pins, self._cb_status(),
+                                           platform=self.selected_platform())
             out = lambda t: self._post("log", ("conn", t))
             car = res.get("car") or {}
             out("  ---------------- Identify ----------------")
@@ -1336,8 +1451,22 @@ class NoDiceApp(ctk.CTk):
                 out(f"  ECU:        no answer at 0x7A -- {res.get('ecu_error')}")
             plat = res.get("platform")
             out(f"  Platform:   {plat or 'not sure'}" + ("  (D2, not UDS: the CEM answered in D2)" if plat == "P1" else ""))
-            if "config_raw" in res:
-                out("  Vehicle configuration (raw, from the CEM; not decoded yet): " + hexs(res["config_raw"]))
+            cfg = res.get("config")
+            if cfg:
+                tyre = cfg.get("tyre") or {}
+                if tyre.get("mm"):
+                    out(f"  Tyre circumference: ~{tyre['mm']} mm (option {tyre['index']}; "
+                        "best-effort, not yet confirmed on a car)")
+                elif tyre.get("index") is not None:
+                    out(f"  Tyre circumference: option byte {tyre['index']} "
+                        "(not a known factory step; check the raw bytes)")
+                out("  Vehicle configuration (raw, from the CEM): " + cfg["hex"])
+                out("  (Volvo's full option list is private; NoDiCE reads the raw config and the one "
+                    "mapping that's public, tyre size. VIDA/VDASH decode the rest against their own tables.)")
+            elif "config_raw" in res:
+                out("  Vehicle configuration (raw, from the CEM): " + hexs(res["config_raw"]))
+            elif "config_error" in res:
+                out(f"  Vehicle configuration: no answer -- {res.get('config_error')}")
             if "vin_error" in res and "ecu_error" in res:
                 out("  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)")
             self._post("identified", res)
@@ -1371,6 +1500,16 @@ class NoDiceApp(ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.set_clock(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_dim(self, action):
+        d, p = self.selected_device(), self.selected_pins()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.dim_action(d, p, action, self._cb_status())
             finally:
                 self._note_traffic_log()
         self._run(work)
@@ -1424,7 +1563,8 @@ class NoDiceApp(ctk.CTk):
                 else:
                     n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
                                                 on_status=self._cb_status(), on_progress=inc,
-                                                should_stop=self._should_stop_or_pause)
+                                                should_stop=self._should_stop_or_pause,
+                                                platform=self.selected_platform())
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
@@ -1505,7 +1645,8 @@ class NoDiceApp(ctk.CTk):
                 res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
                                                 start=start, on_status=self._cb_status(),
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
-                                                pause_point=self._flash_pause_point)
+                                                pause_point=self._flash_pause_point,
+                                                platform=self.selected_platform())
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
@@ -1725,7 +1866,7 @@ class NoDiceApp(ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = self._ask_open("ecu:load", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open("ecu", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
         if not path:
             return
         try:
@@ -1740,26 +1881,29 @@ class NoDiceApp(ctk.CTk):
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
         self._load_plot_config()     # restore the saved live-plot layout, if any
+        self._mark_logger_saved()
 
     def _save_params(self):
         if not self.ecu_path:
             return self._save_params_as()
         save_parameters(self.ecu_path, self.params)
         self._save_plot_config()
+        self._mark_logger_saved()
         self._status("Saved.")
 
     def _save_params_as(self):
-        path = self._ask_save("ecu:save", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save("ecu", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
         self.ecu_path = path; save_parameters(path, self.params)
         self._save_plot_config()
+        self._mark_logger_saved()
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
 
     def _clear_params(self):
         if self._params_locked():
             return
-        self.params = []; self._refill_tree(); self._status("Cleared.")
+        self.params = []; self._refill_tree(); self._mark_logger_saved(); self._status("Cleared.")
 
     def _schedule_param_search(self):
         if self._search_after is not None:
@@ -2165,6 +2309,38 @@ class NoDiceApp(ctk.CTk):
         if self._only_plotted_var.get():
             self.after(10, self._sync_plots)       # a row switched off disappears
 
+    # -- unsaved-changes tracking (params + live-plot layout) -----------------
+    def _logger_signature(self):
+        """A stable snapshot of everything a .ecu save would persist: the
+        parameter list and the live-plot layout. Compared at close time to
+        decide whether to offer to save."""
+        params = [
+            (p.name, p.addr, p.size, p.data_type, p.bitmask, p.unit,
+             p.is_signed, p.is_inverse, p.factor, p.offset, p.description,
+             bool(p.enabled), p.source_addr, p.match)
+            for p in self.params
+        ]
+        try:
+            plots = [slot.get_config() for slot in self._plot_slots]
+            hide = bool(self._only_plotted_var.get())
+            window = self._plot_win.get()
+        except Exception:  # noqa: BLE001 — UI not built yet / torn down
+            plots, hide, window = [], False, ""
+        try:
+            return json.dumps({"params": params, "plots": plots,
+                               "hide": hide, "window": window},
+                              sort_keys=True, default=str)
+        except TypeError:
+            return repr((params, plots, hide, window))
+
+    def _mark_logger_saved(self):
+        """Call after load / save / clear: the current state is now the
+        baseline, so closing won't prompt until something changes again."""
+        self._saved_sig = self._logger_signature()
+
+    def _logger_dirty(self):
+        return getattr(self, "_saved_sig", None) != self._logger_signature()
+
     # -- live-plot settings saved alongside the .ecu --------------------------
     @staticmethod
     def _plot_sidecar(ecu_path):
@@ -2470,28 +2646,76 @@ class NoDiceApp(ctk.CTk):
         d = self.settings.get("last_dir")
         return d if d and os.path.isdir(d) else DEFAULT_LOG_FOLDER
 
-    # Every Browse button remembers its own folder ("key"); one it hasn't used
-    # yet starts in the last folder used anywhere.
+    # Every Browse button remembers ITS OWN folder, keyed by "key". Buttons do
+    # not share: one that has never been used starts in the default folder, not
+    # wherever another button last pointed. (Related buttons share a key on
+    # purpose, e.g. Load .ecu and Save As .ecu both use "ecu".)
     def _dir_for(self, key):
         d = (self.settings.get("browse_dirs") or {}).get(key) if key else None
-        return d if d and os.path.isdir(d) else self._last_dir()
+        if d and os.path.isdir(d):
+            return d
+        return self._last_dir() if not key else DEFAULT_LOG_FOLDER
+
+    @staticmethod
+    def _free_name(folder, initialfile):
+        """If `initialfile` already exists in `folder`, bump a trailing number
+        (foo.csv -> foo_002.csv, bar_001.ecu -> bar_002.ecu) until it's free."""
+        if not initialfile or not os.path.isdir(folder):
+            return initialfile
+        if not os.path.exists(os.path.join(folder, initialfile)):
+            return initialfile
+        stem, ext = os.path.splitext(initialfile)
+        m = re.search(r"^(.*?)(\d+)$", stem)
+        if m:
+            base, width = m.group(1), len(m.group(2))
+            n = int(m.group(2)) + 1
+        else:
+            base, width, n = stem + "_", 3, 2
+        for _ in range(10000):
+            cand = f"{base}{n:0{width}d}{ext}"
+            if not os.path.exists(os.path.join(folder, cand)):
+                return cand
+            n += 1
+        return initialfile
 
     def _ask(self, save, key=None, **kw):
-        kw.setdefault("initialdir", self._dir_for(key))
+        initialdir = kw.setdefault("initialdir", self._dir_for(key))
         if save:
             try:
-                os.makedirs(kw["initialdir"], exist_ok=True)
+                os.makedirs(initialdir, exist_ok=True)
             except OSError:
                 pass
-        path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=kw.pop("parent", self), **kw)
-        if path:
+            # Pre-fill a non-colliding default name to help avoid overwrites.
+            if kw.get("initialfile"):
+                kw["initialfile"] = self._free_name(initialdir, kw["initialfile"])
+            # We run our own themed overwrite prompt below, so suppress the
+            # native one (it ignores dark mode).
+            kw["confirmoverwrite"] = False
+        parent = kw.pop("parent", self)
+        chooser = filedialog.asksaveasfilename if save else filedialog.askopenfilename
+        while True:
+            path = chooser(parent=parent, **kw)
+            if not path:
+                return ""  # user cancelled the file dialog itself
+            if save and os.path.exists(path):
+                name = os.path.basename(path)
+                ans = messagebox.askyesnocancel(
+                    "File exists", parent=parent,
+                    message=f"“{name}” already exists.\nDo you want to save over it?")
+                if ans is None:      # Cancel -> abort the whole operation
+                    return ""
+                if ans is False:     # No -> reopen the dialog, same folder
+                    kw["initialdir"] = os.path.dirname(path)
+                    kw.pop("initialfile", None)
+                    continue
+                # Yes -> fall through and use this path
             folder = os.path.dirname(path)
             if key:
                 dirs = dict(self.settings.get("browse_dirs") or {})
                 dirs[key] = folder
                 self.settings.set("browse_dirs", dirs)
             self._remember("last_dir", folder)
-        return path
+            return path
 
     def _ask_open(self, key=None, **kw):
         return self._ask(False, key, **kw)
@@ -2660,6 +2884,10 @@ class NoDiceApp(ctk.CTk):
                     self.dtc.show(payload)
                 elif kind == "dtc_cleared":
                     self.dtc.cleared(payload)
+                elif kind == "dtc_module_result":
+                    self.dtc.show_module(payload)
+                elif kind == "dtc_module_cleared":
+                    self.dtc.module_cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "values":

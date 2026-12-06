@@ -5,7 +5,9 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
+
+from . import dialogs as messagebox
 
 import customtkinter as ctk
 
@@ -75,10 +77,12 @@ class CanBusPage(ctk.CTkFrame):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, minwidth=30, stretch=(c == "data"), anchor="w")
         theme.follow(lambda: self.tree.tag_configure("tx", foreground=theme.pal()["tx"]))
-        vsb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
+        vsb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview,
+                            style="Volvo.Vertical.TScrollbar")
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
+        from .treeutil import autohide
+        self.tree.configure(yscrollcommand=autohide(vsb))
         box.grid_rowconfigure(0, weight=1)
         box.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Double-Button-1>", self._copy_to_send)

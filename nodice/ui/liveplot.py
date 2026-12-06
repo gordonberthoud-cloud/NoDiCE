@@ -74,7 +74,8 @@ class LivePlotSlot(ctk.CTkFrame):
                                     ("value", "Value", 70, "e")):
             self._list.heading(col, text=hdr)
             self._list.column(col, width=w, minwidth=30, stretch=(col == "name"), anchor=anchor)
-        sb = ttk.Scrollbar(box, orient="vertical", command=self._list.yview)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self._list.yview,
+                           style="Volvo.Vertical.TScrollbar")
         self._list.configure(yscrollcommand=sb.set)
         self._list.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")

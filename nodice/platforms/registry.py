@@ -48,6 +48,102 @@ def estimate_read_minutes(platform, nbytes):
     return max(1, round(mins * nbytes / full))
 
 
+# ---------------------------------------------------------------------------
+# Per-platform capabilities and modules -- what the UI shows for each platform.
+#
+# Gordon's rule: only features that apply to the SELECTED platform are visible.
+# A capability here means "this platform has this kind of feature", not "NoDiCE
+# has proven it on a car" (that is SUPPORTED/TESTED). The sidebar and each page
+# ask has_cap() to decide what to show; the action itself still checks
+# supported() before touching a car.
+#
+# Capabilities:
+#   read       read ECU/module memory
+#   flash      write ECU memory
+#   checksum   ME9 checksum tables (P1 petrol only)
+#   logger     live value logging
+#   obd        legislated OBD-II DTCs / readiness / freeze frame
+#   d2dtc      Volvo D2 trouble codes on modules (AE 11 / AF 11)
+#   dimclock   set the dashboard clock
+#   dimset     dashboard display settings (units, clock format, tests)
+#   config     read + decode VIN / vehicle configuration from the CEM
+#   pin        PIN / security-access page
+# The CAN sniffer is always available and is not gated.
+
+_D2_CAPS = {"read", "flash", "logger", "obd", "d2dtc", "dimclock", "dimset", "config", "pin"}
+_UDS_CAPS = {"read", "flash", "logger", "obd", "config", "pin"}
+
+CAPS = {
+    "P1":        _D2_CAPS | {"checksum"},   # petrol ME9: checksum tables too
+    "P2":        _D2_CAPS,
+    "P2_250":    _D2_CAPS,
+    "P80":       {"read", "flash", "d2dtc", "config"},   # oldest; no legislated OBD
+    "P1_UDS":    _UDS_CAPS,
+    "P2_UDS":    _UDS_CAPS,
+    "P3":        _UDS_CAPS,
+    "SPA":       _UDS_CAPS,
+    "Ford_KWP":  {"read", "flash", "obd", "pin"},
+    "Ford_UDS":  _UDS_CAPS,
+    "Haval_UDS": _UDS_CAPS,
+    "VAG":       {"read", "flash", "pin"},
+    "VAG_MED91": {"read", "flash", "pin"},
+    "VAG_MED912": {"read", "flash", "pin"},
+}
+
+
+def has_cap(platform, cap):
+    """Does the selected platform have this kind of feature (for UI visibility)?"""
+    return cap in CAPS.get(platform, set())
+
+
+# Which protocol stack each platform talks. This is metadata the UI uses to say
+# how a platform works and to pick the right client once a platform is proven;
+# the car actions themselves stay gated by supported() (P1 only) until each
+# stack has been tried on a real car.
+#   d2    Volvo proprietary D2 over CAN  (nodice.protocols.d2)       -- P1, P2, P80
+#   uds   ISO 14229 over ISO-TP          (nodice.protocols.uds)      -- *_UDS, P3, SPA
+#   kwp   KWP2000 over ISO-TP            (nodice.protocols.kwp)      -- Ford_KWP
+#   tp20  KWP2000 over VAG TP2.0         (nodice.protocols.tp20)     -- VAG
+PROTOCOL = {
+    "P1": "d2", "P2": "d2", "P2_250": "d2", "P80": "d2",
+    "P1_UDS": "uds", "P2_UDS": "uds", "P3": "uds", "SPA": "uds",
+    "Ford_UDS": "uds", "Haval_UDS": "uds",
+    "Ford_KWP": "kwp",
+    "VAG": "tp20", "VAG_MED91": "tp20", "VAG_MED912": "tp20",
+}
+
+
+def protocol(platform):
+    """The protocol stack a platform uses: 'd2', 'uds', 'kwp' or 'tp20'."""
+    return PROTOCOL.get(platform, "d2")
+
+
+# D2 modules that answer trouble-code requests, per platform. Each entry is
+# (address, label, bus) with bus "hs" (engine, 500k/250k) or "ms" (body, 125k).
+# Addresses are the old tool's D2ECUType values. A module that isn't fitted
+# just doesn't answer -- the read reports that plainly rather than failing.
+_P1_DTC_MODULES = [
+    (0x7A, "Engine (ECM)", "hs"),
+    (0x1A, "AWD / Haldex (DEM)", "ms"),
+    (0x50, "Central electronics (CEM)", "ms"),
+    (0x58, "Airbag (SRS)", "ms"),
+    (0x29, "Climate (CCM)", "ms"),
+    (0x51, "Dashboard (DIM)", "ms"),
+]
+
+DTC_MODULES = {
+    "P1": _P1_DTC_MODULES,
+    "P2": _P1_DTC_MODULES,
+    "P2_250": _P1_DTC_MODULES,
+    "P80": _P1_DTC_MODULES,
+}
+
+
+def dtc_modules(platform):
+    """D2 modules to offer in the trouble-code module picker, or [] if none."""
+    return DTC_MODULES.get(platform, [])
+
+
 def supported(platform):
     return platform in SUPPORTED
 
