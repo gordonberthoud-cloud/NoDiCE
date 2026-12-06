@@ -329,20 +329,40 @@ def supported_pids(conn, mode, frame=None):
 NO_OBD = ("no ECU answered standard OBD-II (500k CAN; tried 11-bit 0x7E0/0x7DF and "
           "29-bit 0x18DA10F1/0x18DB33F1). The Volvo code list below doesn't need it")
 
+# Which addressing width answered last time: None = not known yet, False = 11-bit,
+# True = 29-bit. Most Volvo P1 cars answer only on 29-bit, so once we've seen that
+# the next Read/Clear tries it first and skips the dead 11-bit pass (which costs a
+# channel open plus a timeout -- a few seconds -- every time otherwise).
+_LAST_EXT = None
+
+
+def _probe_order():
+    """The widths to try, the one that worked last time first (11-bit first
+    until we know, matching the old behaviour)."""
+    return (True, False) if _LAST_EXT is True else (False, True)
+
+
+def _remember(extended):
+    global _LAST_EXT
+    _LAST_EXT = bool(extended)
+
 
 def read_all(device, pins=p1.PINS_DEFAULT, on_status=None):
-    """Everything the DTC tab shows. Tries 11-bit OBD-II first; if nothing
-    answers, tries 29-bit (how most Volvo P1 cars reply)."""
+    """Everything the DTC tab shows. Tries the width that answered last time
+    first (11-bit until we know); if nothing answers, tries the other."""
     say = on_status or (lambda m: None)
-    res = _read_all_on(device, pins, say, extended=False)
-    if res.get("obd_error") == NO_OBD:
-        say("No 11-bit answer; trying 29-bit OBD-II...")
-        ext = _read_all_on(device, pins, say, extended=True)
-        if ext.get("obd_error") != NO_OBD:      # 29-bit answered: use it
-            ext["can_bits"] = 29
-            return ext
-    else:
-        res["can_bits"] = 11
+    order = _probe_order()
+    res = None
+    for i, extended in enumerate(order):
+        res = _read_all_on(device, pins, say, extended=extended)
+        if res.get("obd_error") != NO_OBD:
+            _remember(extended)
+            res["can_bits"] = 29 if extended else 11
+            return res
+        if i == 0 and len(order) > 1:
+            nxt = order[1]
+            say(f"No {'29' if extended else '11'}-bit answer; trying "
+                f"{'29' if nxt else '11'}-bit OBD-II...")
     return res
 
 
@@ -360,11 +380,14 @@ def _read_all_on(device, pins, say, extended):
                 res["obd_error"] = NO_OBD
                 say("DTC read finished.")
                 return res
-        for mode, key, what in ((0x03, "stored", "stored"), (0x07, "pending", "pending"),
-                                (0x0A, "permanent", "permanent")):
+        # Permanent codes (mode 0A) often aren't supported (the P1 ME9 doesn't):
+        # give that one a short timeout so a silent ECU doesn't cost a full wait.
+        for mode, key, what, to in ((0x03, "stored", "stored", 1.0),
+                                    (0x07, "pending", "pending", 1.0),
+                                    (0x0A, "permanent", "permanent", 0.5)):
             say(f"Reading {what} codes...")
             try:
-                res[key] = parse_dtcs(conn.request([mode]))
+                res[key] = parse_dtcs(conn.request([mode], timeout=to))
             except ObdError as exc:
                 res[key + "_error"] = str(exc)
         say("Reading the freeze frame...")
@@ -403,16 +426,23 @@ def read_freeze_frame(conn, frame=0):
 
 def clear_codes(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Mode 04: clears codes, freeze frame and readiness. Engine must be off.
-    Tries 11-bit first, then 29-bit, matching read_all."""
+    Tries the width that answered last time first, matching read_all, so a
+    29-bit car isn't held up by a dead 11-bit attempt every time."""
     say = on_status or (lambda m: None)
-    for extended in (False, True):
+    order = _probe_order()
+    last = len(order) - 1
+    for i, extended in enumerate(order):
+        # Full time on the width we expect; a quick probe on one we already know
+        # is the wrong one, so a known-dead attempt doesn't cost the long wait.
+        timeout = 1.0 if (_LAST_EXT is not None and extended != _LAST_EXT) else 3.0
         try:
             with ObdConnection(device, pins, extended=extended) as conn:
                 say("Clearing codes (29-bit)..." if extended else "Clearing codes...")
-                conn.request([0x04], timeout=3.0)
+                conn.request([0x04], timeout=timeout)
+            _remember(extended)
             say("Codes cleared.")
             return True
         except ObdError as exc:
-            if extended or NO_OBD not in str(exc):
+            if i == last or NO_OBD not in str(exc):
                 raise
     return True
