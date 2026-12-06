@@ -363,10 +363,16 @@ class NoDiceApp(ctk.CTk):
                 dim_row.pack(fill="x", pady=(0, 4))
             else:
                 dim_row.pack_forget()
+        ford_row = getattr(self, "_ford_row", None)
+        if ford_row is not None:
+            if platforms.protocol(plat) == "ford":
+                ford_row.pack(fill="x", pady=(0, 6), after=self._ford_row_anchor)
+            else:
+                ford_row.pack_forget()
         # Security-access inputs only for the non-D2 platforms that need them.
         sec_row = getattr(self, "_sec_row", None)
         if sec_row is not None:
-            if platforms.protocol(plat) != "d2":
+            if platforms.protocol(plat) not in ("d2", "ford"):
                 sec_row.pack(fill="x", pady=(0, 4))
             else:
                 sec_row.pack_forget()
@@ -1110,6 +1116,18 @@ class NoDiceApp(ctk.CTk):
                       command=self._clear_params).pack(side="left", padx=6)
         self._params_status = ctk.CTkLabel(top, text="No file loaded", text_color=("gray40", "gray55"))
         self._params_status.pack(side="left", padx=6)
+
+        # Mustang (Ford_S197) only: built-in OBD-II set + Ford mode 22 scan.
+        self._ford_row = ctk.CTkFrame(tab, fg_color="transparent")
+        ctk.CTkLabel(self._ford_row, text="Mustang:").pack(side="left")
+        ctk.CTkButton(self._ford_row, text="Add standard OBD-II set", width=170,
+                      command=self._ford_add_standard).pack(side="left", padx=6)
+        ctk.CTkButton(self._ford_row, text="\U0001f50d  Scan Ford PIDs", width=150,
+                      command=self._ford_scan).pack(side="left")
+        ctk.CTkLabel(self._ford_row, text_color=("gray40", "gray55"),
+                     text="Read-only. Found IDs are added switched off: their scaling is unknown."
+                     ).pack(side="left", padx=8)
+        self._ford_row_anchor = top
 
         tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
         theme.follow(self._style_tree)
@@ -1924,6 +1942,46 @@ class NoDiceApp(ctk.CTk):
         self.stop_flag.set(); self._status("Stopping...")
 
     # -- Logger: parameters ---------------------------------------------------
+    def _ford_add_standard(self):
+        """Mustang: add the standard OBD-II PIDs (rpm, load, timing, trims...)."""
+        if self._params_locked():
+            return
+        from ..platforms import ford_s197
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in ford_s197.standard_parameters() if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} standard OBD-II parameter(s).")
+
+    def _ford_scan(self):
+        """Mustang: ask the PCM which Ford mode 22 identifiers it answers."""
+        if self._params_locked():
+            return
+        from ..platforms import ford_s197
+        device, pins = self.selected_device(), self.selected_pins()
+        def work():
+            found = ford_s197.scan(device, pins, on_status=self._cb_status(),
+                                   on_progress=self._cb_progress(ford_s197.scan_total()),
+                                   should_stop=self.stop_flag.is_set)
+            self._post("ford_scan", found)
+        if self._run(work, log="live"):
+            self._log(self.live_log, "Scanning Ford mode 22 identifiers (read-only; about a minute)...")
+
+    def _on_ford_scan(self, found):
+        from ..platforms import ford_s197
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in ford_s197.scan_parameters(found) if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        for did, data in found:
+            self._log(self.live_log, f"  0x{did:04X}: {data.hex(' ').upper()}")
+        skipped = len(found) - len(ford_s197.scan_parameters(found))
+        msg = f"Scan found {len(found)} identifier(s); added {len(new)} (switched off)."
+        if skipped:
+            msg += f" {skipped} longer record(s) listed in Messages only."
+        self._log(self.live_log, msg)
+        self._status(msg)
+
     def _load_params(self):
         if self._params_locked():
             return
@@ -2509,7 +2567,9 @@ class NoDiceApp(ctk.CTk):
         self._plot_history = {}
         self._sync_plots()
         self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
-        session = operations.LoggerSession(device, self.params, pins=self.selected_pins())
+        session = operations.logger_session(device, self.params, self.selected_pins(),
+                                            platform=self.selected_platform(),
+                                            on_status=lambda m: self._post("loggerstatus", m))
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
         def work():
@@ -2990,6 +3050,8 @@ class NoDiceApp(ctk.CTk):
                     self.dtc.module_cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
+                elif kind == "ford_scan":
+                    self._on_ford_scan(payload)
                 elif kind == "values":
                     self._apply_values(payload)
                 elif kind == "logger_ended":

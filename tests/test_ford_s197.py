@@ -90,7 +90,7 @@ class Gating(unittest.TestCase):
         self.assertIn("Ford_S197", registry.PLATFORMS)
         self.assertEqual(registry.protocol("Ford_S197"), "ford")
         self.assertTrue(registry.has_cap("Ford_S197", "obd"))
-        for cap in ("read", "flash", "logger", "pin", "d2dtc"):
+        for cap in ("read", "flash", "pin", "d2dtc"):
             self.assertFalse(registry.has_cap("Ford_S197", cap))
         self.assertNotIn("Ford_S197", registry.TESTED)
 
@@ -105,3 +105,98 @@ class Gating(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeObd:
+    """ObdConnection stand-in for logging/scan: answers from a dict of
+    request-bytes -> reply (or exception)."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+        class _Ch:
+            def clear_rx_buffer(self_inner):
+                pass
+        self._ch = _Ch()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def request(self, payload, timeout=1.0):
+        payload = bytes(payload)
+        self.asked.append(payload)
+        ans = self.answers.get(payload, obd.ObdError("the ECU refused: request out of range"))
+        if isinstance(ans, Exception):
+            raise ans
+        return ans
+
+
+class Logging(unittest.TestCase):
+    def test_request_encoding(self):
+        self.assertEqual(fs.param_request(0x01000C), b"\x01\x0C")
+        self.assertEqual(fs.param_request(0x221172), b"\x22\x11\x72")
+        with self.assertRaises(ValueError):
+            fs.param_request(0x7FB1C4)       # a Volvo RAM address isn't a Ford request
+
+    def test_value_and_scaling(self):
+        rpm = [p for p in fs.standard_parameters() if p.name == "rpm"][0]
+        raw = fs.param_value(rpm.addr, rpm.size, b"\x41\x0C\x1A\xF8")
+        self.assertEqual(rpm.format_value(raw), 1726.0)
+        ect = [p for p in fs.standard_parameters() if p.name == "ect"][0]
+        self.assertEqual(ect.format_value(fs.param_value(ect.addr, 1, b"\x41\x05\x7B")), 83.0)
+        self.assertEqual(fs.param_value(0x221172, 2, b"\x62\x11\x72\x01\x02"), 0x0102)
+
+    def test_standard_set_passes_logger_checks(self):
+        for p in fs.standard_parameters():
+            self.assertTrue(0 < p.addr <= 0xFFFFFF)
+            self.assertIn(p.size, (1, 2, 4))
+
+    def test_session_polls_and_skips_refused(self):
+        params = fs.standard_parameters()[:2]          # rpm, vss
+        params.append(fs.scan_parameters([(0x1172, b"\x00\x10")])[0])
+        params[-1].enabled = True
+        fake = _FakeObd({b"\x01\x0C": b"\x41\x0C\x0F\xA0", b"\x01\x0D": b"\x41\x0D\x32"})
+        s = operations.FordLoggerSession(None, params, pins=None, obd_factory=lambda: fake)
+        with s._open() as conn:
+            s._register(conn.can)
+            self.assertEqual(s._poll(conn.can), [0x0FA0, 0x32, 0])
+            n = len(fake.asked)
+            s._poll(conn.can)
+            self.assertEqual(len(fake.asked) - n, 2)    # refused DID not asked again
+
+    def test_session_raises_when_nothing_answers(self):
+        params = fs.standard_parameters()[:2]
+        fake = _FakeObd({b"\x01\x0C": obd.ObdError(obd.NO_OBD), b"\x01\x0D": obd.ObdError(obd.NO_OBD)})
+        s = operations.FordLoggerSession(None, params, pins=None, obd_factory=lambda: fake)
+        with s._open() as conn:
+            with self.assertRaises(obd.ObdError):
+                s._poll(conn.can)
+
+    def test_factory_picks_by_platform(self):
+        self.assertIsInstance(operations.logger_session(None, [], None, platform="Ford_S197"),
+                              operations.FordLoggerSession)
+        self.assertIs(type(operations.logger_session(None, [], None, platform="P1")),
+                      operations.LoggerSession)
+        self.assertTrue(registry.has_cap("Ford_S197", "logger"))
+
+
+class Scan(unittest.TestCase):
+    def test_scan_finds_answers(self):
+        fake = _FakeObd({b"\x22\x11\x01": b"\x62\x11\x01\x05",
+                         b"\x22\x11\x03": b"\x62\x11\x03" + b"ABCDEFGH"})
+        found = fs.scan_mode22(fake, ranges=((0x1100, 0x1104),))
+        self.assertEqual(found, [(0x1101, b"\x05"), (0x1103, b"ABCDEFGH")])
+        self.assertTrue(all(p[0] == 0x22 for p in fake.asked))
+        params = fs.scan_parameters(found)
+        self.assertEqual([p.name for p in params], ["DID_1101"])   # 8-byte record not a value
+        self.assertFalse(params[0].enabled)
+
+    def test_scan_gives_up_when_silent(self):
+        class Silent(_FakeObd):
+            def request(self, payload, timeout=1.0):
+                raise obd.ObdError("no answer from the engine ECU")
+        with self.assertRaises(obd.ObdError):
+            fs.scan_mode22(Silent({}), ranges=((0x1100, 0x11FF),), max_silent=5)

@@ -186,3 +186,163 @@ def identity_lines(res):
     out.append("  The calibration ID is the PCM's software (strategy) name; please send it "
                "along with a photo of the PCM label.")
     return out
+
+
+# --- step 2: logging ----------------------------------------------------------
+#
+# A Logger parameter on this platform names a request instead of a RAM
+# address. Its 3-byte "Address" is (mode << 16) | id:
+#   0x01PPPP  generic OBD-II mode 01 PID PP   (e.g. 0x01000C = engine rpm)
+#   0x22DDDD  Ford mode 22 identifier DDDD     (e.g. 0x221172)
+# Size is how many data bytes the reply carries (1, 2 or 4). The usual
+# Factor/Offset/Signed columns then scale the value, exactly like the Volvo
+# logger. All requests only read; nothing is unlocked.
+
+MODE01, MODE22 = 0x01, 0x22
+
+
+def param_request(addr):
+    """Logger address -> the request bytes to send."""
+    mode = (addr >> 16) & 0xFF
+    ident = addr & 0xFFFF
+    if mode == MODE01:
+        return bytes([MODE01, ident & 0xFF])
+    if mode == MODE22:
+        return bytes([MODE22, ident >> 8, ident & 0xFF])
+    raise ValueError(f"address 0x{addr:06X}: Mustang logging uses 0x01PPPP (OBD-II PID) "
+                     "or 0x22DDDD (Ford mode 22 identifier)")
+
+
+def param_value(addr, size, reply):
+    """Raw big-endian integer from a reply (header bytes skipped)."""
+    head = 2 if ((addr >> 16) & 0xFF) == MODE01 else 3
+    data = bytes(reply or b"")[head:head + size]
+    if len(data) < size:
+        raise ValueError(f"reply too short for 0x{addr:06X}: {bytes(reply).hex(' ').upper()}")
+    return int.from_bytes(data, "big")
+
+
+# Standard J1979 mode 01 PIDs every 2009 PCM should answer; scaling per SAE J1979.
+# (name, pid, size, unit, factor, offset, signed, description)
+_STANDARD = [
+    ("rpm",       0x0C, 2, "rpm",  0.25,          0.0,   False, "Engine speed"),
+    ("vss",       0x0D, 1, "km/h", 1.0,           0.0,   False, "Vehicle speed"),
+    ("load",      0x04, 1, "%",    100.0 / 255,   0.0,   False, "Calculated engine load"),
+    ("tps",       0x11, 1, "%",    100.0 / 255,   0.0,   False, "Throttle position"),
+    ("spark",     0x0E, 1, "deg",  0.5,         -64.0,   False, "Timing advance (cyl 1)"),
+    ("ect",       0x05, 1, "degC", 1.0,         -40.0,   False, "Coolant temperature"),
+    ("iat",       0x0F, 1, "degC", 1.0,         -40.0,   False, "Intake air temperature"),
+    ("maf",       0x10, 2, "g/s",  0.01,          0.0,   False, "Mass air flow"),
+    ("stft1",     0x06, 1, "%",    100.0 / 128, -100.0,  False, "Short-term fuel trim bank 1"),
+    ("ltft1",     0x07, 1, "%",    100.0 / 128, -100.0,  False, "Long-term fuel trim bank 1"),
+    ("stft2",     0x08, 1, "%",    100.0 / 128, -100.0,  False, "Short-term fuel trim bank 2"),
+    ("ltft2",     0x09, 1, "%",    100.0 / 128, -100.0,  False, "Long-term fuel trim bank 2"),
+]
+
+
+def standard_parameters():
+    """The built-in OBD-II set as Logger parameters."""
+    from ..logging_params import LogParameter
+    return [LogParameter(name=n, addr=(MODE01 << 16) | pid, size=size, unit=unit,
+                         factor=f, offset=o, is_signed=s, description=d,
+                         match="OBD-II standard")
+            for n, pid, size, unit, f, o, s, d in _STANDARD]
+
+
+# Where Ford of this era keeps its mode 22 identifiers. A scan only READS:
+# every identifier the PCM doesn't have is refused at once.
+SCAN_RANGES = ((0x1100, 0x17FF), (0xDD00, 0xDDFF))
+
+
+def scan_mode22(conn, ranges=SCAN_RANGES, on_status=None, on_progress=None,
+                should_stop=None, max_silent=20):
+    """Ask the PCM for each mode 22 identifier in `ranges`; return
+    [(did, data_bytes)] for every one it answers. Read-only.
+
+    `conn` is an open ObdConnection (or a fake in tests). Stops early if the
+    PCM stops answering altogether (`max_silent` timeouts in a row).
+    """
+    say = on_status or (lambda m: None)
+    tick = on_progress or (lambda n: None)
+    stop = should_stop or (lambda: False)
+    found, silent = [], 0
+    for lo, hi in ranges:
+        say(f"Scanning Ford identifiers 0x{lo:04X}-0x{hi:04X}...")
+        for did in range(lo, hi + 1):
+            if stop():
+                say("Scan stopped.")
+                return found
+            try:
+                reply = conn.request([MODE22, did >> 8, did & 0xFF], timeout=0.3)
+                silent = 0
+                if len(reply) >= 3 and reply[1] == did >> 8 and reply[2] == did & 0xFF:
+                    found.append((did, bytes(reply[3:])))
+            except obd.ObdError as exc:
+                if "refused" not in str(exc):
+                    silent += 1
+                    if silent >= max_silent:
+                        raise obd.ObdError("the PCM stopped answering mode 22 requests "
+                                           f"(last: {exc})") from None
+            tick(1)
+    say(f"Scan finished: {len(found)} identifier(s) answered.")
+    return found
+
+
+def scan_total(ranges=SCAN_RANGES):
+    return sum(hi - lo + 1 for lo, hi in ranges)
+
+
+def scan_parameters(found):
+    """Scan results -> Logger parameters (switched off; scaling unknown)."""
+    from ..logging_params import LogParameter
+    out = []
+    for did, data in found:
+        size = len(data)
+        if size not in (1, 2, 4):
+            continue          # longer records (text, tables) can't be one value
+        out.append(LogParameter(name=f"DID_{did:04X}", addr=(MODE22 << 16) | did, size=size,
+                                description=f"Ford mode 22 id 0x{did:04X} (scaling unknown; "
+                                            f"was {data.hex(' ').upper()} when scanned)",
+                                enabled=False, match="found by scan"))
+    return out
+
+
+def scan(device, pins=None, on_status=None, on_progress=None, should_stop=None,
+         conn_factory=None):
+    """Open the PCM over OBD and scan mode 22 identifiers (read-only)."""
+    factory = conn_factory or (lambda: obd.ObdConnection(device, pins, baudrate=BAUD, extended=False))
+    with factory() as conn:
+        (on_status or (lambda m: None))("Checking the PCM answers (OBD-II mode 01)...")
+        conn.request([0x01, 0x00], timeout=1.5)     # also settles physical vs functional id
+        return scan_mode22(conn, on_status=on_status, on_progress=on_progress,
+                           should_stop=should_stop)
+
+
+class _LogLink:
+    """What LoggerSession.run needs from a connection: `.can` with
+    clear_rx()/clear_tx(), plus the OBD request used by FordLoggerSession."""
+
+    def __init__(self, obd_conn):
+        self.obd = obd_conn
+        self.can = self
+
+    def clear_rx(self):
+        self.obd._ch.clear_rx_buffer()
+
+    def clear_tx(self):
+        pass
+
+
+class LogConnection:
+    """Context manager: opens the PCM over 11-bit OBD for logging."""
+
+    def __init__(self, device, pins=None, obd_factory=None):
+        self._factory = obd_factory or (lambda: obd.ObdConnection(device, pins, baudrate=BAUD, extended=False))
+        self._conn = None
+
+    def __enter__(self):
+        self._conn = self._factory()
+        return _LogLink(self._conn.__enter__())
+
+    def __exit__(self, *exc):
+        return self._conn.__exit__(*exc)
