@@ -84,9 +84,10 @@ CAPS = {
     "SPA":       _UDS_CAPS,
     "Ford_KWP":  {"read", "flash", "obd", "pin"},
     "Ford_UDS":  _UDS_CAPS,
-    # 2005-2010 Mustang PCM. Step 1 only: identify + generic OBD-II codes.
-    # read/flash/logger arrive with later steps (nodice/platforms/ford_s197.py).
-    "Ford_S197": {"obd"},
+    # 2005-2010 Mustang PCM: identify + generic OBD-II codes (step 1) and
+    # OBD-II / Ford mode 22 logging (step 2). read/flash arrive with later
+    # steps (nodice/platforms/ford_s197.py).
+    "Ford_S197": {"obd", "logger"},
     "Haval_UDS": _UDS_CAPS,
     "VAG":       {"read", "flash", "pin"},
     "VAG_MED91": {"read", "flash", "pin"},

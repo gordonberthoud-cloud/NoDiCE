@@ -24,7 +24,7 @@ import time
 
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
-from . import checksums, j2534
+from . import checksums, j2534, obd
 from .platforms import p1, generic, registry
 from .protocols import d2, isotp
 from .protocols import uds as uds_proto
@@ -792,7 +792,7 @@ class LoggerSession:
                 writer.writerow(self.csv_header())
 
         try:
-            with D2Connection(self.device, self.pins) as conn:
+            with self._open() as conn:
                 on_status("Registering parameters with the ECU...")
                 self._register(conn.can)
                 on_status("Connected. Reading live values.")
@@ -849,6 +849,10 @@ class LoggerSession:
             if csv_file is not None:
                 csv_file.close()
 
+    def _open(self):
+        """The connection the poll loop runs on (D2 for the Volvo platforms)."""
+        return D2Connection(self.device, self.pins)
+
     def _register(self, can):
         d2.request.process(can, d2.messages.ECU.ECM_ME, [0xAA, 0x00])  # unregister all
         for param in self.parameters:
@@ -880,6 +884,68 @@ class LoggerSession:
         while len(result) < len(self.parameters):
             result.append(0)
         return result
+
+
+class FordLoggerSession(LoggerSession):
+    """Mustang (Ford_S197) logging: same poll loop, CSV and UI as the Volvo
+    logger, but each parameter is an OBD-II mode 01 PID or a Ford mode 22
+    identifier asked for in turn (nodice/platforms/ford_s197.py). Read-only.
+    NEVER TESTED on a car.
+
+    A parameter the PCM refuses is reported once and then skipped (shown as 0);
+    only a PCM that stops answering everything ends the session.
+    """
+
+    POLL_PERIOD_S = 0.0          # one request per parameter: just go round as fast as it answers
+
+    def __init__(self, device, parameters, pins=p1.PINS_DEFAULT, on_status=None, obd_factory=None):
+        super().__init__(device, parameters, pins=pins)
+        self._obd_factory = obd_factory
+        self._refused = set()
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        from .platforms import ford_s197
+        return ford_s197.LogConnection(self.device, self.pins, obd_factory=self._obd_factory)
+
+    def _register(self, can):
+        self._refused = set()    # new list: give every parameter a fresh chance
+
+    def _poll(self, can):
+        from .platforms import ford_s197
+        values, answered, last = [], 0, None
+        for param in self.parameters:
+            key = (param.addr, param.size)
+            if key in self._refused:
+                values.append(0)
+                continue
+            try:
+                reply = can.obd.request(ford_s197.param_request(param.addr), timeout=0.5)
+                values.append(ford_s197.param_value(param.addr, param.size, reply))
+                answered += 1
+            except obd.ObdError as exc:
+                last = exc
+                values.append(0)
+                if "refused" in str(exc):
+                    self._refused.add(key)
+                    self._say(f"{param.name}: the PCM doesn't have this one ({exc}); skipping it.")
+            except ValueError as exc:
+                last = exc
+                values.append(0)
+                self._refused.add(key)
+                self._say(f"{param.name}: {exc}; skipping it.")
+        if answered == 0 and last is not None and len(self._refused) < len(self.parameters):
+            raise last
+        if answered == 0:
+            time.sleep(0.2)      # everything refused: don't spin
+        return values
+
+
+def logger_session(device, parameters, pins, platform=None, on_status=None):
+    """The right Logger session for the selected platform."""
+    if platform is not None and registry.protocol(platform) == "ford":
+        return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
+    return LoggerSession(device, parameters, pins=pins)
 
 
 def load_logger_parameters(path):
