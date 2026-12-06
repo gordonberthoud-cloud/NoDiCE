@@ -1450,6 +1450,11 @@ class NoDiceApp(ctk.CTk):
             res = operations.read_identity(device, pins, self._cb_status(),
                                            platform=self.selected_platform())
             out = lambda t: self._post("log", ("conn", t))
+            if res.get("lines"):          # platforms that format their own report (Ford S197)
+                for line in res["lines"]:
+                    out(line)
+                self._post("identified", res)
+                return
             car = res.get("car") or {}
             out("  ---------------- Identify ----------------")
             if res.get("vin"):
@@ -1552,7 +1557,19 @@ class NoDiceApp(ctk.CTk):
         self._run(work)
 
 
+    def _not_built_here(self):
+        """Platforms whose Read/Flash aren't built yet (Ford S197 step 1) say so
+        plainly instead of trying, before anything is sent to the car."""
+        if platforms.protocol(self.selected_platform()) != "ford":
+            return False
+        from ..platforms import ford_s197
+        messagebox.showinfo("Not built yet", parent=self, message=ford_s197.NOT_BUILT_TEXT)
+        self._status("Not built yet for this platform -- nothing was sent to the car.")
+        return True
+
     def _on_read(self):
+        if self._not_built_here():
+            return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         out = self.read_out.get().strip()
         if not out:
@@ -1601,6 +1618,8 @@ class NoDiceApp(ctk.CTk):
         self._run(work, kind="read")
 
     def _on_flash(self):
+        if self._not_built_here():
+            return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()
         if not fw:

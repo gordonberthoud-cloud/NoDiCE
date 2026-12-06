@@ -114,6 +114,7 @@ class DtcPage(ctk.CTkFrame):
         app = self.app
         device, pins = app.selected_device(), app.selected_pins()
         mod = self._module_map.get(self._module_var.get())
+        d2 = platforms.protocol(app.selected_platform()) != "ford"   # Mustang: no Volvo D2 list
         if mod is not None:
             def work_mod():
                 res = operations.read_module_dtcs(device, pins, mod, app._cb_status())
@@ -123,10 +124,11 @@ class DtcPage(ctk.CTkFrame):
 
         def work():
             res = obd.read_all(device, pins, app._cb_status())
-            try:
-                res["volvo"] = operations.read_volvo_dtcs(device, pins, app._cb_status())
-            except Exception as exc:  # noqa: BLE001 - shown, the rest still counts
-                res["volvo_error"] = str(exc)
+            if d2:   # the Volvo D2 code list doesn't exist on the Ford S197
+                try:
+                    res["volvo"] = operations.read_volvo_dtcs(device, pins, app._cb_status())
+                except Exception as exc:  # noqa: BLE001 - shown, the rest still counts
+                    res["volvo_error"] = str(exc)
             app._post("dtc_result", res)
         app._run(work, log="dtc")
 
@@ -134,6 +136,7 @@ class DtcPage(ctk.CTkFrame):
         app = self.app
         device, pins = app.selected_device(), app.selected_pins()
         mod = self._module_map.get(self._module_var.get())
+        d2 = platforms.protocol(app.selected_platform()) != "ford"   # Mustang: no Volvo D2 list
         if mod is not None:
             if not messagebox.askyesno(
                     "Clear the codes?", parent=self.app,
@@ -166,11 +169,14 @@ class DtcPage(ctk.CTkFrame):
                 out["obd"] = True
             except Exception as exc:  # noqa: BLE001
                 out["obd_error"] = str(exc)
-            try:
-                operations.clear_volvo_dtcs(device, pins, app._cb_status())
-                out["volvo"] = True
-            except Exception as exc:  # noqa: BLE001
-                out["volvo_error"] = str(exc)
+            if not d2:
+                out["volvo_skipped"] = True
+            else:
+                try:
+                    operations.clear_volvo_dtcs(device, pins, app._cb_status())
+                    out["volvo"] = True
+                except Exception as exc:  # noqa: BLE001
+                    out["volvo_error"] = str(exc)
             app._post("dtc_cleared", out)
         app._run(work, log="dtc")
 
@@ -185,8 +191,9 @@ class DtcPage(ctk.CTkFrame):
     def cleared(self, out):
         parts = []
         parts.append("OBD-II codes cleared." if out.get("obd") else f"OBD-II clear failed: {out.get('obd_error')}")
-        parts.append("Volvo code list cleared." if out.get("volvo")
-                     else f"Volvo clear (D2) failed: {out.get('volvo_error')}")
+        if not out.get("volvo_skipped"):
+            parts.append("Volvo code list cleared." if out.get("volvo")
+                         else f"Volvo clear (D2) failed: {out.get('volvo_error')}")
         self._set(self._detail, "\n".join(parts) + "\n\nPress Read codes to check.")
         self.app._status(" ".join(parts))
 

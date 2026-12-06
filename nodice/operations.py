@@ -400,6 +400,9 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
     from .vehicle import decode_ecu_ident, decode_vin, describe_vin, platform_from_vin
 
     on_status = on_status or (lambda m: None)
+    if platform is not None and registry.protocol(platform) == "ford":
+        from .platforms import ford_s197
+        return ford_s197.read_identity(device, pins, on_status)
     if platform is not None and registry.protocol(platform) != "d2":
         with ClientConnection(device, platform, pins=pins) as conn:
             return _client_identity(conn, on_status)
@@ -1029,6 +1032,9 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
 
+    if platform is not None and registry.protocol(platform) == "ford":
+        from .platforms import ford_s197
+        raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
     if platform is not None and registry.protocol(platform) != "d2":
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop)
@@ -1201,6 +1207,9 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
 
+    if platform is not None and registry.protocol(platform) == "ford":
+        from .platforms import ford_s197
+        raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
     if platform is not None and registry.protocol(platform) != "d2":
         from .protocols import security as _sec
         sec = security or {}
