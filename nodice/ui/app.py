@@ -361,6 +361,13 @@ class NoDiceApp(ctk.CTk):
                 dim_row.pack(fill="x", pady=(0, 4))
             else:
                 dim_row.pack_forget()
+        # Security-access inputs only for the non-D2 platforms that need them.
+        sec_row = getattr(self, "_sec_row", None)
+        if sec_row is not None:
+            if platforms.protocol(plat) != "d2":
+                sec_row.pack(fill="x", pady=(0, 4))
+            else:
+                sec_row.pack_forget()
 
     def _show(self, name):
         self._page = name
@@ -911,6 +918,25 @@ class NoDiceApp(ctk.CTk):
                           hover_color=("gray45", "gray45"),
                           command=lambda a=action: self._on_dim(a)).pack(side="left", padx=(0, 6))
         self._dim_row.pack(fill="x", pady=(0, 4))
+
+        # Security access for the non-P1 platforms (NEVER TESTED). Volvo UDS
+        # needs the car's 5-digit PIN; VAG needs the ECU's SA2 bytecode file.
+        self._sec_row = ctk.CTkFrame(self._adv, fg_color="transparent")
+        ctk.CTkLabel(self._sec_row, text="Security access (other platforms, never car-proven):",
+                     anchor="w").pack(anchor="w", padx=14)
+        srow = ctk.CTkFrame(self._sec_row, fg_color="transparent")
+        srow.pack(anchor="w", padx=14, pady=(2, 10))
+        ctk.CTkLabel(srow, text="Volvo UDS PIN:").pack(side="left")
+        self.sec_pin = ctk.CTkEntry(srow, width=140, placeholder_text="e.g. 0x1234567890")
+        self.sec_pin.pack(side="left", padx=(4, 12))
+        ctk.CTkLabel(srow, text="VAG SA2 file:").pack(side="left")
+        self.sec_sa2 = ctk.CTkEntry(srow, width=220, placeholder_text="ECU SA2 bytecode (.bin)")
+        self.sec_sa2.pack(side="left", padx=4)
+        ctk.CTkButton(srow, text="…", width=32,
+                      command=lambda: self._browse_into(self.sec_sa2, "sa2",
+                                                        [("SA2 bytecode", "*.bin *.sa2 *.txt"), ("All files", "*.*")])
+                      ).pack(side="left")
+        self._sec_row.pack(fill="x", pady=(0, 4))
         self._adv_open = False
 
         self.flasher_log = self._log_box(f)
@@ -1646,7 +1672,8 @@ class NoDiceApp(ctk.CTk):
                                                 start=start, on_status=self._cb_status(),
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
                                                 pause_point=self._flash_pause_point,
-                                                platform=self.selected_platform())
+                                                platform=self.selected_platform(),
+                                                security=self._security_inputs())
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
@@ -2716,6 +2743,37 @@ class NoDiceApp(ctk.CTk):
                 self.settings.set("browse_dirs", dirs)
             self._remember("last_dir", folder)
             return path
+
+    def _security_inputs(self):
+        """PIN (Volvo UDS) / SA2 bytecode (VAG) from the Flasher's security row,
+        for a non-P1 flash. Returns {} when nothing is entered or not relevant."""
+        sec = {}
+        pin = (self.sec_pin.get() if hasattr(self, "sec_pin") else "").strip()
+        if pin:
+            sec["pin"] = pin
+        sa2_path = (self.sec_sa2.get() if hasattr(self, "sec_sa2") else "").strip()
+        if sa2_path and os.path.exists(sa2_path):
+            try:
+                with open(sa2_path, "rb") as fh:
+                    raw = fh.read()
+                # Accept raw bytes, or a hex-text listing like "68 03 81 ...".
+                text = raw.decode("ascii", "ignore").strip()
+                hex_tokens = text.replace(",", " ").replace("0x", " ").split()
+                if hex_tokens and all(len(t) <= 2 and all(c in "0123456789abcdefABCDEF" for c in t)
+                                      for t in hex_tokens):
+                    sec["sa2"] = bytes(int(t, 16) for t in hex_tokens)
+                else:
+                    sec["sa2"] = raw
+            except OSError:
+                pass
+        return sec
+
+    def _browse_into(self, entry, key, filetypes):
+        """Open a file picker and put the chosen path into a CTkEntry."""
+        path = self._ask_open(key, filetypes=filetypes)
+        if path:
+            entry.delete(0, "end")
+            entry.insert(0, path)
 
     def _ask_open(self, key=None, **kw):
         return self._ask(False, key, **kw)
