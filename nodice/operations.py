@@ -398,6 +398,19 @@ def _set_clock(device, pins, on_status, rec):
         return diag
 
 
+def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Find body bus button: try each way to open the 125k MS bus and report
+    which one hears the car (see bus_finder). Logged to the CAN traffic logs."""
+    from . import bus_finder
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("find-body-bus")
+    try:
+        return bus_finder.find_body_bus(device, pins, on_status, recorder=rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 # Set clock diagnosis: how long to listen, and how a D2 reply is recognised.
 MS_LISTEN_S = 1.0
 DIM_REPLY_S = 0.5

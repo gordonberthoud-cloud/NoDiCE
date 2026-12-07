@@ -893,6 +893,8 @@ class NoDiceApp(ctk.CTk):
                       command=self._on_wakeup).pack(side="left", padx=(14, 6))
         ctk.CTkButton(tools, text="\U0001f552  Set clock", width=110, fg_color=("gray52", "gray35"),
                       hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(tools, text="\U0001f50e  Find body bus", width=130, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_find_body_bus).pack(side="left", padx=(0, 6))
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
@@ -1559,6 +1561,16 @@ class NoDiceApp(ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.set_clock(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_find_body_bus(self):
+        d, p = self.selected_device(), self.selected_pins()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.find_body_bus(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
         self._run(work)
