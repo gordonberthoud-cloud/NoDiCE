@@ -893,6 +893,8 @@ class NoDiceApp(ctk.CTk):
                       command=self._on_wakeup).pack(side="left", padx=(14, 6))
         ctk.CTkButton(tools, text="\U0001f552  Set clock", width=110, fg_color=("gray52", "gray35"),
                       hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(tools, text="\U0001f50e  Find body bus", width=130, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_find_body_bus).pack(side="left", padx=(0, 6))
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
@@ -1307,11 +1309,8 @@ class NoDiceApp(ctk.CTk):
             return False
         if car and not self._platform_ok():
             return False
-        if self._connected:
+        if self._connected and not self.release_logger(self):
             # The Logger holds the adapter open; a second open fails instantly.
-            messagebox.showinfo("Logger is connected", parent=self,
-                                message="The Logger is using the adapter right now.\n\n"
-                                        "Disconnect it on the Logger page, then try again.")
             return False
         self._count_use()
         self.busy = True
@@ -1562,6 +1561,16 @@ class NoDiceApp(ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.set_clock(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_find_body_bus(self):
+        d, p = self.selected_device(), self.selected_pins()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.find_body_bus(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
         self._run(work)
@@ -2539,6 +2548,34 @@ class NoDiceApp(ctk.CTk):
         self._update_log_status()
         self._update_awake()
 
+    # How long to wait for the Logger's worker to let go of the adapter.
+    LOGGER_RELEASE_S = 5.0
+
+    def release_logger(self, parent=None):
+        """The Logger holds the adapter. Offer to disconnect it right here.
+        Returns True once it's disconnected (the caller then carries on with
+        what was clicked), False if the user kept it connected."""
+        if not self._connected:
+            return True
+        msg = "The Logger is connected and using the adapter.\n\nWould you like to disconnect the logger?"
+        if self._recording:
+            msg += ("\n\nRecording stops; what's recorded so far is kept until you press Save Log "
+                    "on the Logger page.")
+        if not messagebox.askaction("Logger is connected", parent=parent or self, message=msg,
+                                    action="Disconnect logger"):
+            return False
+        self._logger_disconnected()
+        thread = self._logger_thread
+        if thread is not None and thread.is_alive():
+            self._status("Disconnecting the logger…")
+            self.update_idletasks()
+            thread.join(self.LOGGER_RELEASE_S)
+            if thread.is_alive():
+                self._status("The logger is still letting go of the adapter. Try again in a moment.")
+                return False
+        self._log(self.live_log, "Disconnected (to free the adapter).")
+        return True
+
     def _toggle_connection(self):
         if self._connected:
             self._logger_disconnected()
@@ -2939,7 +2976,9 @@ class NoDiceApp(ctk.CTk):
             what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
             if not messagebox.askyesno("Update found", parent=self,
                                        message=f"Update found, would you like to install now?\n\n{what}\n"
-                                               "NoDiCE closes and reopens to install it."):
+                                               "NoDiCE closes, installs it quietly in the background, and "
+                                               "reopens by itself in about half a minute. (Windows may ask "
+                                               "you to allow the install first.)"):
                 self._update_btn.configure(state="normal", text="⭳  Check for Updates")
                 self._status("Update not installed. Check for Updates again whenever you're ready.")
                 return

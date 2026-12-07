@@ -28,6 +28,8 @@ DEFAULTS = {
     "xref_master": "",
     "xref_target": "",
     "share_choice": "",
+    "browse_dirs": {},       # each Browse button's own folder, by button key
+    "auto_platform": True,   # Connection: Auto-select platform after Identify
     "last_dir": "",          # folder of the last file opened or saved (every Browse/Save starts there)   # the "Flashing failures can happen" popup
     "usage": {"device": {}, "pins": {}, "ecu": {}, "platform": {}, "baud": {}},
 }
@@ -41,6 +43,12 @@ class Settings:
             with open(self.path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
             if isinstance(loaded, dict):
+                # Keep every saved choice, even ones this version doesn't list
+                # in DEFAULTS, so nothing remembered is lost when it's saved again
+                # (the per-button folders were dropped this way on each restart).
+                for key, value in loaded.items():
+                    if key not in DEFAULTS:
+                        self.data[key] = value
                 for key in DEFAULTS:
                     if key in loaded and isinstance(loaded[key], type(DEFAULTS[key])):
                         self.data[key] = loaded[key]

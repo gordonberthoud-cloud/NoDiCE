@@ -35,3 +35,23 @@ class SettingsFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeepsFolders(unittest.TestCase):
+    """Remembered folders survive a restart (and so an update, which restarts)."""
+
+    def test_browse_dirs_and_unknown_keys_survive_reload(self):
+        import tempfile, os
+        from nodice.settings import Settings
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "settings.json")
+            s = Settings(path)
+            s.set("browse_dirs", {"ecu": "C:/Cars/V50", "flash": "D:/bins"})
+            s.set("auto_platform", False)
+            s.set("some_future_choice", [1, 2])
+            s.save()
+            again = Settings(path)
+            self.assertEqual(again.get("browse_dirs"), {"ecu": "C:/Cars/V50", "flash": "D:/bins"})
+            self.assertIs(again.get("auto_platform"), False)
+            again.save()
+            self.assertEqual(Settings(path).get("some_future_choice"), [1, 2])

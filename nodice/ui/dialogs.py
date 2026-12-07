@@ -54,7 +54,7 @@ def _run(parent, title, message, buttons, default_index):
         colors = {"affirm": (theme.BLUE, theme.BLUE_HOVER),
                   "danger": (theme.RED, theme.RED_HOVER),
                   "plain": (("gray70", "gray30"), ("gray60", "gray40"))}[kind]
-        ctk.CTkButton(row, text=label, width=96, fg_color=colors[0], hover_color=colors[1],
+        ctk.CTkButton(row, text=label, width=max(96, 8 * len(label) + 24), fg_color=colors[0], hover_color=colors[1],
                       command=lambda v=value: choose(v)).pack(side="right", padx=6)
 
     top.bind("<Escape>", lambda _e: choose(buttons[default_index][1]))
@@ -107,3 +107,9 @@ def askyesnocancel(title=None, message=None, parent=None, **_kw):
     # Cancel -> None (abort), No -> False, Yes -> True. Closing = Cancel.
     return _run(parent, title, message,
                 [("Cancel", None, "plain"), ("No", False, "plain"), ("Yes", True, "affirm")], 0)
+
+
+def askaction(title=None, message=None, parent=None, action="OK", **_kw):
+    """Cancel / <action>: True if the action button was clicked. Closing = Cancel."""
+    return _run(parent, title, message,
+                [("Cancel", False, "plain"), (action, True, "affirm")], 0)

@@ -4,7 +4,7 @@
 ; Installs NoDiCE (one-folder build, fast to start) into Program Files, adds Start Menu + optional desktop
 ; shortcuts and a normal "Apps & features" uninstall entry. The in-app
 ; Check for Updates downloads a newer NoDiCE-Setup.exe and runs it with
-; /SILENT ... /RELAUNCH=1, which closes NoDiCE, upgrades it in place, and
+; /VERYSILENT ... /RELAUNCH=1 (no installer window), which closes NoDiCE, upgrades it in place, and
 ; starts it again.
 
 #ifndef MyAppVersion

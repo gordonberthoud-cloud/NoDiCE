@@ -398,6 +398,19 @@ def _set_clock(device, pins, on_status, rec):
         return diag
 
 
+def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Find body bus button: try each way to open the 125k MS bus and report
+    which one hears the car (see bus_finder). Logged to the CAN traffic logs."""
+    from . import bus_finder
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("find-body-bus")
+    try:
+        return bus_finder.find_body_bus(device, pins, on_status, recorder=rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 # Set clock diagnosis: how long to listen, and how a D2 reply is recognised.
 MS_LISTEN_S = 1.0
 DIM_REPLY_S = 0.5
@@ -597,7 +610,12 @@ def read_module_dtcs(device, pins, module, on_status=None):
         if chan is None:
             raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
         on_status(f"Asking {label} for its codes (D2)...")
-        raw = d2.request.process(chan, addr, [0xAE, 0x11], timeout_ms=1500, trim=True)
+        try:
+            raw = d2.request.process(chan, addr, [0xAE, 0x11], timeout_ms=1500, trim=True)
+        except RuntimeError as exc:
+            if "timeout" not in str(exc):
+                raise
+            raise RuntimeError(_no_answer(label, bus)) from None
     return {"addr": addr, "label": label, "raw": raw, "codes": parse_volvo_dtcs(raw, prefix)}
 
 
@@ -610,7 +628,18 @@ def clear_module_dtcs(device, pins, module, on_status=None):
         if chan is None:
             raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
         on_status(f"Clearing {label}'s codes (D2)...")
-        d2.request.process(chan, addr, [0xAF, 0x11], timeout_ms=3000)
+        try:
+            d2.request.process(chan, addr, [0xAF, 0x11], timeout_ms=3000)
+        except RuntimeError as exc:
+            if "timeout" not in str(exc):
+                raise
+            raise RuntimeError(_no_answer(label, bus)) from None
+
+
+def _no_answer(label, bus):
+    where = "body (MS, 125k)" if bus == "ms" else "engine (HS, 500k)"
+    return (f"No response from {label} on the {where} bus. It may not be fitted on this car, "
+            "or it's asleep: ignition ON (position II) and try again.")
 
 
 def clear_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):

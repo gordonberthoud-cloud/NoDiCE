@@ -34,10 +34,13 @@ class Platforms(unittest.TestCase):
         self.assertIn(0x7A, addrs)   # engine
         self.assertIn(0x1A, addrs)   # Haldex / DEM (AWD)
         self.assertIn(0x50, addrs)   # CEM
-        # Engine is on HS, body modules on MS.
+        # Buses per the old tool's data.yaml (P1x Elsys 1): ECM, DEM, CEM on HS;
+        # SRS, CCM, DIM on MS. DEM on MS was why the DTC page hung on it.
         bybus = {a: bus for a, _, bus in mods}
         self.assertEqual(bybus[0x7A], "hs")
-        self.assertEqual(bybus[0x1A], "ms")
+        self.assertEqual(bybus[0x1A], "hs")
+        self.assertEqual(bybus[0x50], "hs")
+        self.assertEqual({bybus[a] for a in (0x58, 0x29, 0x51)}, {"ms"})
         self.assertEqual(registry.dtc_modules("P3"), [])
 
     def test_protocol_map(self):
