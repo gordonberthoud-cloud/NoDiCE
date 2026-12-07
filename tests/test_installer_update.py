@@ -62,7 +62,7 @@ class InstallerApply(unittest.TestCase):
         setup = launch.call_args[0][0]
         self.assertTrue(setup.endswith("NoDiCE-Setup.exe"))
         self.assertIn("/RELAUNCH=1", updater.SETUP_ARGS)
-        self.assertIn("/SILENT", updater.SETUP_ARGS)
+        self.assertIn("/VERYSILENT", updater.SETUP_ARGS)   # no plain installer window
 
     def test_declined_permission_keeps_app_running(self):
         with mock.patch.object(updater, "_download", return_value=None), \

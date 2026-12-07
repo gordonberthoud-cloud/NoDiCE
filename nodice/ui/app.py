@@ -2939,7 +2939,9 @@ class NoDiceApp(ctk.CTk):
             what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
             if not messagebox.askyesno("Update found", parent=self,
                                        message=f"Update found, would you like to install now?\n\n{what}\n"
-                                               "NoDiCE closes and reopens to install it."):
+                                               "NoDiCE closes, installs it quietly in the background, and "
+                                               "reopens by itself in about half a minute. (Windows may ask "
+                                               "you to allow the install first.)"):
                 self._update_btn.configure(state="normal", text="⭳  Check for Updates")
                 self._status("Update not installed. Check for Updates again whenever you're ready.")
                 return

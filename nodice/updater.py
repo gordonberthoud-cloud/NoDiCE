@@ -40,9 +40,11 @@ from . import __version__
 REPO = "gordonberthoud-cloud/NoDiCE"
 ASSET_NAME = "NoDiCE.exe"            # portable copy: swapped in place
 SETUP_ASSET_NAME = "NoDiCE-Setup.exe"  # installed copy: run the new installer
-# Switches for the Inno Setup installer when it runs as an update: no wizard
-# pages (just a progress bar), close the running NoDiCE, then start it again.
-SETUP_ARGS = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1"
+# Switches for the Inno Setup installer when it runs as an update: no windows
+# at all (the installer's own plain progress window didn't match NoDiCE's
+# look), close the running NoDiCE, then start it again. NoDiCE's own themed
+# popup says what is happening before it closes.
+SETUP_ARGS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1"
 _API = "https://api.github.com"
 
 # Don't flash a console window when we shell out to git on Windows.
