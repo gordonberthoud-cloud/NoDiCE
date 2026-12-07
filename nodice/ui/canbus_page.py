@@ -126,9 +126,7 @@ class CanBusPage(ctk.CTkFrame):
         if app.busy:
             app._status("Busy -- wait for the current action to finish.")
             return
-        if app._connected:
-            messagebox.showinfo("Logger is connected", parent=self,
-                                message="The Logger is using the adapter right now.\n\nDisconnect it first.")
+        if app._connected and not app.release_logger(self):
             return
         device = app.selected_device()
         if device is None:

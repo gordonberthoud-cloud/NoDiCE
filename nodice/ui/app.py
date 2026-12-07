@@ -1307,11 +1307,8 @@ class NoDiceApp(ctk.CTk):
             return False
         if car and not self._platform_ok():
             return False
-        if self._connected:
+        if self._connected and not self.release_logger(self):
             # The Logger holds the adapter open; a second open fails instantly.
-            messagebox.showinfo("Logger is connected", parent=self,
-                                message="The Logger is using the adapter right now.\n\n"
-                                        "Disconnect it on the Logger page, then try again.")
             return False
         self._count_use()
         self.busy = True
@@ -2538,6 +2535,34 @@ class NoDiceApp(ctk.CTk):
         self._logger_session = None
         self._update_log_status()
         self._update_awake()
+
+    # How long to wait for the Logger's worker to let go of the adapter.
+    LOGGER_RELEASE_S = 5.0
+
+    def release_logger(self, parent=None):
+        """The Logger holds the adapter. Offer to disconnect it right here.
+        Returns True once it's disconnected (the caller then carries on with
+        what was clicked), False if the user kept it connected."""
+        if not self._connected:
+            return True
+        msg = "The Logger is connected and using the adapter.\n\nWould you like to disconnect the logger?"
+        if self._recording:
+            msg += ("\n\nRecording stops; what's recorded so far is kept until you press Save Log "
+                    "on the Logger page.")
+        if not messagebox.askaction("Logger is connected", parent=parent or self, message=msg,
+                                    action="Disconnect logger"):
+            return False
+        self._logger_disconnected()
+        thread = self._logger_thread
+        if thread is not None and thread.is_alive():
+            self._status("Disconnecting the logger…")
+            self.update_idletasks()
+            thread.join(self.LOGGER_RELEASE_S)
+            if thread.is_alive():
+                self._status("The logger is still letting go of the adapter. Try again in a moment.")
+                return False
+        self._log(self.live_log, "Disconnected (to free the adapter).")
+        return True
 
     def _toggle_connection(self):
         if self._connected:
