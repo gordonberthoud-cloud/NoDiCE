@@ -126,12 +126,14 @@ def protocol(platform):
 
 # D2 modules that answer trouble-code requests, per platform. Each entry is
 # (address, label, bus) with bus "hs" (engine, 500k/250k) or "ms" (body, 125k).
-# Addresses are the old tool's D2ECUType values. A module that isn't fitted
+# Addresses are the old tool's D2ECUType values; buses are from its data.yaml
+# ("P1x (D2) - Elsys 1"): DEM 0x1A, CEM 0x50 and ECM 0x7A sit on CAN HS, while
+# SRS 0x58, CCM 0x29 and DIM 0x51 sit on CAN MS. A module that isn't fitted
 # just doesn't answer -- the read reports that plainly rather than failing.
 _P1_DTC_MODULES = [
     (0x7A, "Engine (ECM)", "hs"),
-    (0x1A, "AWD / Haldex (DEM)", "ms"),
-    (0x50, "Central electronics (CEM)", "ms"),
+    (0x1A, "AWD / Haldex (DEM)", "hs"),
+    (0x50, "Central electronics (CEM)", "hs"),
     (0x58, "Airbag (SRS)", "ms"),
     (0x29, "Climate (CCM)", "ms"),
     (0x51, "Dashboard (DIM)", "ms"),

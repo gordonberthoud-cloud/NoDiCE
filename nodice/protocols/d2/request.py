@@ -37,13 +37,21 @@ def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay
         if send_delay_ms > 0:
             time.sleep(send_delay_ms / 1000.0)
 
+    # One overall time limit, restarted only by a frame that belongs to our
+    # answer. On a busy bus (the body bus, or a module that isn't there) other
+    # modules' chatter arrives all the time; waiting "timeout per frame" and
+    # skipping those frames meant the wait never ended (DTC page stuck on DEM).
+    deadline = time.monotonic() + timeout_ms / 1000.0
     first = True
     in_series = False
     rest_request_size = len(request_id) - 1
     result = bytearray()
 
     while True:
-        resp = channel.receive_one(timeout_ms)
+        left_ms = int((deadline - time.monotonic()) * 1000)
+        if left_ms <= 0:
+            raise RuntimeError("Failed to receive D2 response (timeout)")
+        resp = channel.receive_one(left_ms)
         if resp is None:
             raise RuntimeError("Failed to receive D2 response (timeout)")
         data = resp.data
@@ -63,9 +71,11 @@ def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay
             in_series = not (data[0] & 0x40)
             first = False
             offset += rest_request_size
+            deadline = time.monotonic() + timeout_ms / 1000.0
         elif in_series:
             offset = 1
             header = data[0]
+            deadline = time.monotonic() + timeout_ms / 1000.0
             if header & 0x40:
                 if header < 0x48:
                     raise D2Error("Wrong data length in series")
