@@ -68,8 +68,10 @@ HS_BAUDRATE = None
 class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
 
-    def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False, recorder=None):
+    def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False, recorder=None,
+                 ms_pass_all=False):
         self.device = device
+        self.ms_pass_all = ms_pass_all
         self.recorder = recorder
         self.pins = pins
         self.pass_all = pass_all
@@ -101,7 +103,7 @@ class D2Connection:
                 self.ms_error = "HS is already using pins 3+11"
             else:
                 try:
-                    self._ms_channel, self.ms = p1.open_ms_channel(self._lib)
+                    self._ms_channel, self.ms = p1.open_ms_channel(self._lib, pass_all=self.ms_pass_all)
                 except Exception as exc:  # best effort, like the old tool
                     self.ms_error = str(exc)
         if self.recorder is not None:
@@ -331,25 +333,132 @@ def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Set Clock button: set the dashboard clock to this PC's time.
 
     The old tool only ever set the clock at the very end of a flash, right
-    after waking the buses (WakeUpFinish -> SetDIMTime). A cold DIM that hasn't
-    just been woken can ignore the time message, so we do the same here: wake
+    after waking the buses (WakeUpFinish -> SetDIMTime). We do the same: wake
     every bus first, then send the time to the DIM on the 125k MS bus.
 
-    Every frame is recorded to a CAN traffic log (Settings -> CAN traffic logs)
-    so a run that still doesn't move the clock can be inspected.
+    The first on-car run (v0.5.3) sent the right bytes but the clock didn't
+    move, and the CAN log only had our own frames: nothing ever listened. So
+    this now also LISTENS on the MS bus (every frame, no filter) and records
+    it all to the CAN traffic log, and tells you plainly:
+      * whether the MS bus is alive at all (other modules' chatter heard),
+      * whether the DIM answers a harmless identification read (B9 F0),
+      * what the DIM says to the time message (accepted / refused / silent).
+    That answers "is our MS channel deaf/one-way, or is the DIM ignoring it?".
+    Returns that diagnosis as a dict (also handy for tests).
     """
     on_status = on_status or (lambda m: None)
     rec = _new_recorder("set-clock")
-    with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+    try:
+        return _set_clock(device, pins, on_status, rec)
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()       # safe twice; the first run's log was never closed
+
+
+def _set_clock(device, pins, on_status, rec):
+    status = noting(rec, on_status)
+    with D2Connection(device, pins, with_ms=True, recorder=rec, ms_pass_all=True) as conn:
         if conn.ms is None:
             raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
+        diag = {}
+
+        status("Listening to the MS (body) bus for a moment...")
+        before = _ms_listen(conn.ms, MS_LISTEN_S)
+        diag["chatter_before_wake"] = len(before)
+
         try:
             d2.bootloader.wake_up(conn.buses)
-            on_status("Woke the buses (HS + MS); sending the time to the dashboard...")
+            status("Woke the buses (HS + MS).")
         except Exception as exc:  # noqa: BLE001 - keep going; the time send is what matters
-            on_status(f"(Couldn't send the wakeup first: {exc}; sending the time anyway...)")
-        if not set_dim_clock(conn, on_status):
-            raise RuntimeError("Couldn't set the dashboard clock: " + _no_ms_reason(conn))
+            status(f"(Couldn't send the wakeup first: {exc}; carrying on...)")
+        after = _ms_listen(conn.ms, CLOCK_SETTLE_S)
+        diag["chatter_after_wake"] = len(after)
+        diag["ids_heard"] = len({f.can_id for f in before + after})
+
+        status("Asking the dashboard (DIM) to identify itself (read-only)...")
+        conn.ms.send_many(d2.messages.encode_request(d2.messages.ECU.DIM, [0xB9, 0xF0]))
+        diag["dim_ident"] = _dim_reply(_ms_listen(conn.ms, DIM_REPLY_S), 0xB9)
+
+        status("Sending the time to the dashboard...")
+        replies = []
+        now = time.localtime()
+        for i in range(CLOCK_REPEATS):
+            now = time.localtime()
+            conn.ms.send_many(d2.messages.set_dim_time(now.tm_hour, now.tm_min))
+            replies.append(_dim_reply(_ms_listen(conn.ms, max(CLOCK_GAP_S, DIM_REPLY_S)), 0xB0))
+        diag["time_replies"] = replies
+        diag["time"] = f"{now.tm_hour:02d}:{now.tm_min:02d}"
+
+        for line in _clock_report(diag):
+            status(line)
+        return diag
+
+
+# Set clock diagnosis: how long to listen, and how a D2 reply is recognised.
+MS_LISTEN_S = 1.0
+DIM_REPLY_S = 0.5
+DIM_TX_ID = 0x000FFFFE     # the D2 request id we send on; never a module's reply
+
+
+def _ms_listen(ch, seconds):
+    """Read (and, through the recorder, log) every MS frame for `seconds`."""
+    out = []
+    deadline = time.monotonic() + seconds
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        out.extend(ch.receive(max_frames=64, timeout_ms=max(1, int(min(left, 0.1) * 1000))))
+    return out
+
+
+def _dim_reply(frames, service):
+    """Classify what the DIM (0x51) said to `service` among `frames`.
+
+    A D2 reply's first frame has bit 0x80 set in byte 0, the module address in
+    byte 1, and service + 0x40 (or 0x7F then the service, for a refusal) after
+    it. Returns ("ok", hex) / ("refused", hex) / ("silent", "").
+    """
+    for f in frames:
+        d = bytes(f.data)
+        if len(d) < 3 or not d[0] & 0x80 or d[1] != d2.messages.ECU.DIM or f.can_id == DIM_TX_ID:
+            continue
+        text = f"{f.can_id:08X}: " + " ".join(f"{b:02X}" for b in d)
+        if d[2] == (service + 0x40) & 0xFF:
+            return ("ok", text)
+        if d[2] == 0x7F and len(d) >= 4 and d[3] == service:
+            return ("refused", text)
+    return ("silent", "")
+
+
+def _clock_report(diag):
+    """Plain-English summary of a Set clock run, one line each."""
+    lines = []
+    heard = diag["chatter_before_wake"] + diag["chatter_after_wake"]
+    if heard:
+        lines.append(f"MS bus is alive: heard {heard} frames from {diag['ids_heard']} different CAN ids.")
+    else:
+        lines.append("MS bus: heard NOTHING from any other module (not even normal chatter). "
+                     "With the key on that usually means our MS channel isn't receiving "
+                     "(adapter pins 3+11 / 125k), so the DIM probably never got the time either.")
+    kind, text = diag["dim_ident"]
+    lines.append({"ok": f"DIM answered the identification read: {text}",
+                  "refused": f"DIM refused the identification read: {text}",
+                  "silent": "DIM did not answer the identification read."}[kind])
+    answers = [r for r in diag["time_replies"] if r[0] != "silent"]
+    if not answers:
+        lines.append(f"Sent {diag['time']} to the dashboard; the DIM gave NO reply to it.")
+    elif any(r[0] == "ok" for r in answers):
+        lines.append(f"Sent {diag['time']}; the DIM ACCEPTED it: "
+                     + next(r[1] for r in answers if r[0] == "ok"))
+    else:
+        lines.append(f"Sent {diag['time']}; the DIM REFUSED it: " + answers[0][1])
+    lines.append("Check the dashboard clock. The full CAN log is in Settings > CAN traffic logs.")
+    return lines
 
 
 # Dashboard (DIM) display settings. EXPERIMENTAL -- the command bytes come from
@@ -371,6 +480,14 @@ def dim_action(device, pins, action, on_status=None):
     on_status = on_status or (lambda m: None)
     frames_fn, what = _DIM_ACTIONS[action]
     rec = _new_recorder("dim-" + action)
+    try:
+        _dim_action(device, pins, frames_fn, what, on_status, rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
+def _dim_action(device, pins, frames_fn, what, on_status, rec):
     with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
         if conn.ms is None:
             raise RuntimeError("Couldn't reach the dashboard: " + _no_ms_reason(conn))

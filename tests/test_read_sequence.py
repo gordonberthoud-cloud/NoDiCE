@@ -145,6 +145,16 @@ class MsBus(unittest.TestCase):
                                                  (c.BIT_SAMPLE_POINT, 68)]))
         self.assertEqual([e[1] for e in log if e[0] == "filter"], [[0, 0, 0, 1], [0, 0, 7, 0]])
 
+    def test_ms_pass_all_for_set_clock(self):
+        log = []
+
+        class Lib:
+            def connect(self, proto, flags, baud):
+                return _Ch(log)
+
+        p1.open_ms_channel(Lib(), pass_all=True)
+        self.assertEqual([e[1] for e in log if e[0] == "filter"], [[0, 0, 0, 0]])
+
     def test_ms_skipped_when_hs_uses_its_pins(self):
         self.assertFalse(p1.ms_bus_possible(p1.PINS_3_11))
         self.assertTrue(p1.ms_bus_possible(None))

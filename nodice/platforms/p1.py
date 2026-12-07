@@ -113,8 +113,12 @@ MS_BIT_SAMPLE_POINT = 68
 MS_PINS = PINS_3_11
 
 
-def open_ms_channel(library):
-    """Connect the 125k MS bus; returns (channel, CanChannel)."""
+def open_ms_channel(library, pass_all=False):
+    """Connect the 125k MS bus; returns (channel, CanChannel).
+
+    `pass_all=True` lets every frame on the bus through (used by Set clock so
+    its CAN log shows whether the body bus is alive and what the DIM answers);
+    otherwise the old tool's two pass filters are used."""
     channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, MS_BAUDRATE)
     channel.set_config([(c.J1962_PINS, MS_PINS)])
     channel.set_config([
@@ -122,8 +126,11 @@ def open_ms_channel(library):
         (c.LOOPBACK, 0),
         (c.BIT_SAMPLE_POINT, MS_BIT_SAMPLE_POINT),
     ])
-    channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
-    channel.start_pass_filter([0x00, 0x00, 0x07, 0x00], [0x00, 0x00, 0x07, 0x00])
+    if pass_all:
+        channel.start_pass_filter([0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00])
+    else:
+        channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
+        channel.start_pass_filter([0x00, 0x00, 0x07, 0x00], [0x00, 0x00, 0x07, 0x00])
     channel.clear_rx_buffer()
     return channel, J2534CanChannel(channel)
 
