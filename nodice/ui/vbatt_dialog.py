@@ -17,6 +17,7 @@ import customtkinter as ctk
 from .. import vbatt
 from . import theme
 from .icon import apply_popup_icon
+from . import placement
 
 INFO, PRESTART, DURING = "info", "prestart", "during"
 
@@ -75,11 +76,7 @@ class VoltageDialog(ctk.CTkToplevel):
 
     def _center_on(self, parent):
         try:
-            self.update_idletasks()
-            x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
-            y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 3
-            self.geometry(f"+{max(0, x)}+{max(0, y)}")
-            self.lift()
+            placement.place(self, parent, "voltage")
         except tk.TclError:
             pass
 

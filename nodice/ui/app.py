@@ -46,6 +46,7 @@ from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
+from ..logging_params import clash, clash_text
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
@@ -2259,6 +2260,10 @@ class NoDiceApp(ctk.CTk):
             return
         prm = ParamDialog(self, title="Add Parameter").show()
         if prm:
+            old = clash(prm, self.params)
+            if old is not None:
+                messagebox.showwarning("Already logged", parent=self, message=clash_text(prm, old))
+                return
             self.params.append(prm); self._refill_tree()
 
     def _add_from_a2l(self):
@@ -2266,7 +2271,7 @@ class NoDiceApp(ctk.CTk):
             return
         if getattr(self, "_a2l_state", None) is None or self._a2l_state.platform != self.selected_platform():
             self._a2l_state = A2LState(self.selected_platform())
-        picked = A2LPicker(self, self._a2l_state).show()
+        picked = A2LPicker(self, self._a2l_state, existing=self.params).show()
         if picked:
             self.params.extend(picked); self._refill_tree()
             self._status(f"Added {len(picked)} parameter(s) from the A2L.")
@@ -2406,6 +2411,10 @@ class NoDiceApp(ctk.CTk):
             return
         prm = ParamDialog(self, param=self.params[idx], title="Edit Parameter").show()
         if prm:
+            old = clash(prm, [p for i, p in enumerate(self.params) if i != idx])
+            if old is not None:
+                messagebox.showwarning("Already logged", parent=self, message=clash_text(prm, old))
+                return
             self.params[idx] = prm; self._refill_tree()
 
     def _remove_param(self):

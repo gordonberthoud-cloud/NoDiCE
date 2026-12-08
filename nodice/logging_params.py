@@ -52,6 +52,32 @@ class LogParameter:
         return value * self.factor + self.offset
 
 
+def clash(new, existing):
+    """The parameter in `existing` that reads the same RAM as `new`, or None.
+
+    Two parameters clash when their byte ranges overlap. The one exception
+    (Gordon, 2026-12-08) is single-bit flags: several flags may share an
+    address as long as each reads different bits: same address and size, both
+    have a bitmask, and the masks don't overlap.
+    """
+    lo, hi = new.addr, new.addr + max(1, new.size)
+    for old in existing:
+        if old is new:
+            continue
+        if not (old.addr < hi and lo < old.addr + max(1, old.size)):
+            continue
+        if (new.addr == old.addr and max(1, new.size) == max(1, old.size)
+                and new.bitmask and old.bitmask and not (new.bitmask & old.bitmask)):
+            continue
+        return old
+    return None
+
+
+def clash_text(new, old):
+    return (f"{new.name} reads the same RAM as {old.name} (0x{old.addr:06X}), which is already in "
+            "the list. Each address can only be logged once (except bit flags on different bits).")
+
+
 def _to_int(text, default=0):
     text = (text or "").strip()
     if not text:

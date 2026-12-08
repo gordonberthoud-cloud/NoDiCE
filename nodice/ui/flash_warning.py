@@ -4,6 +4,7 @@ import customtkinter as ctk
 
 from . import theme
 from .icon import apply_popup_icon
+from . import placement
 
 MESSAGE = ("Flashing failures can happen. It is recommended to have a recovery method "
            "and in the very least a backup read before flashing.")
@@ -44,6 +45,7 @@ class FlashWarningDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "flash_warning")
         self.grab_set()
         self.wait_window()
         return self.choice, bool(self.dont_show.get())

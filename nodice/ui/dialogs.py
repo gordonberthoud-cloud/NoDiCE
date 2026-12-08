@@ -14,7 +14,7 @@ value (the last button), so a dismissed dialog never reads as a "yes".
 
 import customtkinter as ctk
 
-from . import theme
+from . import placement, theme
 
 
 def _run(parent, title, message, buttons, default_index):
@@ -64,11 +64,11 @@ def _run(parent, title, message, buttons, default_index):
     if parent is not None:
         try:
             top.transient(parent)
-            x = parent.winfo_rootx() + (parent.winfo_width() - top.winfo_width()) // 2
-            y = parent.winfo_rooty() + (parent.winfo_height() - top.winfo_height()) // 3
-            top.geometry(f"+{max(0, x)}+{max(0, y)}")
         except Exception:
             pass
+    # In front of the main window the first time; after that where it was last
+    # closed (if that monitor is still connected).
+    placement.place(top, parent, "message", third=True)
     try:
         top.grab_set()
     except Exception:

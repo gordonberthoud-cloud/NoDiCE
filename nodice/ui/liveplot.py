@@ -16,7 +16,7 @@ import customtkinter as ctk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from . import theme
+from . import placement, theme
 from .theme import PLOT_COLORS, TREE_BG
 
 
@@ -379,6 +379,7 @@ class AxisRangeDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Cancel", width=70, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="left")
         self.bind("<Return>", lambda _e: self._ok())
         self.bind("<Escape>", lambda _e: self.destroy())
+        placement.place(self, parent, "axis_range")
         self.after(50, lambda: (self.lift(), self._max.focus_set()))
 
     def _auto(self):

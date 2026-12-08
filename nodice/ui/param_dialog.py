@@ -3,6 +3,7 @@
 import customtkinter as ctk
 
 from .icon import apply_popup_icon
+from . import placement
 
 from ..logging_params import LogParameter
 
@@ -96,6 +97,7 @@ class ParamDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "param")
         self.grab_set()
         self.wait_window()
         return self.result
