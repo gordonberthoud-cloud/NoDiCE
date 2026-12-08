@@ -11,6 +11,7 @@ import webbrowser
 import customtkinter as ctk
 
 from .icon import apply_popup_icon
+from . import placement
 
 NEW_KEY_URL = "https://github.com/settings/personal-access-tokens/new"
 
@@ -74,6 +75,7 @@ class GitHubKeyDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "github_key")
         self.grab_set()
         self._entry.focus_set()
         self.wait_window()

@@ -10,6 +10,7 @@ from .treeutil import enable_autosize
 from ..can import traffic
 from ..paths import can_log_dir, open_in_explorer
 from .icon import apply_popup_icon
+from . import placement
 
 SHOW_LINES = 3000
 EMPTY_TEXT = ("No CAN traffic logs yet. Each Read and Flash records every frame it sends and "
@@ -63,6 +64,7 @@ class CanLogDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="↻  Refresh", width=100, command=self._load).pack(side="left", padx=6)
         ctk.CTkButton(row, text="Close", width=90, fg_color=("gray55", "gray40"), command=self.destroy).pack(side="right")
         self._load()
+        placement.place(self, parent, "can_logs")
         self.after(50, self.lift)
 
     def _selected(self):

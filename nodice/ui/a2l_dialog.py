@@ -19,12 +19,14 @@ from .. import autoport, share, xref
 from ..platforms import registry as platforms
 from ..paths import xref_cache_dir
 from ..xref import parse_proven
+from ..logging_params import clash
 from .treeutil import enable_autosize
 from .icon import apply_popup_icon
+from . import placement
 
-COLS = ("name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
-HDRS = ("Name", "A2L address", "Size", "Signed", "Factor", "Offset", "Unit", "Description")
-WIDTHS = (170, 95, 45, 55, 95, 65, 70, 520)
+COLS = ("logged", "name", "addr", "size", "signed", "factor", "offset", "unit", "desc")
+HDRS = ("In logger", "Name", "A2L address", "Size", "Signed", "Factor", "Offset", "Unit", "Description")
+WIDTHS = (75, 170, 95, 45, 55, 95, 65, 70, 520)
 BUILTIN = autoport.BUILTIN_A2L_NAME
 
 INPUT_HINT = re.compile(r"analog|analogue|\bCAN\b", re.I)
@@ -56,6 +58,7 @@ class ProvenDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "a2l_proven")
         self.grab_set()
         self.wait_window()
         return self._text
@@ -111,6 +114,7 @@ class ArrayDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "a2l_array")
         self.grab_set()
         self.wait_window()
         return self.result
@@ -149,6 +153,7 @@ class ShareDialog(ctk.CTkToplevel):
         self.destroy()
 
     def show(self):
+        placement.place(self, self.master, "a2l_share")
         self.grab_set()
         self.wait_window()
         return self.choice, bool(self._remember.get())
@@ -272,10 +277,11 @@ class A2LState:
 class A2LPicker(ctk.CTkToplevel):
     """Call .show() -> list of LogParameter to add (may be empty)."""
 
-    def __init__(self, parent, state):
+    def __init__(self, parent, state, existing=()):
         super().__init__(parent)
         apply_popup_icon(self)
         self.title(f"Add parameters from an A2L  ({state.platform})")
+        self._existing = list(existing)   # parameters already in the Logger
         self.geometry("1180x720")
         self._st = state
         self.result = []
@@ -545,11 +551,23 @@ class A2LPicker(ctk.CTkToplevel):
         self._shown = self._st.a2l.search(self._q.get(), limit=500)
         for i, m in enumerate(self._shown):
             self.tree.insert("", "end", iid=str(i), values=(
+                "✓ yes" if self._in_logger(m) else "",
                 m.name + (f"  [×{m.array_size}]" if m.array_size > 1 else ""), f"0x{m.address:06X}", m.size, "yes" if m.signed else "no",
                 f"{m.factor:.7g}" if m.scaled else "raw", f"{m.offset:.6g}", m.unit, m.description))
         total = len(self._st.a2l.measurements)
         self._count_lbl.configure(text=f"{len(self._shown)} shown of {total:,}"
                                        + (" (first 500, type more to narrow)" if len(self._shown) == 500 else ""))
+
+    def _in_logger(self, m):
+        """Is this label (or any element of it) already in the Logger list?"""
+        for p in self._existing + self.result:
+            if p.name == m.name or p.name.startswith(m.name + "["):
+                return True
+            if m.address is not None and p.source_addr is not None and \
+                    m.address <= p.source_addr < m.address + m.size * max(1, m.array_size) and \
+                    (not (p.bitmask and m.bitmask) or p.bitmask & m.bitmask):
+                return True
+        return False
 
     # -- add ----------------------------------------------------------------------
     def _add(self, picks=None):
@@ -568,7 +586,7 @@ class A2LPicker(ctk.CTkToplevel):
         if engine is not None and not engine.prepared:
             self._prepare(picks)
             return
-        added, missed = [], []
+        added, missed, dupes = [], [], []
         items = []
         for m in picks:
             if m.array_size > 1:
@@ -590,11 +608,20 @@ class A2LPicker(ctk.CTkToplevel):
                 if prm.match in ("high", "medium") and INPUT_HINT.search(m.description or ""):
                     prm.description += " [sensor/CAN input: the wiring can differ between cars, check it]"
                 prm.description = (prm.description + " " if prm.description else "") + f"[found: {res['how']}]"
+            old = clash(prm, self._existing + self.result + added)
+            if old is not None:
+                dupes.append(f"{prm.name} (same RAM as {old.name})")
+                continue
             added.append(prm)
         self.result += added
         text = f"Added {len(added)} parameter(s)."
+        if dupes:
+            text += (" Already logged, not added again: " + ", ".join(dupes[:6])
+                     + ("…" if len(dupes) > 6 else ""))
         if engine is not None:
             text += " Addresses were found in your binary."
+        if added or dupes:
+            self._search()                         # refresh the "In logger" column
         if missed:
             text += " Not added (not found): " + ", ".join(missed[:6]) + ("…" if len(missed) > 6 else "")
         self._busy(text)
@@ -661,6 +688,7 @@ class A2LPicker(ctk.CTkToplevel):
         share.upload_in_background(os.path.basename(s.target_path), s.target_data, results)
 
     def show(self):
+        placement.place(self, self.master, "a2l_picker")
         self.grab_set()
         self.wait_window()
         return self.result

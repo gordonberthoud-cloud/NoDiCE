@@ -7,6 +7,7 @@ import customtkinter as ctk
 from . import dialogs as messagebox
 from ..paths import open_in_explorer
 from .icon import apply_popup_icon
+from . import placement
 
 EMPTY_TEXT = "No errors logged yet. When something fails, the details are saved here."
 
@@ -37,6 +38,7 @@ class ErrorLogDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Close", width=90, fg_color=("gray55", "gray40"),
                       command=self.destroy).pack(side="right")
         self._load()
+        placement.place(self, parent, "error_log")
         self.after(50, self.lift)
 
     def _read(self):
