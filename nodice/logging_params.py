@@ -32,9 +32,28 @@ class LogParameter:
     source_addr: int = None      # address in the A2L it came from (None: typed in by hand)
     match: str = ""              # "manual" (typed in), "as A2L", or how sure the cross-reference is
     edited: frozenset = frozenset()   # properties you changed by hand (Edit): the A2L never overrides these
+    display_unit: str = ""       # "Show as": unit the Logger shows/logs this in ("" = its own unit)
+
+    @property
+    def shown_unit(self):
+        """The unit values are shown and logged in (display_unit, else unit)."""
+        from .units import targets
+        if self.display_unit and self.display_unit in targets(self.unit, self.name):
+            return self.display_unit
+        return self.unit
 
     def format_value(self, raw):
-        """Convert a raw integer (as read from the ECU) to the real value."""
+        """Convert a raw integer (as read from the ECU) to the value shown in
+        the Logger: the real value, in the "Show as" unit if one is picked."""
+        value = self.native_value(raw)
+        if self.display_unit:
+            from .units import convert
+            value = convert(value, self.unit, self.display_unit, self.name)
+        return value
+
+    def native_value(self, raw):
+        """Convert a raw integer (as read from the ECU) to the real value, in
+        the label's own (A2L) unit."""
         if self.data_type == "float":
             value = struct.unpack("<f", struct.pack("<I", raw & 0xFFFFFFFF))[0]
         else:
@@ -101,7 +120,7 @@ def _to_float(text, default=0.0):
 
 CSV_COLUMNS = ["Name", "Address", "Size", "DataType", "Bitmask", "Unit",
                "Signed", "I", "Factor", "Offset", "Comment", "SourceAddress", "Match",
-               "Edited", "PlotLayout"]
+               "Edited", "DisplayUnit", "PlotLayout"]
 
 # Properties the A2L defines; Edited lists the ones you changed yourself.
 A2L_FIELDS = ("size", "is_signed", "data_type", "bitmask", "factor", "offset", "unit")
@@ -129,7 +148,7 @@ def save_parameters(path, params, plot_layout=None):
                 1 if p.is_signed else 0, 1 if p.is_inverse else 0,
                 p.factor, p.offset, p.description,
                 f"0x{p.source_addr:X}" if p.source_addr is not None else "", p.match,
-                ";".join(sorted(p.edited)), layout,
+                ";".join(sorted(p.edited)), p.display_unit, layout,
             ])
 
 
@@ -190,6 +209,7 @@ def load_parameters(path):
                     match=(row.get("Match") or "").strip(),
                     edited=frozenset(f for f in (row.get("Edited") or "").replace(",", ";").split(";")
                                      if f.strip() in A2L_FIELDS),
+                    display_unit=(row.get("DisplayUnit") or "").strip(),
                 )
             )
     return params

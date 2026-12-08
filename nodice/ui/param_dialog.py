@@ -27,7 +27,7 @@ class ParamDialog(ctk.CTkToplevel):
         super().__init__(parent)
         apply_popup_icon(self)
         self.title(title)
-        self.geometry("420x520")
+        self.geometry("420x560")
         self.result = None
         self._param = param
         self._entries = {}
@@ -46,6 +46,16 @@ class ParamDialog(ctk.CTkToplevel):
             self._entries[key] = (entry, kind)
             row += 1
 
+        # "Show as": the unit the Logger shows and logs this label in.
+        ctk.CTkLabel(self, text="Show as").grid(row=row, column=0, sticky="w", padx=12, pady=6)
+        self._show_var = ctk.StringVar()
+        self._show_menu = ctk.CTkOptionMenu(self, variable=self._show_var, values=["-"], width=240)
+        self._show_menu.grid(row=row, column=1, padx=12, pady=6); row += 1
+        self._show_opts = []
+        self._refresh_show_as(src.display_unit)
+        for key in ("unit", "name"):
+            self._entries[key][0].bind("<KeyRelease>", lambda _e: self._refresh_show_as(), add="+")
+
         self._float_var = ctk.BooleanVar(value=(src.data_type == "float"))
         ctk.CTkCheckBox(self, text="IEEE float value", variable=self._float_var).grid(
             row=row, column=1, sticky="w", padx=12, pady=4); row += 1
@@ -61,6 +71,29 @@ class ParamDialog(ctk.CTkToplevel):
         ctk.CTkButton(btns, text="OK", width=90, command=self._ok).pack(side="left", padx=6)
         ctk.CTkButton(btns, text="Cancel", width=90, fg_color=("gray55", "gray40"),
                       command=self.destroy).pack(side="left", padx=6)
+
+    def _refresh_show_as(self, keep=None):
+        """Fill the Show-as list from the Unit (and Name: lambda) typed in."""
+        from ..units import targets
+        if keep is None:
+            keep = self._picked_unit()
+        unit = self._entries["unit"][0].get()
+        name = self._entries["name"][0].get()
+        opts = targets(unit, name)
+        self._show_opts = opts
+        if not opts:
+            labels = [f"{unit.strip() or 'no unit'} (nothing to convert to)"]
+            self._show_menu.configure(values=labels, state="disabled")
+            self._show_var.set(labels[0])
+            return
+        labels = [f"{opts[0]} (A2L unit)"] + opts[1:]
+        self._show_menu.configure(values=labels, state="normal")
+        self._show_var.set(keep if keep in opts[1:] else labels[0])
+
+    def _picked_unit(self):
+        """"" for the label's own unit, else the picked display unit."""
+        v = self._show_var.get() if hasattr(self, "_show_var") else ""
+        return v if v in self._show_opts[1:] else ""
 
     def _ok(self):
         try:
@@ -89,6 +122,7 @@ class ParamDialog(ctk.CTkToplevel):
             enabled=(self._param.enabled if self._param else True),
             source_addr=self._param.source_addr if self._param else None,
             match=self._param.match if self._param else "",
+            display_unit=self._picked_unit(),
         )
         if self._param:
             # Remember which A2L-defined properties you changed: the A2L check

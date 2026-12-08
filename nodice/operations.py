@@ -917,7 +917,7 @@ class LoggerSession:
         """Gordon's datalog format (his reference file, 2026-12-08):
         "Time (s)", then "name (unit)" per parameter -- just "name" when it
         has no unit (flags, raw addresses). No trailing comma."""
-        return ["Time (s)"] + [f"{p.name} ({p.unit})" if p.unit.strip() else p.name
+        return ["Time (s)"] + [f"{p.name} ({p.shown_unit})" if p.shown_unit.strip() else p.name
                                for p in self.parameters]
 
     @staticmethod

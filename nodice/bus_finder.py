@@ -28,6 +28,16 @@ So round 2 adds:
      MS-CAN tools use), pass-all
 and for every pin-switched way, reads the pin setting back (GET_CONFIG) and
 shows the first frames' bytes, so real traffic and noise can be told apart.
+
+Round 3 (v0.5.12): the 2026-12-08 Sleep test proved what we SEND on the body
+bus reaches the car (the dash went dark), so the pins do switch for sending
+and only listening fails. Round 3 adds LISTEN-ONLY ways (nothing is sent on
+them, not even the wakeup):
+ 10. J2534-2 CAN_CH1 at 125k (the adapter's own second CAN channel, no pin
+     setting), and the same with pins 3+11 set
+ 11. ISO15765_CH1 at 125k
+ 12. pins 3+11 at 125k with the bit timing left to the adapter AND both id
+     kinds accepted, opened with the pins set before anything else
 """
 
 import time
@@ -92,6 +102,23 @@ def _ps_at(proto, pins, baud, flags=c.CAN_29BIT_ID):
     return opener
 
 
+def _ch1(proto, pins=None):
+    def opener(lib):
+        ch = lib.connect(proto, CAN_ID_BOTH, p1.MS_BAUDRATE)
+        if pins is not None:
+            ch.set_config([(c.J1962_PINS, pins)])
+        _pass_all(ch)
+        return ch
+    return opener
+
+
+def _ms_bare_both(lib):
+    ch = lib.connect(c.CAN_PS, CAN_ID_BOTH, p1.MS_BAUDRATE)
+    ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
+    _pass_all(ch)
+    return ch
+
+
 def _ms_physical(lib):
     ch = lib.connect(c.CAN, c.CAN_29BIT_ID | c.PHYSICAL_CHANNEL, p1.MS_BAUDRATE)
     _pass_all(ch)
@@ -130,6 +157,12 @@ def _attempts(pins):
          ms(_ps_at(c.CAN_PS, p1.MS_PINS, 500000)), "MS"),
         ("Pins 11+3 (reversed) at 125k", ms(_ps_at(c.CAN_PS, 0x0B03, p1.MS_BAUDRATE)), "MS"),
         ("ISO15765_PS on pins 3+11 at 125k", ms(_ps_at(c.ISO15765_PS, p1.MS_PINS, p1.MS_BAUDRATE)), "MS"),
+        # Round 3: listen only (nothing sent).
+        ("Second CAN channel (CAN_CH1) at 125k, listen only", ms(_ch1(c.CAN_CH1)), "MS", False),
+        ("CAN_CH1 + pins 3+11 at 125k, listen only", ms(_ch1(c.CAN_CH1, p1.MS_PINS)), "MS", False),
+        ("ISO15765_CH1 at 125k, listen only", ms(_ch1(c.ISO15765_CH1)), "MS", False),
+        ("Pins 3+11 at 125k, adapter's own timing, both id kinds, listen only",
+         ms(_ms_bare_both), "MS", False),
     ]
 
 
@@ -140,7 +173,8 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
     results = []
     lib = j2534.shared.acquire(device.function_library)
     try:
-        for name, opener, bus in _attempts(pins):
+        for name, opener, bus, *opt in _attempts(pins):
+            send = opt[0] if opt else True
             res = {"name": name, "bus": bus}
             if bus == "MS" and not p1.ms_bus_possible(pins):
                 res["error"] = "skipped: CAN pins are set to 3 + 11 (the MS pins)"
@@ -153,7 +187,7 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
             opened = []
             try:
                 ch, opened = opener(lib)
-                if getattr(ch, "protocol_id", None) in (c.CAN_PS, c.ISO15765_PS):
+                if getattr(ch, "protocol_id", None) in (c.CAN_PS, c.ISO15765_PS, c.CAN_CH1, c.ISO15765_CH1):
                     try:
                         res["pins_readback"] = ch.get_config(c.J1962_PINS)
                     except Exception as exc:  # noqa: BLE001 - not every driver answers
@@ -161,12 +195,13 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
                 can = J2534CanChannel(ch)
                 can.clear_rx()
                 before = _listen(can, listen_s, recorder, bus)
-                try:
-                    can.send(WAKE)
-                    if recorder is not None:
-                        recorder.frame("TX", bus, WAKE)
-                except Exception as exc:  # noqa: BLE001 - report, keep listening
-                    res["send_error"] = str(exc)
+                if send:
+                    try:
+                        can.send(WAKE)
+                        if recorder is not None:
+                            recorder.frame("TX", bus, WAKE)
+                    except Exception as exc:  # noqa: BLE001 - report, keep listening
+                        res["send_error"] = str(exc)
                 after = _listen(can, listen_s, recorder, bus)
                 frames = before + after
                 res["frames"] = len(frames)

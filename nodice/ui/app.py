@@ -245,6 +245,7 @@ class NoDiceApp(ctk.CTk):
         self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
         self._nav["pin"] = self._nav_btn(sb, "\U0001f510  PIN", lambda: self._show("pin"))
         self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
+        self._nav["convert"] = self._nav_btn(sb, "\U0001f9ee  Convert", lambda: self._show("convert"))
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
         self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
         self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
@@ -270,6 +271,9 @@ class NoDiceApp(ctk.CTk):
         from .dtc_page import DtcPage
         self.dtc = DtcPage(self._view, self)
         self.frames["dtc"] = self.dtc
+        from .convert_page import ConvertPage
+        self.convert = ConvertPage(self._view, self)
+        self.frames["convert"] = self.convert
         self._build_settings()
 
         # Shared progress + status at the very bottom.
@@ -335,7 +339,7 @@ class NoDiceApp(ctk.CTk):
         return b
 
     # Which capability each sidebar page needs to be visible (None = always).
-    _NAV_ORDER = ["connection", "flasher", "logger", "dtc", "checksum", "pin", "canbus"]
+    _NAV_ORDER = ["connection", "flasher", "logger", "dtc", "checksum", "pin", "canbus", "convert"]
     _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"),
                 "checksum": ("checksum",), "pin": ("pin",)}
 
@@ -1161,6 +1165,7 @@ class NoDiceApp(ctk.CTk):
         tree_frame.grid_rowconfigure(0, weight=1); tree_frame.grid_columnconfigure(0, weight=1)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<Button-3>", self._on_tree_right_click)
         enable_autosize(self.tree)
         self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_tree_drop, add="+")
@@ -1170,12 +1175,14 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkButton(act, text="\U0001f50e  Add from A2L…", width=140, command=self._add_from_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="\U0001f517  Match to A2L…", width=140, command=self._match_to_a2l).pack(side="left", padx=(6, 0))
         ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
+        self._units_btn = ctk.CTkButton(act, text="\U0001f4d0  Units ▾", width=95, command=self._units_menu_btn)
+        self._units_btn.pack(side="left", padx=(0, 6))
         ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
         ctk.CTkButton(act, text="Enable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
         ctk.CTkButton(act, text="Disable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(False)).pack(side="left")
         ctk.CTkButton(act, text="↺  Reset Min/Max", width=125, fg_color=("gray52", "gray35"),
                       hover_color=("gray42", "gray25"), command=self._reset_minmax).pack(side="left", padx=(4, 0))
-        ctk.CTkLabel(act, text="Drag rows to reorder  •  double-click to edit",
+        ctk.CTkLabel(act, text="Double-click to edit  •  right-click for units",
                      text_color=("gray40", "gray55")).pack(side="right", padx=6)
 
     def _build_plot_tab(self, tab):
@@ -2110,7 +2117,7 @@ class NoDiceApp(ctk.CTk):
         q = (self._param_q.get() if hasattr(self, "_param_q") else "").strip().lower()
         if not q:
             return True
-        hay = f"{prm.name} {prm.description} {prm.unit}".lower()
+        hay = f"{prm.name} {prm.description} {prm.unit} {prm.shown_unit}".lower()
         return all(w in hay for w in q.split())
 
     def _draw_toggles(self):
@@ -2183,7 +2190,7 @@ class NoDiceApp(ctk.CTk):
         mmtxt = f"{mm[0]:.2f}/{mm[1]:.2f}" if mm else ""
         return (
             "☑" if prm.enabled else "☐", prm.name,
-            f"{live:.3f}" if isinstance(live, float) else live, mmtxt, prm.unit,
+            f"{live:.3f}" if isinstance(live, float) else live, mmtxt, prm.shown_unit,
             f"0x{prm.addr:X}",
             f"0x{prm.source_addr:X}" if prm.source_addr is not None else "",
             prm.match, prm.size, f"0x{prm.bitmask:X}",
@@ -2295,6 +2302,62 @@ class NoDiceApp(ctk.CTk):
             return "break"                       # quick clicks on the switch just toggle it
         if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
             self._edit_param()
+
+    # -- "Show as" units (Gordon 2026-12-08: tef_w in ms, °C -> °F, lambda -> AFR, Nm -> ft·lb)
+    def _units_menu(self, idx, x, y):
+        from .. import units
+        prm = self.params[idx]
+        opts = units.targets(prm.unit, prm.name)
+        menu = tk.Menu(self, tearoff=0)
+        if not opts:
+            menu.add_command(label=f"No other units for {prm.name} ({prm.unit or 'no unit'})", state="disabled")
+        else:
+            menu.add_command(label=f"Show {prm.name} as:", state="disabled")
+            current = prm.shown_unit if prm.display_unit else opts[0]
+            for i, u in enumerate(opts):
+                label = f"{u}   (A2L unit)" if i == 0 else u
+                menu.add_command(label=("●  " if u == current else "     ") + label,
+                                 command=lambda u=u, i=i: self._set_display_unit(idx, "" if i == 0 else u))
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _on_tree_right_click(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        idx = self._param_index_from_iid(iid)
+        if idx is not None:
+            self._units_menu(idx, event.x_root, event.y_root)
+
+    def _units_menu_btn(self):
+        sel = self.tree.selection()
+        if not sel:
+            self._status("Select a row, then pick the unit to show it in."); return
+        idx = self._param_index_from_iid(sel[0])
+        if idx is not None:
+            b = self._units_btn
+            self._units_menu(idx, b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def _set_display_unit(self, idx, unit):
+        """Show (and log) one label in another unit. Live value, min/max,
+        plots and the datalog all switch; the old min/max and plot trace are
+        cleared because they're in the old unit."""
+        if self._params_locked():
+            return
+        prm = self.params[idx]
+        if prm.display_unit == unit:
+            return
+        prm.display_unit = unit
+        self._minmax.pop(prm.name, None)
+        self._live.pop(prm.name, None)
+        hist = getattr(self, "_plot_history", None)
+        if hist is not None:
+            hist.pop(prm.name, None)
+        self._refill_tree()
+        self._status(f"{prm.name} now shown in {prm.shown_unit or 'its own unit'}. Save the .ecu to keep it.")
 
     def _add_param(self):
         if self._params_locked():
@@ -2460,6 +2523,9 @@ class NoDiceApp(ctk.CTk):
             if old is not None:
                 messagebox.showwarning("Already logged", parent=self, message=clash_text(prm, old))
                 return
+            if prm.display_unit != self.params[idx].display_unit or prm.unit != self.params[idx].unit:
+                self._minmax.pop(prm.name, None)     # old min/max/plot are in the old unit
+                self._plot_history.pop(prm.name, None)
             self.params[idx] = prm; self._refill_tree()
 
     def _remove_param(self):
@@ -2481,7 +2547,7 @@ class NoDiceApp(ctk.CTk):
         key_map = {"name": lambda p: p.name.lower(), "address": lambda p: p.addr,
                    "source": lambda p: p.source_addr if p.source_addr is not None else -1,
                    "match": lambda p: ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "").index(p.match) if p.match in ("low", "layout", "medium", "high", "confirmed", "as A2L", "edited", "manual", "") else 9,
-                   "unit": lambda p: p.unit, "enabled": lambda p: not p.enabled}
+                   "unit": lambda p: p.shown_unit, "enabled": lambda p: not p.enabled}
         key = key_map.get(col)
         if key:
             self.params.sort(key=key); self._refill_tree()
@@ -2520,7 +2586,7 @@ class NoDiceApp(ctk.CTk):
         params = [
             (p.name, p.addr, p.size, p.data_type, p.bitmask, p.unit,
              p.is_signed, p.is_inverse, p.factor, p.offset, p.description,
-             bool(p.enabled), p.source_addr, p.match)
+             bool(p.enabled), p.source_addr, p.match, p.display_unit)
             for p in self.params
         ]
         try:
