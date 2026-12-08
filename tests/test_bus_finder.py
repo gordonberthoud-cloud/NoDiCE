@@ -99,3 +99,46 @@ class BusFinder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SleepTest(unittest.TestCase):
+    def _run(self, which):
+        sent = {"HS": [], "MS": []}
+
+        class Bus:
+            def __init__(self, name):
+                self.name = name
+
+            def send(self, frame, timeout_ms=200):
+                sent[self.name].append(bytes(frame.data[:2]))
+
+        class Conn:
+            def __init__(self, *a, **kw):
+                self.can, self.ms, self.ms_error = Bus("HS"), Bus("MS"), None
+
+            @property
+            def buses(self):
+                return [self.can, self.ms]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *e):
+                return False
+
+        from nodice import operations
+        with mock.patch.object(operations, "D2Connection", Conn):
+            bus_finder.sleep_test(object(), None, which, seconds=0.02)
+        return sent
+
+    def test_body_only_sleeps_only_ms_then_wakes_both(self):
+        sent = self._run("ms")
+        self.assertIn(bytes([0xFF, 0x86]), sent["MS"])
+        self.assertNotIn(bytes([0xFF, 0x86]), sent["HS"])
+        self.assertEqual(sent["HS"], [bytes([0xFF, 0xC8])])
+        self.assertEqual(sent["MS"][-1], bytes([0xFF, 0xC8]))
+
+    def test_engine_only(self):
+        sent = self._run("hs")
+        self.assertNotIn(bytes([0xFF, 0x86]), sent["MS"])
+        self.assertIn(bytes([0xFF, 0x86]), sent["HS"])

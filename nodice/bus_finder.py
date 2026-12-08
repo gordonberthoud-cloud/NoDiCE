@@ -237,3 +237,36 @@ def summary(results):
                 + "\". Send me these lines and I'll switch NoDiCE to that way.")
     return ("RESULT: no way of opening the body bus heard real traffic (at most a few stray frames), while the engine bus did. "
             "The adapter probably isn't reaching OBD pins 3 + 11 at 125k. Send me these lines.")
+
+
+# ---------------------------------------------------------------------------
+# Sleep test: does what we send on ONE bus reach the car?
+#
+# Gordon sees the dashboard go dark during every read/flash. But NoDiCE sends
+# the sleep message (FF 86) on BOTH buses then, and the CEM -- which runs the
+# body network -- sits on the engine (HS) bus, so the dash going dark doesn't
+# show which bus did it. This sends the sleep on ONE bus only, for a few
+# seconds, then wakes both. If the dash goes dark with "body bus only", our MS
+# sending works (and only our MS listening is broken). Opened exactly the way
+# read/flash open it (D2Connection with the MS bus).
+# ---------------------------------------------------------------------------
+
+SLEEP_TEST_S = 6.0
+
+
+def sleep_test(device, pins=p1.PINS_DEFAULT, which="ms", on_status=None, recorder=None,
+               seconds=SLEEP_TEST_S):
+    from .operations import D2Connection          # local: operations imports this module
+    from .protocols.d2 import bootloader
+    on_status = on_status or (lambda m: None)
+    with D2Connection(device, pins, with_ms=True, recorder=recorder) as conn:
+        if which == "ms" and conn.ms is None:
+            raise RuntimeError("Couldn't open the body (MS) bus: " + (conn.ms_error or "unknown reason"))
+        target = conn.ms if which == "ms" else conn.can
+        label = "BODY (MS) bus only" if which == "ms" else "ENGINE (HS) bus only"
+        on_status(f"Sending 'go to sleep' on the {label} for {seconds:.0f} s. "
+                  "Watch the dashboard now...")
+        bootloader.fall_asleep([target], seconds=seconds)
+        on_status("Waking both buses again...")
+        bootloader.wake_up(conn.buses)
+    on_status(f"Done. Did the dashboard go dark while the {label} was told to sleep? Tell me yes or no.")

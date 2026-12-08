@@ -411,6 +411,18 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None):
             rec.close()
 
 
+def sleep_test(device, pins=p1.PINS_DEFAULT, which="ms", on_status=None):
+    """Sleep test button: sleep ONE bus for a few seconds, then wake both."""
+    from . import bus_finder
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("sleep-test-" + which)
+    try:
+        bus_finder.sleep_test(device, pins, which, noting(rec, on_status), recorder=rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 # Set clock diagnosis: how long to listen, and how a D2 reply is recognised.
 MS_LISTEN_S = 1.0
 DIM_REPLY_S = 0.5
