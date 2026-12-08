@@ -3191,9 +3191,19 @@ class NoDiceApp(ctk.CTk):
 
 
 def main():
+    from .. import rescue
+    if "--repair" in sys.argv[1:]:      # Start Menu "Repair NoDiCE": no window needed
+        rescue.run_repair()
+        return
     _set_windows_app_id()
     updater.cleanup_old_exe()   # remove leftover from a previous self-update
-    app = NoDiceApp()
+    try:
+        app = NoDiceApp()
+    except Exception as exc:     # never just vanish: log it and offer a repair
+        rescue.startup_crash(exc)
+        return
+    from . import watchdog
+    watchdog.start(app)          # freeze -> Error Log + reinstall / close / wait
     app.mainloop()
 
 
