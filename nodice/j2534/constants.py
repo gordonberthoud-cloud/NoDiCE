@@ -17,6 +17,9 @@ ISO9141 = 0x03
 ISO14230_PS = 0x00008003
 CAN_PS = 0x00008004
 ISO15765_PS = 0x00008005
+# J2534-2 extra physical channels (the device decides which pins: no J1962_PINS).
+CAN_CH1 = 0x00009000
+ISO15765_CH1 = 0x00009400
 
 # ---- Connect / TxFlags -------------------------------------------------------
 CAN_29BIT_ID = 0x00000100   # use 29-bit (extended) CAN identifiers

@@ -66,7 +66,7 @@ def _run(alive):
 class BusFinder(unittest.TestCase):
     def test_reports_ms_silent_when_only_hs_hears(self):
         res, lines = _run(lambda ch: ch.proto == c.CAN)        # only plain CAN (HS) hears
-        self.assertEqual(len(res), 9)
+        self.assertEqual(len(res), 13)
         self.assertTrue(res[0]["frames"])
         self.assertTrue(any("PHYSICAL_CHANNEL" in ln and "couldn't open" in ln for ln in lines))
         self.assertIn("no way of opening the body bus heard real traffic", lines[-1])
