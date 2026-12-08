@@ -14,6 +14,20 @@ Ways tried (each opened fresh, then closed):
   4. MS alone, accepting 11-bit AND 29-bit ids
   5. MS while HS is also open (how Set clock / read / flash open it)
   6. Plain CAN at 125k with the PHYSICAL_CHANNEL flag (the old tool's first try)
+
+Round 2 (v0.5.7), after Gordon's first run: HS heard 962 frames, MS alone
+heard nothing, "MS with HS open" heard 1 odd frame, and PHYSICAL_CHANNEL heard
+12 frames with random-looking ids in listen-only mode. That pattern fits the
+adapter NOT really switching to pins 3+11: a 125k receiver left on the 500k
+engine pins hears nothing (normal mode) or the odd garbled frame (listen-only).
+So round 2 adds:
+  7. pins 3+11 at 500k: if it hears the SAME ids as the engine bus, the
+     adapter ignored the pin switch (decisive)
+  8. pins 11+3 (reversed order) at 125k
+  9. ISO15765_PS on pins 3+11 at 125k (the pin-switched protocol JLR's own
+     MS-CAN tools use), pass-all
+and for every pin-switched way, reads the pin setting back (GET_CONFIG) and
+shows the first frames' bytes, so real traffic and noise can be told apart.
 """
 
 import time
@@ -68,6 +82,16 @@ def _ms_both_ids(lib):
     return ch
 
 
+def _ps_at(proto, pins, baud, flags=c.CAN_29BIT_ID):
+    def opener(lib):
+        ch = lib.connect(proto, flags, baud)
+        ch.set_config([(c.J1962_PINS, pins)])
+        ch.set_config([(c.DATA_RATE, baud), (c.LOOPBACK, 0)])
+        _pass_all(ch)
+        return ch
+    return opener
+
+
 def _ms_physical(lib):
     ch = lib.connect(c.CAN, c.CAN_29BIT_ID | c.PHYSICAL_CHANNEL, p1.MS_BAUDRATE)
     _pass_all(ch)
@@ -102,6 +126,10 @@ def _attempts(pins):
         ("MS alone, 11-bit and 29-bit ids", ms(_ms_both_ids), "MS"),
         ("MS while HS is open (Set clock's way)", ms_with_hs, "MS"),
         ("Plain CAN 125k + PHYSICAL_CHANNEL (old tool's 1st try)", ms(_ms_physical), "MS"),
+        ("Pins 3+11 at 500k (does the pin switch happen at all?)",
+         ms(_ps_at(c.CAN_PS, p1.MS_PINS, 500000)), "MS"),
+        ("Pins 11+3 (reversed) at 125k", ms(_ps_at(c.CAN_PS, 0x0B03, p1.MS_BAUDRATE)), "MS"),
+        ("ISO15765_PS on pins 3+11 at 125k", ms(_ps_at(c.ISO15765_PS, p1.MS_PINS, p1.MS_BAUDRATE)), "MS"),
     ]
 
 
@@ -125,6 +153,11 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
             opened = []
             try:
                 ch, opened = opener(lib)
+                if getattr(ch, "protocol_id", None) in (c.CAN_PS, c.ISO15765_PS):
+                    try:
+                        res["pins_readback"] = ch.get_config(c.J1962_PINS)
+                    except Exception as exc:  # noqa: BLE001 - not every driver answers
+                        res["pins_readback"] = f"unreadable ({exc})"
                 can = J2534CanChannel(ch)
                 can.clear_rx()
                 before = _listen(can, listen_s, recorder, bus)
@@ -139,6 +172,8 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
                 res["frames"] = len(frames)
                 res["ids"] = sorted({f.can_id for f in frames})
                 res["dim"] = any(len(f.data) > 1 and f.data[1] == 0x51 for f in frames)
+                res["sample"] = [f"{f.can_id:08X}: " + " ".join(f"{b:02X}" for b in f.data)
+                                 for f in frames[:3]]
             except Exception as exc:  # noqa: BLE001 - the error IS the answer
                 res["error"] = str(exc)
             finally:
@@ -147,6 +182,9 @@ def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None, recorder=None, l
                         o.disconnect()
                     except Exception:
                         pass
+            hs = next((r for r in results if r["bus"] == "HS" and r.get("ids")), None)
+            if bus == "MS" and hs and res.get("ids"):
+                res["same_as_hs"] = len(set(res["ids"]) & set(hs["ids"]))
             results.append(res)
             on_status(describe(res))
             if recorder is not None:
@@ -163,6 +201,13 @@ def describe(res):
         return f"{name}: couldn't open ({res['error']})"
     n = res.get("frames", 0)
     extra = f" (sending failed: {res['send_error']})" if res.get("send_error") else ""
+    rb = res.get("pins_readback")
+    if rb is not None:
+        extra += f" [adapter says pins = {rb:#06x}]" if isinstance(rb, int) else f" [pins {rb}]"
+    if res.get("same_as_hs"):
+        extra += f" [{res['same_as_hs']} of these ids are ENGINE-bus ids]"
+    if res.get("sample"):
+        extra += " first: " + " | ".join(res["sample"])
     if not n:
         return f"{name}: heard NOTHING{extra}"
     ids = res["ids"]
@@ -170,14 +215,25 @@ def describe(res):
     return f"{name}: heard {n} frames from {len(ids)} ids ({shown}){extra}"
 
 
+# Fewer frames than this in ~3 s isn't a working 125k body bus (it chatters
+# hundreds of frames a second with the key on); it's noise or one stray frame.
+REAL_TRAFFIC = 30
+
+
 def summary(results):
     hs = next((r for r in results if r["bus"] == "HS"), None)
-    working = [r for r in results if r["bus"] == "MS" and r.get("frames")]
+    working = [r for r in results if r["bus"] == "MS" and r.get("frames", 0) >= REAL_TRAFFIC
+               and not r.get("same_as_hs")]
+    on_hs_pins = [r for r in results if r["bus"] == "MS" and r.get("same_as_hs")]
     if hs is not None and not hs.get("frames"):
         return ("RESULT: even the engine (HS) bus was silent. Is the key in position II "
                 "and the adapter firmly in the OBD port?")
+    if on_hs_pins and not working:
+        return ("RESULT: a pins-3+11 channel heard ENGINE-bus traffic (\"" + on_hs_pins[0]["name"]
+                + "\"), so this adapter is ignoring the pin switch and staying on the engine pins. "
+                "Send me these lines.")
     if working:
         return ("RESULT: the body bus WORKS when opened as \"" + working[0]["name"]
                 + "\". Send me these lines and I'll switch NoDiCE to that way.")
-    return ("RESULT: no way of opening the body bus heard anything, while the engine bus did. "
+    return ("RESULT: no way of opening the body bus heard real traffic (at most a few stray frames), while the engine bus did. "
             "The adapter probably isn't reaching OBD pins 3 + 11 at 125k. Send me these lines.")
