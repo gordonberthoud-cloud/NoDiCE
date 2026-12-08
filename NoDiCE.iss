@@ -45,6 +45,7 @@ Source: "dist\folder\NoDiCE\*"; DestDir: "{app}"; Flags: ignoreversion recursesu
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
+Name: "{group}\Repair {#MyAppName} (reinstall or older version)"; Filename: "{app}\{#MyAppExe}"; Parameters: "--repair"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 

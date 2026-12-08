@@ -31,6 +31,7 @@ class LogParameter:
     enabled: bool = True
     source_addr: int = None      # address in the A2L it came from (None: typed in by hand)
     match: str = ""              # "manual" (typed in), "as A2L", or how sure the cross-reference is
+    edited: frozenset = frozenset()   # properties you changed by hand (Edit): the A2L never overrides these
 
     def format_value(self, raw):
         """Convert a raw integer (as read from the ECU) to the real value."""
@@ -99,20 +100,28 @@ def _to_float(text, default=0.0):
 
 
 CSV_COLUMNS = ["Name", "Address", "Size", "DataType", "Bitmask", "Unit",
-               "Signed", "I", "Factor", "Offset", "Comment", "SourceAddress", "Match"]
+               "Signed", "I", "Factor", "Offset", "Comment", "SourceAddress", "Match",
+               "Edited", "PlotLayout"]
+
+# Properties the A2L defines; Edited lists the ones you changed yourself.
+A2L_FIELDS = ("size", "is_signed", "data_type", "bitmask", "factor", "offset", "unit")
 
 
-def save_parameters(path, params):
+def save_parameters(path, params, plot_layout=None):
     """Write parameters back to a CSV .ecu file (round-trips load_parameters).
 
     Disabled parameters get a `#DISABLED ` name prefix, matching the old UI's
-    persistence convention.
+    persistence convention. `plot_layout` (the Graphs tab setup, a dict) is
+    stored as JSON in the PlotLayout column of the first row, so the .ecu is
+    one file (older NoDiCE versions just ignore the extra columns).
     """
+    import json
     with open(path, "w", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(CSV_COLUMNS)
-        for p in params:
+        for i, p in enumerate(params):
             name = p.name if p.enabled else f"#DISABLED {p.name}"
+            layout = json.dumps(plot_layout, separators=(",", ":")) if (i == 0 and plot_layout) else ""
             writer.writerow([
                 name, f"0x{p.addr:X}", p.size,
                 "f" if p.data_type == "float" else "",
@@ -120,7 +129,28 @@ def save_parameters(path, params):
                 1 if p.is_signed else 0, 1 if p.is_inverse else 0,
                 p.factor, p.offset, p.description,
                 f"0x{p.source_addr:X}" if p.source_addr is not None else "", p.match,
+                ";".join(sorted(p.edited)), layout,
             ])
+
+
+def load_plot_layout(path):
+    """The Graphs tab setup stored in an .ecu (PlotLayout column), or, for
+    files saved by v0.4.8-v0.5.10, the old <name>.ecu.plot.json beside it.
+    None if there is none."""
+    import json
+    try:
+        with open(path, newline="") as fh:
+            for row in csv.DictReader(fh):
+                text = (row.get("PlotLayout") or "").strip()
+                if text:
+                    return json.loads(text)
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(path + ".plot.json") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def load_parameters(path):
@@ -158,6 +188,71 @@ def load_parameters(path):
                     enabled=enabled,
                     source_addr=_to_int(row.get("SourceAddress"), 0) if (row.get("SourceAddress") or "").strip() else None,
                     match=(row.get("Match") or "").strip(),
+                    edited=frozenset(f for f in (row.get("Edited") or "").replace(",", ";").split(";")
+                                     if f.strip() in A2L_FIELDS),
                 )
             )
     return params
+
+
+def duplicates(params):
+    """Split a loaded list into (kept, dropped, clashes) under the no-duplicates
+    rule. `dropped`: a later row with the SAME name and RAM as an earlier one
+    (a label added twice) - removed. `clashes`: (row, earlier) pairs with
+    different names reading the same RAM - kept, but reported."""
+    kept, dropped, clashes = [], [], []
+    for p in params:
+        old = clash(p, kept)
+        if old is not None and old.name == p.name:
+            dropped.append(p)
+            continue
+        if old is not None:
+            clashes.append((p, old))
+        kept.append(p)
+    return kept, dropped, clashes
+
+
+def _close(a, b):
+    return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)), abs(float(b)))
+
+
+def a2l_corrections(params, a2l, keep=("manual",), apply=True):
+    """Make each parameter read its label the way the A2L says (size, signed,
+    float, bitmask, factor, offset, unit), EXCEPT properties you changed by
+    hand (p.edited) and rows typed in yourself (match in `keep`, no A2L link).
+    Returns what differs, [(name, field, old, new), ...], and with apply=True
+    fixes those properties in place.
+
+    Gordon (2026-12-08): always use the A2L's properties unless I changed
+    them. An older .ecu had misopl1_w saved as Signed although the A2L says
+    UWORD, capping it near 50%."""
+    from .a2l import split_index
+    changes = []
+    for p in params:
+        if p.match in keep:
+            continue
+        m = a2l.get(p.name)
+        if m is None:
+            base, idx = split_index(p.name)
+            m = a2l.get(base) if idx is not None else None
+        if m is None:
+            continue
+        want = m.to_parameter()
+        dtype = "float" if want.data_type == "float" else "int"
+        checks = (
+            ("size", "Size", p.size, want.size, p.size == want.size),
+            ("is_signed", "Signed", "yes" if p.is_signed else "no", "yes" if want.is_signed else "no",
+             bool(p.is_signed) == bool(want.is_signed)),
+            ("data_type", "Type", p.data_type or "int", dtype, (p.data_type or "int") == dtype),
+            ("bitmask", "Bitmask", f"0x{p.bitmask:X}", f"0x{want.bitmask:X}", p.bitmask == want.bitmask),
+            ("factor", "Factor", f"{p.factor:g}", f"{want.factor:g}", _close(p.factor, want.factor)),
+            ("offset", "Offset", f"{p.offset:g}", f"{want.offset:g}", _close(p.offset, want.offset)),
+            ("unit", "Unit", p.unit, want.unit, (p.unit or "").strip() == (want.unit or "").strip()),
+        )
+        for attr, label, old, new, same in checks:
+            if same or attr in p.edited:
+                continue
+            changes.append((p.name, label, old, new))
+            if apply:
+                setattr(p, attr, dtype if attr == "data_type" else getattr(want, attr))
+    return changes

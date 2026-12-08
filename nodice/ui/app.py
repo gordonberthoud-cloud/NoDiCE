@@ -40,13 +40,13 @@ from .. import power
 from .. import vbatt
 from ..j2534 import J2534Error
 from ..j2534.dllinfo import process_bits
-from ..logging_params import save_parameters
+from ..logging_params import load_plot_layout, save_parameters
 from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
-from ..logging_params import clash, clash_text
+from ..logging_params import a2l_corrections, clash, clash_text, duplicates
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
@@ -896,8 +896,8 @@ class NoDiceApp(ctk.CTk):
                       hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
         ctk.CTkButton(tools, text="\U0001f50e  Find body bus", width=130, fg_color=("gray52", "gray35"),
                       hover_color=("gray45", "gray45"), command=self._on_find_body_bus).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(tools, text="\U0001f4a4  Sleep test", width=110, fg_color=("gray52", "gray35"),
-                      hover_color=("gray45", "gray45"), command=self._on_sleep_test).pack(side="left", padx=(0, 6))
+        # Sleep test button REMOVED (v0.5.11): it proved the body bus transmit
+        # works, but sleeping only one bus left the airbag (SRS) light on.
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
@@ -2024,19 +2024,60 @@ class NoDiceApp(ctk.CTk):
         except Exception as exc:
             self._status(f"Could not read parameters: {exc}"); return
         self.ecu_path = path
+        # No RAM logged twice (Gordon): drop rows listed twice, flag clashes.
+        self.params, dropped, clashes = duplicates(self.params)
+        notes = []
+        if dropped:
+            notes.append(f"Removed {len(dropped)} row(s) listed twice (same label, same RAM): "
+                         + ", ".join(p.name for p in dropped) + ".")
+        if clashes:
+            notes.append("These read the same RAM as another row (kept, please check): "
+                         + "; ".join(f"{a.name} / {b.name}" for a, b in clashes) + ".")
+        changed = bool(self._check_against_a2l(notes) or notes)
         self._refill_tree()
         self._params_status.configure(text=os.path.basename(path))
-        self._status("Parameters loaded.")
+        self._status("Parameters loaded." + (" Some rows were fixed or removed: save to keep it." if notes else ""))
         # Every label the A2L knows is looked up there and found in your .bin;
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
         self._load_plot_config()     # restore the saved live-plot layout, if any
         self._mark_logger_saved()
+        if changed:
+            self._saved_sig = None       # fixed/removed rows: ask to save on close
+
+    A2L_KEEP = ("manual",)    # typed in yourself: no A2L label to follow
+
+    def _check_against_a2l(self, notes=()):
+        """Make every label follow the A2L's Size / Signed / Factor / Offset /
+        Bitmask / Unit, except properties you changed by hand (Edit). Gordon:
+        always use the A2L unless I changed it (an old .ecu had misopl1_w as
+        Signed, capping it near 50%). Says what changed, with any `notes`."""
+        notes = list(notes)
+        diffs = []
+        try:
+            st = getattr(self, "_a2l_state", None)
+            if st is None or st.platform != self.selected_platform():
+                st = A2LState(self.selected_platform())
+                self._a2l_state = st
+            if st.load_saved_a2l(self.settings):
+                diffs = a2l_corrections(self.params, st.a2l, keep=self.A2L_KEEP, apply=True)
+        except Exception:  # noqa: BLE001 - the check is a helper, never blocks loading
+            diffs = []
+        if diffs:
+            lines = "\n".join(f"  {n}: {f} {o} -> {w}" for n, f, o, w in diffs[:14])
+            if len(diffs) > 14:
+                lines += f"\n  ... and {len(diffs) - 14} more"
+            notes.insert(0, "Updated to match the A2L (anything you changed by hand with Edit is kept):\n"
+                         + lines)
+        if notes:
+            messagebox.showinfo("Parameters checked", parent=self,
+                                message="\n\n".join(notes) + "\n\nSave the .ecu to keep these changes.")
+        return diffs
 
     def _save_params(self):
         if not self.ecu_path:
             return self._save_params_as()
-        save_parameters(self.ecu_path, self.params)
+        save_parameters(self.ecu_path, self.params, self._plot_layout())
         self._save_plot_config()
         self._mark_logger_saved()
         self._status("Saved.")
@@ -2045,7 +2086,7 @@ class NoDiceApp(ctk.CTk):
         path = self._ask_save("ecu", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
         if not path:
             return
-        self.ecu_path = path; save_parameters(path, self.params)
+        self.ecu_path = path; save_parameters(path, self.params, self._plot_layout())
         self._save_plot_config()
         self._mark_logger_saved()
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
@@ -2300,6 +2341,10 @@ class NoDiceApp(ctk.CTk):
         if not has_a2l:
             self._status(f"No A2L for {st.platform} yet: add one with Add from A2L… → Load A2L…, "
                          "then labels can be matched."); return
+        if not auto:
+            # Also check each label's Signed / Factor / Size against the A2L.
+            if self._check_against_a2l():
+                self._refill_tree()
         if not st.proven:
             saved = self.settings.get("xref_proven")
             if isinstance(saved, dict):
@@ -2499,39 +2544,41 @@ class NoDiceApp(ctk.CTk):
     def _logger_dirty(self):
         return getattr(self, "_saved_sig", None) != self._logger_signature()
 
-    # -- live-plot settings saved alongside the .ecu --------------------------
+    # -- live-plot settings, saved inside the .ecu ------------------------------
     @staticmethod
     def _plot_sidecar(ecu_path):
-        """Where the plot layout for a given .ecu is kept (next to it)."""
+        """Where v0.4.8-v0.5.10 kept the plot layout (a second file next to
+        the .ecu). Read once for old files, then removed on the next Save."""
         return (ecu_path + ".plot.json") if ecu_path else None
 
-    def _save_plot_config(self):
-        """Save the live-plot layout next to the .ecu: which parameters are
-        plotted on which axis (per plot), the manual axis ranges, the window
-        length, and the Hide-unselected state."""
-        side = self._plot_sidecar(self.ecu_path)
-        if not side:
-            return
-        cfg = {
-            "hide_unselected": bool(self._only_plotted_var.get()),
-            "window": self._plot_win.get(),
-            "plots": [slot.get_config() for slot in self._plot_slots],
-        }
+    def _plot_layout(self):
+        """The Graphs tab setup: which parameters are plotted on which axis
+        (per plot), the manual axis ranges, the window length, and the
+        Hide-unselected state. Saved inside the .ecu (Gordon: one file)."""
         try:
-            with open(side, "w") as fh:
-                json.dump(cfg, fh, indent=2)
-        except OSError:
-            pass   # best effort; never block saving the parameters themselves
+            return {
+                "hide_unselected": bool(self._only_plotted_var.get()),
+                "window": self._plot_win.get(),
+                "plots": [slot.get_config() for slot in self._plot_slots],
+            }
+        except Exception:  # noqa: BLE001 - never block saving the parameters
+            return None
+
+    def _save_plot_config(self):
+        """The layout now lives in the .ecu itself: remove the old second file."""
+        side = self._plot_sidecar(self.ecu_path)
+        if side and os.path.exists(side):
+            try:
+                os.remove(side)
+            except OSError:
+                pass
 
     def _load_plot_config(self):
-        """Restore the live-plot layout saved next to the .ecu, if any."""
-        side = self._plot_sidecar(self.ecu_path)
-        if not side:
+        """Restore the live-plot layout saved in the .ecu (or its old .plot.json)."""
+        if not self.ecu_path:
             return
-        try:
-            with open(side) as fh:
-                cfg = json.load(fh)
-        except (OSError, ValueError):
+        cfg = load_plot_layout(self.ecu_path)
+        if not isinstance(cfg, dict):
             return
         plots = cfg.get("plots") or []
         for i, slot in enumerate(self._plot_slots):
@@ -3191,9 +3238,19 @@ class NoDiceApp(ctk.CTk):
 
 
 def main():
+    from .. import rescue
+    if "--repair" in sys.argv[1:]:      # Start Menu "Repair NoDiCE": no window needed
+        rescue.run_repair()
+        return
     _set_windows_app_id()
     updater.cleanup_old_exe()   # remove leftover from a previous self-update
-    app = NoDiceApp()
+    try:
+        app = NoDiceApp()
+    except Exception as exc:     # never just vanish: log it and offer a repair
+        rescue.startup_crash(exc)
+        return
+    from . import watchdog
+    watchdog.start(app)          # freeze -> Error Log + reinstall / close / wait
     app.mainloop()
 
 
