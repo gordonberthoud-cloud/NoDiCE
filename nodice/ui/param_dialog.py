@@ -90,6 +90,12 @@ class ParamDialog(ctk.CTkToplevel):
             source_addr=self._param.source_addr if self._param else None,
             match=self._param.match if self._param else "",
         )
+        if self._param:
+            # Remember which A2L-defined properties you changed: the A2L check
+            # on load never overrides those (everything else follows the A2L).
+            from ..logging_params import A2L_FIELDS
+            changed = {f for f in A2L_FIELDS if getattr(self.result, f) != getattr(self._param, f)}
+            self.result.edited = frozenset(self._param.edited) | changed
         if self._param and vals["addr"] != self._param.addr and self._param.source_addr is not None:
             self.result.match = "edited"     # address typed over the A2L / ported one
         if self.result.source_addr is None:

@@ -4,9 +4,9 @@ from nodice import a2l as a2l_mod
 from nodice.logging_params import LogParameter, a2l_corrections, duplicates
 
 
-def P(name, addr, size=2, signed=False, factor=1.0, match="high", bitmask=0):
+def P(name, addr, size=2, signed=False, factor=1.0, match="high", bitmask=0, unit="%"):
     return LogParameter(name=name, addr=addr, size=size, is_signed=signed, factor=factor,
-                        match=match, bitmask=bitmask)
+                        match=match, bitmask=bitmask, unit=unit)
 
 
 A2L_TEXT = """
@@ -69,3 +69,66 @@ class A2LCorrections(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FollowA2LUnlessEdited(unittest.TestCase):
+    def setUp(self):
+        self.a2l = a2l_mod.parse(A2L_TEXT)
+
+    def test_hand_edited_field_wins_others_follow_a2l(self):
+        p = P("misopl1_w", 0x7FAFC8, signed=True, factor=0.5, unit="")
+        p.edited = frozenset({"factor"})          # Gordon changed the factor himself
+        changes = a2l_corrections([p], self.a2l)
+        self.assertEqual([c[1] for c in changes], ["Signed", "Unit"])
+        self.assertFalse(p.is_signed)             # followed the A2L
+        self.assertEqual(p.factor, 0.5)           # kept his own
+        self.assertEqual(p.unit, "%")
+
+    def test_address_edited_row_still_follows_a2l_properties(self):
+        p = P("misopl1_w", 0x7FAFC8, signed=True, factor=100 / 65536, match="edited")
+        p.unit = "%"
+        self.assertEqual(a2l_corrections([p], self.a2l), [("misopl1_w", "Signed", "yes", "no")])
+
+
+class OneFile(unittest.TestCase):
+    def test_edited_and_plot_layout_round_trip_in_the_ecu(self):
+        import json
+        import os
+        import tempfile
+        from nodice.logging_params import load_parameters, load_plot_layout, save_parameters
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "x.ecu")
+        a = P("misopl1_w", 0x7FAFC8)
+        a.edited = frozenset({"factor", "is_signed"})
+        layout = {"window": "30 s", "plots": [{"y1": ["rpm_w"], "y1_range": [0, 7000]}],
+                  "hide_unselected": True}
+        save_parameters(path, [a, P("rl_w", 0x7FB992)], layout)
+        back = load_parameters(path)
+        self.assertEqual([p.name for p in back], ["misopl1_w", "rl_w"])   # layout isn't a row
+        self.assertEqual(back[0].edited, frozenset({"factor", "is_signed"}))
+        self.assertEqual(load_plot_layout(path), layout)
+        self.assertFalse(os.path.exists(path + ".plot.json"))
+
+    def test_old_sidecar_still_read(self):
+        import json
+        import os
+        import tempfile
+        from nodice.logging_params import load_plot_layout, save_parameters
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "old.ecu")
+        save_parameters(path, [P("rl_w", 0x7FB992)])
+        with open(path + ".plot.json", "w") as fh:
+            json.dump({"window": "10 s"}, fh)
+        self.assertEqual(load_plot_layout(path), {"window": "10 s"})
+
+    def test_older_versions_column_set_still_loads(self):
+        import os
+        import tempfile
+        from nodice.logging_params import load_parameters
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "v1.ecu")
+        with open(path, "w") as fh:
+            fh.write("Name,Address,Size,DataType,Bitmask,Unit,Signed,I,Factor,Offset,Comment\n"
+                     "rpm,0x7FB1C4,2,,0x0,rpm,0,0,0.25,0,engine speed\n")
+        p = load_parameters(path)[0]
+        self.assertEqual((p.name, p.edited), ("rpm", frozenset()))
