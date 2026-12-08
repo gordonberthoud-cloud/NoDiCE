@@ -201,6 +201,38 @@ def _release_check():
             "message": f"Update found ({tag}), installing…"}
 
 
+def list_releases(limit=30):
+    """Every published NoDiCE version that has an installer, newest first.
+
+    Returns (list, error): list items are the dicts apply_update() takes
+    ({"status": "available", "version", "api_url", "browser_url", "kind"}),
+    error is None or an error/no_auth dict like _release_check gives.
+    """
+    url = f"{_API}/repos/{REPO}/releases?per_page={int(limit)}"
+    try:
+        with _api_request(url) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            return [], _explain_refusal(exc.code)
+        return [], {"status": "error", "message": f"GitHub returned an error ({exc.code})."}
+    except Exception as exc:
+        return [], {"status": "error", "message": f"Couldn't reach GitHub: {exc}"}
+    out = []
+    for rel in data if isinstance(data, list) else []:
+        if rel.get("draft"):
+            continue
+        asset = next((a for a in rel.get("assets", []) if a.get("name") == SETUP_ASSET_NAME), None)
+        if not asset:
+            continue
+        out.append({"status": "available", "version": rel.get("tag_name") or rel.get("name") or "?",
+                    "published": (rel.get("published_at") or "")[:10],
+                    "api_url": asset.get("url"), "browser_url": asset.get("browser_download_url"),
+                    "kind": "installer"})
+    out.sort(key=lambda r: _parse(r["version"]), reverse=True)
+    return out, None
+
+
 def latest_installer():
     """The newest release's installer, whatever version this copy is.
 

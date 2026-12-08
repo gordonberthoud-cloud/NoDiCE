@@ -129,3 +129,81 @@ class LatestInstaller(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _rel(tag, date="2026-12-01", asset=True, draft=False):
+    return {"tag_name": tag, "published_at": date + "T00:00:00Z", "draft": draft,
+            "assets": [{"name": "NoDiCE-Setup.exe", "url": "api/" + tag,
+                        "browser_download_url": "web/" + tag}] if asset else []}
+
+
+class Downgrade(unittest.TestCase):
+    def releases(self):
+        data = [_rel("v0.5.9"), _rel("v0.5.10"), _rel("v0.4.0"),
+                _rel("v0.1.0", asset=False), _rel("v9.0.0", draft=True)]
+        with mock.patch.object(updater, "_api_request", return_value=Resp(json.dumps(data).encode())):
+            return updater.list_releases()
+
+    def test_list_newest_first_only_with_installer(self):
+        rels, err = self.releases()
+        self.assertIsNone(err)
+        self.assertEqual([r["version"] for r in rels], ["v0.5.10", "v0.5.9", "v0.4.0"])
+        self.assertEqual(rels[0]["browser_url"], "web/v0.5.10")
+
+    def test_marks_installed_and_older(self):
+        rels, _ = self.releases()
+        self.assertIn("installed now", rescue.describe(rels[1], installed="0.5.9"))
+        self.assertIn("older", rescue.describe(rels[2], installed="0.5.9"))
+        self.assertNotIn("older", rescue.describe(rels[0], installed="0.5.9"))
+
+    def test_known_bad_version_flagged(self):
+        rels, _ = self.releases()
+        self.assertIn("avoid", rescue.describe(rels[1], installed="0.5.11"))
+
+    def test_picking_an_older_version_installs_that_one(self):
+        rels, _ = self.releases()
+        applied = []
+        with mock.patch.object(updater, "list_releases", return_value=(rels, None)), \
+                mock.patch.object(updater, "is_frozen", return_value=True), \
+                mock.patch.object(updater, "apply_update",
+                                  side_effect=lambda i: applied.append(i) or {"status": "installer_started"}):
+            ok = rescue.run_repair(pick=lambda rs: rs[2], tell=lambda *a, **k: None)
+        self.assertTrue(ok)
+        self.assertEqual(applied[0]["version"], "v0.4.0")
+        self.assertEqual(applied[0]["kind"], "installer")
+
+    def test_cancel_installs_nothing(self):
+        rels, _ = self.releases()
+        with mock.patch.object(updater, "list_releases", return_value=(rels, None)), \
+                mock.patch.object(updater, "apply_update") as ap:
+            self.assertFalse(rescue.run_repair(pick=lambda rs: None, tell=lambda *a, **k: None))
+        ap.assert_not_called()
+
+    def test_no_window_falls_back_to_newest(self):
+        rels, _ = self.releases()
+        applied = []
+
+        def broken(_rs):
+            raise RuntimeError("no display")
+        with mock.patch.object(updater, "list_releases", return_value=(rels, None)), \
+                mock.patch.object(updater, "is_frozen", return_value=True), \
+                mock.patch.object(updater, "apply_update",
+                                  side_effect=lambda i: applied.append(i) or {"status": "installer_started"}):
+            rescue.run_repair(pick=broken, tell=lambda *a, **k: rescue.IDYES)
+        self.assertEqual(applied[0]["version"], "v0.5.10")
+
+    def test_offline_says_where_to_download(self):
+        told = []
+        with mock.patch.object(updater, "list_releases",
+                               return_value=([], {"status": "error", "message": "offline"})):
+            self.assertFalse(rescue.run_repair(tell=lambda *a, **k: told.append(a[0])))
+        self.assertIn("offline", told[0])
+        self.assertIn("releases", told[0])
