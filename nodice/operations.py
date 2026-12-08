@@ -649,8 +649,14 @@ def clear_module_dtcs(device, pins, module, on_status=None):
 
 
 def _no_answer(label, bus):
-    where = "body (MS, 125k)" if bus == "ms" else "engine (HS, 500k)"
-    return (f"No response from {label} on the {where} bus. It may not be fitted on this car, "
+    if bus == "ms":
+        # Proven on the car (2026-12-08 Sleep test): NoDiCE's body-bus messages
+        # DO reach the car, but nothing it receives there gets through yet. So a
+        # silent body-bus module may well have done what was asked.
+        return (f"NoDiCE sent the request to {label} on the body (MS, 125k) bus but can't hear "
+                "replies on that bus yet, so it can't tell whether it worked. Check with your "
+                "scan tool, or with the ignition OFF and back ON to position II.")
+    return (f"No response from {label} on the engine (HS, 500k) bus. It may not be fitted on this car, "
             "or it's asleep: ignition ON (position II) and try again.")
 
 
