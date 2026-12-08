@@ -81,7 +81,22 @@ def centre_over(top, parent, third=False):
     return x, y
 
 
-def _snapshot(top):
+def _is_resizable(top):
+    """Can the user resize this popup? Asked straight from Tk on purpose.
+
+    CustomTkinter's own resizable() re-colours the Windows title bar 10 ms
+    after EVERY call, even a plain question, by hiding and re-showing the
+    window. That fires <Configure>, and calling it from the move tracker below
+    started an endless hide/show loop that froze NoDiCE (v0.5.9, Sleep test).
+    """
+    try:
+        flags = top.tk.splitlist(top.tk.call("wm", "resizable", top._w))
+        return any(str(f) not in ("0", "False", "false") for f in flags)
+    except Exception:
+        return False
+
+
+def _snapshot(top, resizable=False):
     """Where the popup is now: {"x", "y"} plus unscaled {"w", "h"} if it is
     resizable. None if it isn't showing."""
     try:
@@ -92,8 +107,7 @@ def _snapshot(top):
             entry = {"x": int(m.group(1)), "y": int(m.group(2))}
         else:
             entry = {"x": int(top.winfo_x()), "y": int(top.winfo_y())}
-        rw, rh = top.resizable()
-        if rw or rh:
+        if resizable:
             size = top.geometry().split("+")[0].split("-")[0]  # CTk: unscaled size
             if "x" in size:
                 w, h = size.split("x")
@@ -128,10 +142,11 @@ def place(top, parent, key, third=False):
         except Exception:
             settings = None
     saved = _saved(settings, key)
+    resizable = _is_resizable(top)
     try:
         top.update_idletasks()
         if saved and "x" in saved and "y" in saved and on_screen(top, saved["x"] + 40, saved["y"] + 12):
-            if "w" in saved and "h" in saved and any(top.resizable()):
+            if "w" in saved and "h" in saved and resizable:
                 top.geometry(f"{saved['w']}x{saved['h']}+{saved['x']}+{saved['y']}")
             else:
                 top.geometry(f"+{saved['x']}+{saved['y']}")
@@ -147,11 +162,11 @@ def place(top, parent, key, third=False):
         # Track the spot as it moves (by the time the window is destroyed its
         # position can no longer be read), then save it once when it closes,
         # however it was closed (button, Escape or the window's X).
-        last = {"spot": _snapshot(top)}
+        last = {"spot": _snapshot(top, resizable)}
 
         def moved(event):
             if event.widget is top:
-                spot = _snapshot(top)
+                spot = _snapshot(top, resizable)
                 if spot:
                     last["spot"] = spot
 
