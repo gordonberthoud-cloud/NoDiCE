@@ -197,6 +197,16 @@ class J2534Channel:
             )
         check(rc, self._lib, "PassThruIoctl(SET_CONFIG)")
 
+    def get_config(self, parameter):
+        """Read one config value back (GET_CONFIG ioctl). Raises on driver error."""
+        cfg, arr = make_sconfig_list([(parameter, 0)])
+        with self._lock:
+            rc = self._dll.PassThruIoctl(
+                self.channel_id, c.GET_CONFIG, ctypes.byref(cfg), None
+            )
+        check(rc, self._lib, "PassThruIoctl(GET_CONFIG)")
+        return int(arr[0].Value)
+
     def start_pass_filter(self, mask, pattern):
         """Install a PASS filter. `mask`/`pattern` are 4-byte CAN-id templates.
 

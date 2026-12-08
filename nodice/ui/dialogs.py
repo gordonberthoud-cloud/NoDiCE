@@ -113,3 +113,9 @@ def askaction(title=None, message=None, parent=None, action="OK", **_kw):
     """Cancel / <action>: True if the action button was clicked. Closing = Cancel."""
     return _run(parent, title, message,
                 [("Cancel", False, "plain"), (action, True, "affirm")], 0)
+
+
+def askchoice(title=None, message=None, parent=None, choices=(), **_kw):
+    """Cancel plus one button per (label, value); returns the value or None."""
+    buttons = [("Cancel", None, "plain")] + [(lbl, val, "affirm") for lbl, val in choices]
+    return _run(parent, title, message, buttons, 0)
