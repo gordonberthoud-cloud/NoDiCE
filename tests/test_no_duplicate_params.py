@@ -102,7 +102,27 @@ class FakeTop:
     def winfo_vrootheight(self): return 1080
     def winfo_exists(self): return True
     def winfo_viewable(self): return True
-    def resizable(self): return (self._res, self._res)
+    def resizable(self, *a):
+        # CustomTkinter's resizable() hides/re-shows the window on Windows;
+        # calling it from the move tracker froze NoDiCE. Must never be used.
+        raise AssertionError("placement must not call CTk resizable()")
+
+    @property
+    def tk(self):
+        res = self._res
+
+        class _Tk:
+            @staticmethod
+            def call(*args):
+                assert args[:2] == ("wm", "resizable")
+                return ("1", "1") if res else ("0", "0")
+
+            @staticmethod
+            def splitlist(v):
+                return v
+        return _Tk()
+
+    _w = ".popup"
 
     def geometry(self, g=None):
         if g is None:
@@ -174,6 +194,15 @@ class Placement(unittest.TestCase):
         top = FakeTop(resizable=True)
         self.placement.place(top, FakeOwner(s), "a2l_picker")
         self.assertEqual(top.geo, "900x600+100+50")
+
+    def test_moving_never_calls_ctk_resizable(self):
+        s = FakeSettings()
+        top = FakeTop(resizable=True)
+        self.placement.place(top, FakeOwner(s), "can_logs")
+        for _ in range(50):                      # Configure storm
+            top.binds["<Configure>"](Ev(top))
+        top.binds["<Destroy>"](Ev(top))
+        self.assertEqual(s.data["popup_pos"]["can_logs"]["w"], 400)
 
     def test_child_events_ignored(self):
         s = FakeSettings()
