@@ -161,3 +161,62 @@ def load_parameters(path):
                 )
             )
     return params
+
+
+def duplicates(params):
+    """Split a loaded list into (kept, dropped, clashes) under the no-duplicates
+    rule. `dropped`: a later row with the SAME name and RAM as an earlier one
+    (a label added twice) - removed. `clashes`: (row, earlier) pairs with
+    different names reading the same RAM - kept, but reported."""
+    kept, dropped, clashes = [], [], []
+    for p in params:
+        old = clash(p, kept)
+        if old is not None and old.name == p.name:
+            dropped.append(p)
+            continue
+        if old is not None:
+            clashes.append((p, old))
+        kept.append(p)
+    return kept, dropped, clashes
+
+
+def _close(a, b):
+    return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)), abs(float(b)))
+
+
+def a2l_corrections(params, a2l, keep=("manual", "edited"), apply=True):
+    """Make each parameter read its label the way the A2L says (size, signed,
+    float, bitmask, factor, offset). Rows marked `keep` (typed in or edited by
+    hand) are left alone. Returns what differs, [(name, field, old, new), ...],
+    and (with apply=True) fixes those rows in place.
+
+    Why: an older .ecu can carry wrong settings, e.g. misopl1_w saved as
+    Signed although the A2L says UWORD, which halves its range (~50% cap).
+    Address matching used to keep those settings untouched."""
+    from .a2l import split_index
+    changes = []
+    for p in params:
+        if p.match in keep:
+            continue
+        m = a2l.get(p.name)
+        if m is None:
+            base, idx = split_index(p.name)
+            m = a2l.get(base) if idx is not None else None
+        if m is None:
+            continue
+        want = m.to_parameter()
+        dtype = "float" if want.data_type == "float" else "int"
+        for field, old, new, same in (
+                ("Size", p.size, want.size, p.size == want.size),
+                ("Signed", "yes" if p.is_signed else "no", "yes" if want.is_signed else "no",
+                 bool(p.is_signed) == bool(want.is_signed)),
+                ("Type", p.data_type or "int", dtype, (p.data_type or "int") == dtype),
+                ("Bitmask", f"0x{p.bitmask:X}", f"0x{want.bitmask:X}", p.bitmask == want.bitmask),
+                ("Factor", f"{p.factor:g}", f"{want.factor:g}", _close(p.factor, want.factor)),
+                ("Offset", f"{p.offset:g}", f"{want.offset:g}", _close(p.offset, want.offset))):
+            if not same:
+                changes.append((p.name, field, old, new))
+        if apply and any(c[0] == p.name for c in changes):
+            p.size, p.is_signed, p.data_type = want.size, want.is_signed, dtype
+            p.bitmask, p.factor, p.offset = want.bitmask, want.factor, want.offset
+    return changes

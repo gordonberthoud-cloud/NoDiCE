@@ -46,7 +46,7 @@ from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
 from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
-from ..logging_params import clash, clash_text
+from ..logging_params import a2l_corrections, clash, clash_text, duplicates
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
@@ -2024,14 +2024,56 @@ class NoDiceApp(ctk.CTk):
         except Exception as exc:
             self._status(f"Could not read parameters: {exc}"); return
         self.ecu_path = path
+        # No RAM logged twice (Gordon): drop rows listed twice, flag clashes.
+        self.params, dropped, clashes = duplicates(self.params)
+        notes = []
+        if dropped:
+            notes.append(f"Removed {len(dropped)} row(s) listed twice (same label, same RAM): "
+                         + ", ".join(p.name for p in dropped) + ".")
+        if clashes:
+            notes.append("These read the same RAM as another row (kept, please check): "
+                         + "; ".join(f"{a.name} / {b.name}" for a, b in clashes) + ".")
+        self._check_against_a2l(notes)
         self._refill_tree()
         self._params_status.configure(text=os.path.basename(path))
-        self._status("Parameters loaded.")
+        self._status("Parameters loaded." + (" Some rows were fixed or removed: save to keep it." if notes else ""))
         # Every label the A2L knows is looked up there and found in your .bin;
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
         self._load_plot_config()     # restore the saved live-plot layout, if any
         self._mark_logger_saved()
+
+    def _check_against_a2l(self, notes=()):
+        """Compare each loaded label's Size / Signed / Factor / Offset / Bitmask
+        with the A2L and offer to fix mismatches (an old .ecu had misopl1_w as
+        Signed, capping it near 50%). Shows any `notes` in the same popup."""
+        notes = list(notes)
+        diffs = []
+        try:
+            st = getattr(self, "_a2l_state", None)
+            if st is None or st.platform != self.selected_platform():
+                st = A2LState(self.selected_platform())
+                self._a2l_state = st
+            if st.load_saved_a2l(self.settings):
+                diffs = a2l_corrections(self.params, st.a2l, keep=self.KEEP_OWN, apply=False)
+        except Exception:  # noqa: BLE001 - the check is a helper, never blocks loading
+            diffs = []
+        if diffs:
+            lines = "\n".join(f"  {n}: {f} {o} -> {w}" for n, f, o, w in diffs[:14])
+            if len(diffs) > 14:
+                lines += f"\n  ... and {len(diffs) - 14} more"
+            msg = ("Some labels in this file are set up differently from the A2L:\n\n" + lines
+                   + "\n\nThe A2L is how the ECU stores them, so a wrong Signed or Factor shows wrong "
+                     "values (e.g. a signed % torque caps near 50%).")
+            if notes:
+                msg += "\n\nAlso:\n" + "\n".join(notes)
+            if messagebox.askyesno("Fix from the A2L?", parent=self,
+                                   message=msg + "\n\nYes: use the A2L's settings.  No: keep the file's."):
+                a2l_corrections(self.params, st.a2l, keep=self.KEEP_OWN, apply=True)
+                notes.append(f"Fixed {len(diffs)} setting(s) from the A2L.")
+        elif notes:
+            messagebox.showinfo("Parameters checked", parent=self, message="\n\n".join(notes))
+        return diffs
 
     def _save_params(self):
         if not self.ecu_path:
@@ -2300,6 +2342,10 @@ class NoDiceApp(ctk.CTk):
         if not has_a2l:
             self._status(f"No A2L for {st.platform} yet: add one with Add from A2L… → Load A2L…, "
                          "then labels can be matched."); return
+        if not auto:
+            # Also check each label's Signed / Factor / Size against the A2L.
+            if self._check_against_a2l():
+                self._refill_tree()
         if not st.proven:
             saved = self.settings.get("xref_proven")
             if isinstance(saved, dict):
