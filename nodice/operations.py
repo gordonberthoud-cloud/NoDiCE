@@ -908,14 +908,17 @@ class LoggerSession:
     MAX_ERRORS = 10
 
     def csv_header(self):
-        """Same header the old logger wrote: Time (sec), then
-        "description(unit) name" for each parameter, with a trailing comma."""
-        return ["Time (sec)"] + [f"{p.description}({p.unit}) {p.name}" for p in self.parameters] + [""]
+        """Gordon's datalog format (his reference file, 2026-12-08):
+        "Time (s)", then "name (unit)" per parameter -- just "name" when it
+        has no unit (flags, raw addresses). No trailing comma."""
+        return ["Time (s)"] + [f"{p.name} ({p.unit})" if p.unit.strip() else p.name
+                               for p in self.parameters]
 
     @staticmethod
     def csv_row(t_s, values):
-        # C++ iostream's default (6 significant digits), like the old logger.
-        return [f"{t_s:g}"] + [f"{v:g}" for v in values] + [""]
+        # Time with 4 decimals (0.3391, 95.8500); values like C++ iostream's
+        # default, 6 significant digits (8044.99, 115835, 2.29007e-07).
+        return [f"{t_s:.4f}"] + [f"{v:g}" for v in values]
 
     def run(self, on_values=None, on_status=None, should_stop=None,
             csv_control=None):
@@ -946,7 +949,7 @@ class LoggerSession:
             current_csv = path
             if path:
                 csv_file = open(path, "w", newline="", encoding="utf-8")
-                writer = csv.writer(csv_file)
+                writer = csv.writer(csv_file, lineterminator="\n")   # LF, like his reference file
                 writer.writerow(self.csv_header())
 
         try:

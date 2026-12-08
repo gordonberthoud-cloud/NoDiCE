@@ -64,8 +64,11 @@ class LoggerLoop(unittest.TestCase):
             s.run(csv_control=lambda: out, should_stop=lambda: polls["n"] >= 3)
 
         rows = list(csv.reader(open(out, newline="")))
-        self.assertEqual(rows[0], ["Time (sec)", "Engine speed(rpm) RPM", "Coolant(C) ECT", ""])
-        self.assertEqual(rows[1][1:], ["800", "42", ""])       # 120*0.75-48 = 42
+        # Gordon's reference format: "Time (s)", "name (unit)", no trailing comma.
+        self.assertEqual(rows[0], ["Time (s)", "RPM (rpm)", "ECT (C)"])
+        self.assertEqual(rows[1][1:], ["800", "42"])           # 120*0.75-48 = 42
+        self.assertRegex(rows[1][0], r"^\d+\.\d{4}$")         # 4-decimal time, e.g. 0.0012
+        self.assertNotIn(b"\r\n", open(out, "rb").read())      # LF line endings
         self.assertEqual(len(rows), 4)
         self.assertEqual(seen_can["can"].calls[:2], ["clear_rx", "clear_tx"])
 
@@ -141,3 +144,13 @@ class LiveReRegister(unittest.TestCase):
         ps = [LogParameter(name="A", addr=0x10, size=1), LogParameter(name="B", addr=0x11, size=1, enabled=False)]
         self.assertTrue(s.set_parameters(ps))
         self.assertEqual([p.name for p in s._take_pending()], ["A"])
+
+
+class CsvFormat(unittest.TestCase):
+    def test_header_and_row_match_reference(self):
+        from nodice.operations import LoggerSession
+        s = _session()
+        s.parameters[1].unit = ""          # a unit-less column is just its name
+        self.assertEqual(s.csv_header(), ["Time (s)", "RPM (rpm)", "ECT"])
+        self.assertEqual(LoggerSession.csv_row(95.85, [8044.987, 2.29007e-07, 115835.0]),
+                         ["95.8500", "8044.99", "2.29007e-07", "115835"])
