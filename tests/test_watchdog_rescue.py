@@ -207,3 +207,50 @@ class Downgrade(unittest.TestCase):
             self.assertFalse(rescue.run_repair(tell=lambda *a, **k: told.append(a[0])))
         self.assertIn("offline", told[0])
         self.assertIn("releases", told[0])
+
+
+class GrabGuardTest(unittest.TestCase):
+    def _top(self, visible):
+        class Top:
+            def __init__(s):
+                s.vis, s.calls = visible, []
+            def winfo_toplevel(s): return s
+            def winfo_viewable(s): return s.vis
+            def state(s): return "normal" if s.vis else "withdrawn"
+            def deiconify(s): s.calls.append("deiconify")
+            def lift(s): s.calls.append("lift")
+            def focus_force(s): s.calls.append("focus")
+            def grab_release(s): s.calls.append("release")
+            def title(s): return "Add parameters from an A2L"
+        return Top()
+
+    def test_hidden_grab_is_shown_then_released(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.GrabGuard(clock=lambda: t[0])
+        top = self._top(False)
+
+        class Root:
+            def grab_current(s): return top
+        root = Root()
+        self.assertIsNone(g.check(root))          # first sighting
+        t[0] = 2.0
+        self.assertIn("showed", g.check(root))
+        self.assertIn("deiconify", top.calls)
+        t[0] = 4.0; g.check(root)
+        t[0] = 6.0
+        self.assertIn("let go", g.check(root))
+        self.assertIn("release", top.calls)
+
+    def test_visible_grab_left_alone(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.GrabGuard(clock=lambda: t[0])
+        top = self._top(True)
+
+        class Root:
+            def grab_current(s): return top
+        for i in range(5):
+            t[0] = i * 2.0
+            self.assertIsNone(g.check(Root()))
+        self.assertEqual(top.calls, [])

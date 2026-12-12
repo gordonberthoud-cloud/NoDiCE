@@ -94,12 +94,87 @@ def rescue_prompt(reason, ask=rescue.native_ask, reinstall=rescue.reinstall, exi
     return "waiting"
 
 
+# A popup that holds the "grab" (every other NoDiCE window ignores clicks
+# until it closes) but can't be seen makes NoDiCE look frozen while the window
+# is in fact fine, so the heartbeat never notices. Gordon hit this opening
+# "Add from A2L" (v0.5.12). After HIDDEN_GRAB_S of that, show the popup again
+# and bring it to the front; if it still can't be shown, let go of the grab.
+HIDDEN_GRAB_S = 1.5
+
+
+class GrabGuard:
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._since = None
+        self._tries = 0
+
+    @staticmethod
+    def _visible(w):
+        try:
+            return bool(w.winfo_viewable()) and w.state() not in ("withdrawn", "iconic")
+        except Exception:
+            return True
+
+    def check(self, root):
+        """Called on the Tk thread. Returns what it did, or None."""
+        try:
+            w = root.grab_current()
+        except Exception:
+            w = None
+        if w is None or w is root:
+            self._since, self._tries = None, 0
+            return None
+        try:
+            top = w.winfo_toplevel()
+        except Exception:
+            return None
+        if self._visible(top):
+            self._since, self._tries = None, 0
+            return None
+        now = self._clock()
+        if self._since is None:
+            self._since = now
+            return None
+        if now - self._since < HIDDEN_GRAB_S:
+            return None
+        self._since = now
+        self._tries += 1
+        if self._tries <= 2:
+            try:
+                top.deiconify()
+                top.lift()
+                top.focus_force()
+            except Exception:
+                pass
+            return f"showed '{self._title(top)}' again"
+        try:
+            w.grab_release()
+        except Exception:
+            pass
+        self._tries = 0
+        return f"let go of '{self._title(top)}' (it still couldn't be shown)"
+
+    @staticmethod
+    def _title(top):
+        try:
+            return top.title()
+        except Exception:
+            return "a popup"
+
+
 def start(root):
     """Attach a watchdog to the main window and start its thread."""
     dog = Watchdog()
+    guard = GrabGuard()
 
     def tick():
         dog.beat()
+        try:
+            what = guard.check(root)
+            if what:
+                rescue.log_note(f"A popup was holding NoDiCE but couldn't be seen: {what}.")
+        except Exception:
+            pass
         try:
             root.after(BEAT_MS, tick)
         except Exception:

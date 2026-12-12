@@ -43,6 +43,11 @@ def _append_log(text):
         return None
 
 
+def log_note(text):
+    """Add a one-off note to the Error Log."""
+    return _append_log(text)
+
+
 def stacks_text():
     """Every running thread's current stack, as text."""
     names = {t.ident: t.name for t in threading.enumerate()}
