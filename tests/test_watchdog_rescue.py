@@ -207,3 +207,97 @@ class Downgrade(unittest.TestCase):
             self.assertFalse(rescue.run_repair(tell=lambda *a, **k: told.append(a[0])))
         self.assertIn("offline", told[0])
         self.assertIn("releases", told[0])
+
+
+class GrabGuardTest(unittest.TestCase):
+    def _top(self, visible):
+        class Top:
+            def __init__(s):
+                s.vis, s.calls = visible, []
+            def winfo_toplevel(s): return s
+            def winfo_viewable(s): return s.vis
+            def state(s): return "normal" if s.vis else "withdrawn"
+            def deiconify(s): s.calls.append("deiconify")
+            def lift(s): s.calls.append("lift")
+            def focus_force(s): s.calls.append("focus")
+            def grab_release(s): s.calls.append("release")
+            def title(s): return "Add parameters from an A2L"
+        return Top()
+
+    def test_hidden_grab_is_shown_then_released(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.GrabGuard(clock=lambda: t[0])
+        top = self._top(False)
+
+        class Root:
+            def grab_current(s): return top
+        root = Root()
+        self.assertIsNone(g.check(root))          # first sighting
+        t[0] = 2.0
+        self.assertIn("showed", g.check(root))
+        self.assertIn("deiconify", top.calls)
+        t[0] = 4.0; g.check(root)
+        t[0] = 6.0
+        self.assertIn("let go", g.check(root))
+        self.assertIn("release", top.calls)
+
+    def test_visible_grab_left_alone(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.GrabGuard(clock=lambda: t[0])
+        top = self._top(True)
+
+        class Root:
+            def grab_current(s): return top
+        for i in range(5):
+            t[0] = i * 2.0
+            self.assertIsNone(g.check(Root()))
+        self.assertEqual(top.calls, [])
+
+
+class StarveGuardTest(unittest.TestCase):
+    def test_flood_detected_and_popup_closed(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.StarveGuard(clock=lambda: t[0])
+        self.assertTrue(g.probe_sent())
+        self.assertFalse(g.probe_sent())           # one probe at a time
+        for _ in range(500):
+            g.saw("<Configure>", "Toplevel .!a2lpicker")
+        t[0] = 3.0
+        self.assertIsNone(g.starving())
+        t[0] = watchdog.STARVE_S + 1
+        self.assertTrue(g.starving())
+        self.assertIn("<Configure> on Toplevel .!a2lpicker", g.report())
+
+        calls = []
+
+        class Top:
+            def winfo_toplevel(s): return s
+            def grab_release(s): calls.append("release")
+            def destroy(s): calls.append("destroy")
+            def title(s): return "Add parameters from an A2L"
+        top = Top()
+
+        class Root:
+            def grab_current(s): return top
+        notes = []
+        orig = watchdog.rescue.log_note
+        watchdog.rescue.log_note = notes.append
+        try:
+            watchdog._rescue_from_starving(Root(), g, g.starving())
+        finally:
+            watchdog.rescue.log_note = orig
+        self.assertEqual(calls, ["release", "destroy"])
+        self.assertIn("Closed the popup 'Add parameters from an A2L'", notes[0])
+        self.assertIn("<Configure>", notes[0])
+
+    def test_idle_clears(self):
+        from nodice.ui import watchdog
+        t = [0.0]
+        g = watchdog.StarveGuard(clock=lambda: t[0])
+        g.probe_sent()
+        g.idle_reached()
+        t[0] = 100
+        self.assertIsNone(g.starving())

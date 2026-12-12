@@ -131,6 +131,39 @@ def remember(settings, key, entry):
         pass
 
 
+def _keep_in_front(top, parent):
+    """Tie the popup to NoDiCE's window (so Windows never puts it behind it)
+    and, once CustomTkinter has finished hiding and re-showing it to colour
+    the title bar and set its icon (~200 ms), make sure it is showing and on
+    top. A popup left hidden while it holds the grab looked like NoDiCE had
+    frozen (Gordon, Add from A2L, v0.5.12)."""
+    try:
+        owner = parent.winfo_toplevel() if parent is not None else None
+        # Not for popups you can resize (A2L picker): on Windows a tied
+        # window loses its maximise button.
+        if owner is not None and owner is not top and not _is_resizable(top) and not top.wm_transient():
+            top.wm_transient(owner)
+    except Exception:
+        pass
+
+    def front():
+        try:
+            if not top.winfo_exists():
+                return
+            if top.state() in ("withdrawn", "iconic"):
+                top.deiconify()
+            top.lift()
+            top.focus_force()
+        except Exception:
+            pass
+
+    for ms in (300, 800):
+        try:
+            top.after(ms, front)
+        except Exception:
+            pass
+
+
 def place(top, parent, key, third=False):
     """Open `top` at its remembered spot, or centred over the main window.
     Also arranges for its spot to be remembered when it closes."""
@@ -156,6 +189,7 @@ def place(top, parent, key, third=False):
         top.lift()
     except Exception:
         pass
+    _keep_in_front(top, parent)
 
     if settings is not None and not getattr(top, "_nodice_placement_hooked", False):
         top._nodice_placement_hooked = True
