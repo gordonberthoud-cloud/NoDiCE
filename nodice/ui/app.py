@@ -107,6 +107,9 @@ def _write_error_log(exc):
         return None
 
 
+CLOSE_TIMEOUT_S = 5.0     # tearing the window down longer than this: just end the process
+
+
 def _set_windows_app_id():
     if sys.platform != "win32":
         return
@@ -404,7 +407,11 @@ class NoDiceApp(ctk.CTk):
         self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
         ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
                       command=self._refresh_devices).grid(row=0, column=2, padx=6)
-        self._plat_om = self._labeled_option(grid, 1, "Car Platform:", self.platform_var, [])
+        from .grouped_menu import GroupedOptionMenu
+        ctk.CTkLabel(grid, text="Car Platform:", width=120, anchor="w").grid(row=1, column=0, sticky="w", padx=4, pady=6)
+        self._plat_om = GroupedOptionMenu(grid, self.platform_var, platforms.GROUPS,
+                                          label=platforms.label, width=320)
+        self._plat_om.grid(row=1, column=1, sticky="we", padx=4, pady=6)
         self._plat_note = ctk.CTkLabel(grid, text="", text_color=("#9a6700", "#e5a50a"), anchor="w", justify="left", wraplength=360)
         self._plat_note.grid(row=1, column=2, sticky="w", padx=6)
         self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
@@ -449,7 +456,15 @@ class NoDiceApp(ctk.CTk):
         self._dev_om.configure(values=st.sort_labels("device", [d.label for d in self.devices]) or [""])
         self._pins_om.configure(values=st.sort_labels("pins", [t for t, _ in p1.PIN_CHOICES]))
         self._ecu_om.configure(values=st.sort_labels("ecu", [t for t, _ in ECU_PRESETS]))
-        self._plat_om.configure(values=st.sort_labels("platform", platforms.PLATFORMS))
+        # Grouped by maker; Most used / A-Z sorts within each group (A-Z by the shown name).
+        groups = []
+        for head, keys in platforms.GROUPS:
+            if st.get("sort") == SORT_USED:
+                order = st.sort_labels("platform", keys)
+            else:
+                order = sorted(keys, key=lambda k: platforms.label(k).lower())
+            groups.append((head, order))
+        self._plat_om.set_groups(groups)
         self._baud_om.configure(values=[self._baud_default_label()]
                                 + st.sort_labels("baud", [str(b) for b in p1.CAN_BAUDRATES]))
 
@@ -493,13 +508,13 @@ class NoDiceApp(ctk.CTk):
         if platforms.tested(plat):
             banner.pack_forget()
         else:
-            banner.configure(text=f"\u26a0  NEVER BEFORE TESTED on {plat}   \u24d8")
+            banner.configure(text=f"\u26a0  NEVER BEFORE TESTED on {platforms.label(plat)}   \u24d8")
             banner.pack(fill="x", padx=14, pady=(12, 0), before=self._flasher_title)
 
     def _explain_untested(self):
         plat = self.selected_platform()
-        messagebox.showwarning(f"{plat}: never before tested", parent=self,
-                               message=platforms.UNTESTED_TEXT.format(p=plat))
+        messagebox.showwarning(f"{platforms.label(plat)}: never before tested", parent=self,
+                               message=platforms.UNTESTED_TEXT.format(p=platforms.label(plat)))
 
     def _on_platform_change(self):
         plat = self.selected_platform()
@@ -529,8 +544,8 @@ class NoDiceApp(ctk.CTk):
             return True
         if not messagebox.askyesno(
                 f"{plat}: never tested on a car", parent=self, icon="warning", default="no",
-                message=platforms.UNTESTED_TEXT.format(p=plat)
-                + "\n\nNoDiCE will still try. Go ahead on " + plat + "?"):
+                message=platforms.UNTESTED_TEXT.format(p=platforms.label(plat))
+                + "\n\nNoDiCE will still try. Go ahead on " + platforms.label(plat) + "?"):
             return False
         self._untested_ok = getattr(self, "_untested_ok", set()) | {plat}
         return True
@@ -543,6 +558,58 @@ class NoDiceApp(ctk.CTk):
                                         "Disconnect it on the CAN page, then try again.")
             return True
         return False
+
+    # -- crash safety ------------------------------------------------------------
+    def report_callback_exception(self, exc_type, exc, tb):
+        """An error in any button, timer or event: log it, say so on the status
+        line, and keep going (Tk's default just prints it where nobody sees)."""
+        from .. import rescue
+        if exc is None:
+            exc = exc_type()
+        if exc.__traceback__ is None:
+            exc = exc.with_traceback(tb)
+        rescue.log_exception(exc, "a button or screen update")
+        if isinstance(exc, MemoryError):
+            self._free_memory()
+        now = time.time()
+        if now - getattr(self, "_last_error_note", 0) > 5:
+            self._last_error_note = now
+            try:
+                self._status("Something went wrong there and was skipped "
+                             "(details in Settings > Error Log). NoDiCE is still running.")
+            except Exception:
+                pass
+
+    def _free_memory(self):
+        """Out of memory: drop what can be rebuilt (plot history) and collect."""
+        import gc
+        try:
+            for h in getattr(self, "_plot_history", {}).values():
+                h.clear()
+        except Exception:
+            pass
+        gc.collect()
+
+    def _after_unclean_exit(self, previous):
+        from .. import rescue
+        recovered = []
+        try:
+            recovered = rescue.recover_temp_logs(temp_log_dir(), self._current_log_folder())
+        except Exception as exc:  # noqa: BLE001
+            rescue.log_exception(exc, "recovering datalogs")
+        msg = ("NoDiCE closed unexpectedly last time"
+               + (f" (v{previous.get('version')})" if previous.get("version") else "") + ". "
+               + ("Python recorded where it was; " if previous.get("crash") else
+                  "Nothing inside NoDiCE recorded an error, so the PC or Windows most likely ended it; ")
+               + "the details are in Settings > Error Log.")
+        if recovered:
+            msg += ("\n\nThe datalog that was recording was saved as:\n"
+                    + "\n".join(os.path.basename(p) for p in recovered)
+                    + f"\nin {os.path.dirname(recovered[0])}")
+        try:
+            messagebox.showinfo("NoDiCE closed unexpectedly", parent=self, message=msg)
+        except Exception:
+            pass
 
     def _on_close(self):
         if self.busy and not messagebox.askyesno(
@@ -562,16 +629,50 @@ class NoDiceApp(ctk.CTk):
                 if self.params and self._logger_dirty():
                     return           # save was cancelled at the file dialog
             # No -> fall through and close without saving
-        if getattr(self, "canbus", None) is not None:
-            self.canbus.shutdown()
+        self._shutdown()
+
+    def _shutdown(self):
+        """Close for good. Every step is guarded so one failing can't stop the
+        close, and the window disappears at once. Gordon's Error Log (v0.5.12)
+        showed Tk's own destroy hanging 20+ s twice, so if tearing the window
+        down takes more than a few seconds NoDiCE simply ends the process
+        (settings are saved first)."""
+        from .. import rescue
+        self._closing = True              # the freeze watchdog stands down
+        steps = [
+            ("CAN page", lambda: self.canbus.shutdown() if getattr(self, "canbus", None) is not None else None),
+            ("settings", self._save_connection_settings),
+            ("battery meter", self.vbatt.stop),
+            ("background jobs", self.pause_flag.clear),
+        ]
+        for name, step in steps:
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - keep closing
+                rescue.log_exception(exc, f"closing ({name})")
+        rescue.mark_clean_exit()
+        rescue.exit_if_stuck(CLOSE_TIMEOUT_S)
+        try:
+            g = self.grab_current()
+            if g is not None:
+                g.grab_release()
+        except Exception:
+            pass
+        try:
+            self.withdraw()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception as exc:  # noqa: BLE001
+            rescue.log_exception(exc, "closing the window")
+
+    def _save_connection_settings(self):
         self.settings.set("device", self.device_var.get())
         self.settings.set("pins", self.pins_var.get())
         self.settings.set("ecu", self.ecu_var.get())
         self.settings.set("platform", self.platform_var.get())
         self.settings.save()
-        self.vbatt.stop()
-        self.pause_flag.clear()
-        self.destroy()
 
     # ---- Checksum page ------------------------------------------------------
     def _build_checksum(self):
@@ -3309,15 +3410,27 @@ def main():
         rescue.run_repair()
         return
     _set_windows_app_id()
-    updater.cleanup_old_exe()   # remove leftover from a previous self-update
+    # Crash safety (Gordon 2026-12-14): log every error instead of closing,
+    # and notice (next start) if NoDiCE was killed outright.
+    rescue.trim_crash_file()
+    previous = rescue.mark_running()
+    rescue.install_crash_logging()
+    try:
+        updater.cleanup_old_exe()   # remove leftover from a previous self-update
+    except Exception as exc:  # noqa: BLE001 - never worth not starting over
+        rescue.log_exception(exc, "start-up clean-up")
     try:
         app = NoDiceApp()
     except Exception as exc:     # never just vanish: log it and offer a repair
         rescue.startup_crash(exc)
+        rescue.mark_clean_exit()
         return
     from . import watchdog
     watchdog.start(app)          # freeze -> Error Log + reinstall / close / wait
-    app.mainloop()
+    if previous is not None:
+        app.after(1200, lambda: app._after_unclean_exit(previous))
+    rescue.run_mainloop(app)
+    rescue.mark_clean_exit()
 
 
 if __name__ == "__main__":

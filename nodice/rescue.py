@@ -221,3 +221,213 @@ def startup_crash(exc):
                         "NoDiCE", MB_YESNO | MB_ICONERROR, IDNO)
     if answer == IDYES:
         reinstall()
+
+
+# ---------------------------------------------------------------------------
+# Surviving crashes (Gordon, 2026-12-14: v0.5.13 crashed once while his PC's
+# memory was unstable). Python errors are caught and logged instead of closing
+# NoDiCE; a hard crash that kills the process (bad memory can do that) still
+# leaves a trace in the crash file, and the next start says so and rescues any
+# datalog that was being recorded.
+# ---------------------------------------------------------------------------
+
+import faulthandler as _faulthandler
+
+_crash_fh = None
+
+
+def crash_file_path():
+    return os.path.join(os.path.dirname(error_log_path()), "NoDiCE-crash.log")
+
+
+def running_flag_path():
+    return os.path.join(os.path.dirname(error_log_path()), "running.flag")
+
+
+def log_exception(exc, where=""):
+    """Write an error and its traceback to the Error Log (never raises)."""
+    try:
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    except Exception:
+        text = f"{type(exc).__name__}: {exc}\n"
+    return _append_log((f"Error in {where} (NoDiCE kept running):\n" if where else "") + text)
+
+
+def install_crash_logging():
+    """Log errors in background threads and stray errors, and have Python
+    write a native crash (access violation, bad memory) to the crash file."""
+    global _crash_fh
+    try:
+        os.makedirs(os.path.dirname(crash_file_path()), exist_ok=True)
+        _crash_fh = open(crash_file_path(), "a", encoding="utf-8", errors="replace")
+        _crash_fh.write(f"\n--- NoDiCE v{__version__} started {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+        _crash_fh.flush()
+        _faulthandler.enable(file=_crash_fh, all_threads=True)
+    except Exception:
+        pass
+
+    def thread_hook(args):
+        if args.exc_type is SystemExit:
+            return
+        name = getattr(args.thread, "name", "?")
+        log_exception(args.exc_value or args.exc_type(), f"background job '{name}'")
+
+    def main_hook(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            return
+        log_exception(exc, "NoDiCE")
+
+    try:
+        threading.excepthook = thread_hook
+        sys.excepthook = main_hook
+    except Exception:
+        pass
+
+
+def mark_running():
+    """Note that NoDiCE is running. Returns what the previous run left behind:
+    None after a clean close, else {"when", "version", "crash"}."""
+    prev = None
+    try:
+        if os.path.exists(running_flag_path()):
+            with open(running_flag_path(), encoding="utf-8", errors="replace") as fh:
+                info = fh.read().strip().split("|")
+            pid = int(info[2]) if len(info) > 2 and info[2].isdigit() else None
+            if pid and pid != os.getpid() and _pid_alive(pid):
+                return None             # another NoDiCE is open right now: not a crash
+            prev = {"when": info[0] if info else "?", "version": info[1] if len(info) > 1 else "?",
+                    "crash": _last_crash_dump()}
+        os.makedirs(os.path.dirname(running_flag_path()), exist_ok=True)
+        with open(running_flag_path(), "w", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}|{__version__}|{os.getpid()}")
+    except Exception:
+        pass
+    if prev is not None:
+        _append_log(f"NoDiCE closed unexpectedly last time (started {prev['when']}, v{prev['version']})."
+                    + (f"\nWhat Python recorded as it went down:\n{prev['crash']}" if prev["crash"]
+                       else "\nNothing was recorded: the PC or Windows probably ended it "
+                            "(power loss, a freeze, Task Manager or unstable memory)."))
+    return prev
+
+
+def _pid_alive(pid):
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, int(pid))     # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+            k32.CloseHandle(h)
+            return bool(ok) and code.value == 259            # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def mark_clean_exit():
+    try:
+        os.remove(running_flag_path())
+    except OSError:
+        pass
+
+
+def _last_crash_dump(limit=6000):
+    """The crash file's text after its last start line, if any (a hard crash's stacks)."""
+    try:
+        with open(crash_file_path(), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    tail = text.rsplit("\n--- NoDiCE v", 1)[-1]
+    body = tail.split("\n", 1)[1] if "\n" in tail else ""
+    return body.strip()[-limit:]
+
+
+def trim_crash_file(max_bytes=200_000):
+    """Keep the crash file small (called at start, before it is opened)."""
+    try:
+        if os.path.getsize(crash_file_path()) > max_bytes:
+            with open(crash_file_path(), "rb") as fh:
+                fh.seek(-max_bytes // 2, os.SEEK_END)
+                data = fh.read()
+            with open(crash_file_path(), "wb") as fh:
+                fh.write(data)
+    except OSError:
+        pass
+
+
+def recover_temp_logs(temp_dir, dest_dir):
+    """Datalogs left recording when NoDiCE died: move them to `dest_dir` as
+    Recovered_<date>_NNN.csv so the next run can't overwrite them. Returns the
+    new paths."""
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(temp_dir)
+                       if n.startswith("tempLog_") and n.lower().endswith(".csv"))
+    except OSError:
+        return out
+    stamp = time.strftime("%Y%m%d_%H%M")
+    for i, name in enumerate(names, 1):
+        src = os.path.join(temp_dir, name)
+        try:
+            if os.path.getsize(src) == 0:
+                os.remove(src)
+                continue
+            os.makedirs(dest_dir, exist_ok=True)
+            dst = os.path.join(dest_dir, f"Recovered_{stamp}_{i:03d}.csv")
+            n = 1
+            while os.path.exists(dst):
+                n += 1
+                dst = os.path.join(dest_dir, f"Recovered_{stamp}_{i:03d}_{n}.csv")
+            import shutil
+            shutil.move(src, dst)
+            out.append(dst)
+        except OSError:
+            continue
+    return out
+
+
+def run_mainloop(app, max_restarts=20):
+    """Run the window; if an error ever escapes Tk's own loop, log it and
+    carry on rather than close (up to max_restarts in a row within a minute)."""
+    recent = []
+    while True:
+        try:
+            app.mainloop()
+            return                       # closed normally
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as exc:  # noqa: BLE001 - keep NoDiCE alive
+            log_exception(exc, "the main window loop")
+            now = time.time()
+            recent = [t for t in recent if now - t < 60] + [now]
+            try:
+                alive = bool(app.winfo_exists())
+            except Exception:
+                alive = False
+            if not alive or len(recent) > max_restarts:
+                return
+
+
+def exit_if_stuck(seconds, exit_=os._exit):
+    """Closing: if the process is still here after `seconds`, end it. Started
+    just before the window is destroyed; a normal close ends the process
+    first, so this never fires then."""
+    def fire():
+        try:
+            _append_log(f"Closing took over {seconds:.0f} s (the window got stuck tearing down); "
+                        "NoDiCE ended itself. Settings were saved first.")
+        except Exception:
+            pass
+        exit_(0)
+    t = threading.Timer(seconds, fire)
+    t.daemon = True
+    t.start()
+    return t
