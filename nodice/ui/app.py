@@ -1001,6 +1001,8 @@ class NoDiceApp(ctk.CTk):
                       hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
         ctk.CTkButton(tools, text="\U0001f50e  Find body bus", width=130, fg_color=("gray52", "gray35"),
                       hover_color=("gray45", "gray45"), command=self._on_find_body_bus).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(tools, text="\U0001f442  Listen to body bus", width=150, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_listen_body_bus).pack(side="left", padx=(0, 6))
         # Sleep test button REMOVED (v0.5.11): it proved the body bus transmit
         # works, but sleeping only one bus left the airbag (SRS) light on.
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
@@ -1682,6 +1684,22 @@ class NoDiceApp(ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.find_body_bus(d, p, self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_listen_body_bus(self):
+        if not messagebox.askokcancel(
+                "Listen to body bus", parent=self,
+                message="Key in position II, engine off.\n\nNoDiCE listens to the body bus for 60 seconds "
+                        "and sends nothing. While it listens: turn the clock knob, open and close a door, "
+                        "lock and unlock, switch the lights on and off.\n\nThen send me the lines it shows."):
+            return
+        d = self.selected_device()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.listen_body_bus(d, self._cb_status())
             finally:
                 self._note_traffic_log()
         self._run(work)

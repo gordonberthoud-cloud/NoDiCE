@@ -398,6 +398,19 @@ def _set_clock(device, pins, on_status, rec):
         return diag
 
 
+def listen_body_bus(device, on_status=None):
+    """Listen to body bus button: 60 s listen-only on the 125k MS bus (see
+    bus_finder.listen_body_bus). Logged to the CAN traffic logs."""
+    from . import bus_finder
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("listen-body-bus")
+    try:
+        return bus_finder.listen_body_bus(device, on_status=on_status, recorder=rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Find body bus button: try each way to open the 125k MS bus and report
     which one hears the car (see bus_finder). Logged to the CAN traffic logs."""

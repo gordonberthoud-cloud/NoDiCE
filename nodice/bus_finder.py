@@ -68,61 +68,75 @@ def _pass_all(channel):
     channel.start_pass_filter([0, 0, 0, 0], [0, 0, 0, 0])
 
 
-def _ms_standard(lib):
-    ch = lib.connect(c.CAN_PS, c.CAN_29BIT_ID, p1.MS_BAUDRATE)
-    ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
-    ch.set_config([(c.DATA_RATE, p1.MS_BAUDRATE), (c.LOOPBACK, 0),
-                   (c.BIT_SAMPLE_POINT, p1.MS_BIT_SAMPLE_POINT)])
-    _pass_all(ch)
+def _connect(lib, proto, flags, baud, setup):
+    """Connect, then run setup(channel); if setup fails, close the channel
+    before passing the error on. (Gordon's 2026-12-17 run: a failed set-up
+    left a channel open, so the last way tried got "hardware is busy".)"""
+    ch = lib.connect(proto, flags, baud)
+    try:
+        setup(ch)
+    except Exception:
+        try:
+            ch.disconnect()
+        except Exception:
+            pass
+        raise
     return ch
+
+
+def _ms_standard(lib):
+    def setup(ch):
+        ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
+        ch.set_config([(c.DATA_RATE, p1.MS_BAUDRATE), (c.LOOPBACK, 0),
+                       (c.BIT_SAMPLE_POINT, p1.MS_BIT_SAMPLE_POINT)])
+        _pass_all(ch)
+    return _connect(lib, c.CAN_PS, c.CAN_29BIT_ID, p1.MS_BAUDRATE, setup)
 
 
 def _ms_minimal(lib):
-    ch = lib.connect(c.CAN_PS, c.CAN_29BIT_ID, p1.MS_BAUDRATE)
-    ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
-    _pass_all(ch)
-    return ch
+    def setup(ch):
+        ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
+        _pass_all(ch)
+    return _connect(lib, c.CAN_PS, c.CAN_29BIT_ID, p1.MS_BAUDRATE, setup)
 
 
 def _ms_both_ids(lib):
-    ch = lib.connect(c.CAN_PS, CAN_ID_BOTH, p1.MS_BAUDRATE)
-    ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
-    ch.set_config([(c.DATA_RATE, p1.MS_BAUDRATE), (c.LOOPBACK, 0)])
-    _pass_all(ch)
-    return ch
+    def setup(ch):
+        ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
+        ch.set_config([(c.DATA_RATE, p1.MS_BAUDRATE), (c.LOOPBACK, 0)])
+        _pass_all(ch)
+    return _connect(lib, c.CAN_PS, CAN_ID_BOTH, p1.MS_BAUDRATE, setup)
 
 
 def _ps_at(proto, pins, baud, flags=c.CAN_29BIT_ID):
     def opener(lib):
-        ch = lib.connect(proto, flags, baud)
-        ch.set_config([(c.J1962_PINS, pins)])
-        ch.set_config([(c.DATA_RATE, baud), (c.LOOPBACK, 0)])
-        _pass_all(ch)
-        return ch
+        def setup(ch):
+            ch.set_config([(c.J1962_PINS, pins)])
+            ch.set_config([(c.DATA_RATE, baud), (c.LOOPBACK, 0)])
+            _pass_all(ch)
+        return _connect(lib, proto, flags, baud, setup)
     return opener
 
 
 def _ch1(proto, pins=None):
     def opener(lib):
-        ch = lib.connect(proto, CAN_ID_BOTH, p1.MS_BAUDRATE)
-        if pins is not None:
-            ch.set_config([(c.J1962_PINS, pins)])
-        _pass_all(ch)
-        return ch
+        def setup(ch):
+            if pins is not None:
+                ch.set_config([(c.J1962_PINS, pins)])
+            _pass_all(ch)
+        return _connect(lib, proto, CAN_ID_BOTH, p1.MS_BAUDRATE, setup)
     return opener
 
 
 def _ms_bare_both(lib):
-    ch = lib.connect(c.CAN_PS, CAN_ID_BOTH, p1.MS_BAUDRATE)
-    ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
-    _pass_all(ch)
-    return ch
+    def setup(ch):
+        ch.set_config([(c.J1962_PINS, p1.MS_PINS)])
+        _pass_all(ch)
+    return _connect(lib, c.CAN_PS, CAN_ID_BOTH, p1.MS_BAUDRATE, setup)
 
 
 def _ms_physical(lib):
-    ch = lib.connect(c.CAN, c.CAN_29BIT_ID | c.PHYSICAL_CHANNEL, p1.MS_BAUDRATE)
-    _pass_all(ch)
-    return ch
+    return _connect(lib, c.CAN, c.CAN_29BIT_ID | c.PHYSICAL_CHANNEL, p1.MS_BAUDRATE, _pass_all)
 
 
 def _attempts(pins):
@@ -153,8 +167,10 @@ def _attempts(pins):
         ("MS alone, 11-bit and 29-bit ids", ms(_ms_both_ids), "MS"),
         ("MS while HS is open (Set clock's way)", ms_with_hs, "MS"),
         ("Plain CAN 125k + PHYSICAL_CHANNEL (old tool's 1st try)", ms(_ms_physical), "MS"),
-        ("Pins 3+11 at 500k (does the pin switch happen at all?)",
-         ms(_ps_at(c.CAN_PS, p1.MS_PINS, 500000)), "MS"),
+        # Listen only: sending at the wrong speed onto the 125k body bus jams
+        # it until the adapter gives up (Gordon's dash slept ~20 s, 2026-12-17).
+        ("Pins 3+11 at 500k (does the pin switch happen at all?), listen only",
+         ms(_ps_at(c.CAN_PS, p1.MS_PINS, 500000)), "MS", False),
         ("Pins 11+3 (reversed) at 125k", ms(_ps_at(c.CAN_PS, 0x0B03, p1.MS_BAUDRATE)), "MS"),
         ("ISO15765_PS on pins 3+11 at 125k", ms(_ps_at(c.ISO15765_PS, p1.MS_PINS, p1.MS_BAUDRATE)), "MS"),
         # Round 3: listen only (nothing sent).
@@ -272,6 +288,92 @@ def summary(results):
                 + "\". Send me these lines and I'll switch NoDiCE to that way.")
     return ("RESULT: no way of opening the body bus heard real traffic (at most a few stray frames), while the engine bus did. "
             "The adapter probably isn't reaching OBD pins 3 + 11 at 125k. Send me these lines.")
+
+
+# ---------------------------------------------------------------------------
+# Listen to body bus (Gordon chose this, 2026-12-18): open the body bus the way
+# NoDiCE normally does and only LISTEN for a minute, while Gordon turns the
+# clock knob, opens a door, locks/unlocks. Nothing is sent. If even that hears
+# only a handful of frames, this adapter can't receive the P1 body bus over
+# J2534 and the next step is hardware (OBD breakout / other adapter).
+# ---------------------------------------------------------------------------
+
+LISTEN_LONG_S = 60.0
+REPORT_EVERY_S = 5.0
+
+
+def listen_body_bus(device, seconds=LISTEN_LONG_S, on_status=None, recorder=None,
+                    report_every=REPORT_EVERY_S, clock=time.monotonic):
+    """Listen-only on the 125k body bus. Returns {"frames", "ids": {id: info}}."""
+    on_status = on_status or (lambda m: None)
+    lib = j2534.shared.acquire(device.function_library)
+    stats = {}
+    total = 0
+    try:
+        ch, can = p1.open_ms_channel(lib, pass_all=True)
+        try:
+            try:
+                rb = ch.get_config(c.J1962_PINS)
+                on_status(f"Body bus open (adapter says pins = {rb:#06x}). Listening for "
+                          f"{seconds:.0f} s, sending nothing. Turn the clock knob, open and "
+                          "close a door, lock and unlock now.")
+            except Exception:  # noqa: BLE001
+                on_status(f"Body bus open. Listening for {seconds:.0f} s, sending nothing. "
+                          "Turn the clock knob, open and close a door, lock and unlock now.")
+            start = clock()
+            next_report = start + report_every
+            last_total, last_ids = 0, 0
+            while clock() - start < seconds:
+                for f in can.receive(max_frames=64, timeout_ms=100):
+                    total += 1
+                    if recorder is not None:
+                        recorder.frame("RX", "MS", f)
+                    data = bytes(f.data)
+                    st = stats.get(f.can_id)
+                    if st is None:
+                        stats[f.can_id] = {"count": 1, "first": data, "last": data, "changes": 0}
+                    else:
+                        st["count"] += 1
+                        if data != st["last"]:
+                            st["changes"] += 1
+                            st["last"] = data
+                now = clock()
+                if now >= next_report:
+                    t = now - start
+                    on_status(f"[{t:4.0f} s] {total} frames from {len(stats)} ids so far "
+                              f"(+{total - last_total} frames, +{len(stats) - last_ids} new ids)")
+                    last_total, last_ids = total, len(stats)
+                    next_report += report_every
+        finally:
+            try:
+                ch.disconnect()
+            except Exception:
+                pass
+    finally:
+        j2534.shared.release(lib)
+    for line in listen_summary(total, stats, seconds):
+        on_status(line)
+        if recorder is not None:
+            recorder.note(line)
+    return {"frames": total, "ids": stats}
+
+
+def listen_summary(total, stats, seconds):
+    lines = []
+    rate = total / max(1.0, seconds)
+    if total == 0:
+        lines.append("RESULT: heard NOTHING on the body bus in a whole minute.")
+    elif total < REAL_TRAFFIC * seconds / 3:
+        lines.append(f"RESULT: only {total} frames in {seconds:.0f} s ({rate:.1f}/s). A working body bus "
+                     "sends hundreds a second, so this adapter is missing almost everything.")
+    else:
+        lines.append(f"RESULT: the body bus WORKS: {total} frames in {seconds:.0f} s ({rate:.0f}/s) "
+                     f"from {len(stats)} ids. Send me these lines.")
+    busiest = sorted(stats.items(), key=lambda kv: (-kv[1]["changes"], -kv[1]["count"]))[:20]
+    for cid, st in busiest:
+        lines.append(f"  {cid:08X}: {st['count']} frames, data changed {st['changes']}x, last "
+                     + " ".join(f"{b:02X}" for b in st["last"]))
+    return lines
 
 
 # ---------------------------------------------------------------------------
