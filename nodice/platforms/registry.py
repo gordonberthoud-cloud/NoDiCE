@@ -10,6 +10,45 @@ PLATFORMS = [
     "Ford_KWP", "Ford_UDS", "Ford_S197", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912",
 ]
 DEFAULT = "P1"
+
+# How the platform list is shown (Gordon, 2026-12-14): grouped by maker, with
+# names that say what each is for. The keys above stay the same (they're
+# saved in settings and .ecu files); only what you see changes.
+GROUPS = [
+    ("Volvo", ["P1", "P1_UDS", "P2", "P2_250", "P2_UDS", "P80", "P3", "SPA"]),
+    ("Ford", ["Ford_KWP", "Ford_UDS", "Ford_S197"]),
+    ("VW / Audi (VAG)", ["VAG", "VAG_MED91", "VAG_MED912"]),
+    ("Haval / GWM", ["Haval_UDS"]),
+]
+LABELS = {
+    "P1": "P1 (D2 over CAN)",
+    "P1_UDS": "P1 UDS",
+    "P2": "P2 (D2 over CAN)",
+    "P2_250": "P2 (250k CAN)",
+    "P2_UDS": "P2 UDS",
+    "P80": "P80 (250k CAN)",
+    "P3": "P3 (UDS)",
+    "SPA": "SPA (UDS)",
+    "Ford_KWP": "Ford KWP2000",
+    "Ford_UDS": "Ford UDS (European Fords)",
+    "Ford_S197": "Ford S197 Mustang 4.6 (2005-10)",
+    "VAG": "VAG TP2.0 (EDC17 diesel)",
+    "VAG_MED91": "VAG TP2.0 MED9.1 (petrol)",
+    "VAG_MED912": "VAG TP2.0 MED9.1.2 (petrol)",
+    "Haval_UDS": "Haval UDS",
+}
+
+
+def label(platform):
+    """The name shown for a platform key."""
+    return LABELS.get(platform, platform)
+
+
+def group_of(platform):
+    for name, keys in GROUPS:
+        if platform in keys:
+            return name
+    return "Other"
 SUPPORTED = {"P1"}
 # Platforms where NoDiCE's read AND flash have been proven on a real car.
 TESTED = {"P1"}
@@ -157,5 +196,5 @@ def supported(platform):
 
 
 def unsupported_message(platform):
-    return (f"NoDiCE can't talk to {platform} cars yet. Reading, flashing, logging and the other car "
+    return (f"NoDiCE can't talk to {label(platform)} cars yet. Reading, flashing, logging and the other car "
             "actions only work on P1 (D2 over CAN, ME9.0) for now. The CAN tab works on any car.")
