@@ -88,8 +88,10 @@ def rescue_prompt(reason, ask=rescue.native_ask, reinstall=rescue.reinstall, exi
                  "NoDiCE is not responding")
     if answer == rescue.IDYES:
         reinstall()
+        rescue.mark_clean_exit()        # the freeze is already logged
         exit_(0)
     elif answer == rescue.IDNO:
+        rescue.mark_clean_exit()
         exit_(1)
     return "waiting"
 
@@ -263,6 +265,8 @@ def start(root):
     last_tick = [time.monotonic()]
 
     def tick():
+        if getattr(root, "_closing", False):
+            return
         dog.beat()
         now = time.monotonic()
         if now - last_tick[0] > TICK_GAP_S:
@@ -316,6 +320,8 @@ def start(root):
         while True:
             time.sleep(POLL_S)
             try:
+                if getattr(root, "_closing", False):
+                    continue            # closing: exit_if_stuck handles a slow teardown
                 reason = dog.check()
                 if reason:
                     try:

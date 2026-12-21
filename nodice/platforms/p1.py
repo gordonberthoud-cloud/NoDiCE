@@ -120,18 +120,27 @@ def open_ms_channel(library, pass_all=False):
     its CAN log shows whether the body bus is alive and what the DIM answers);
     otherwise the old tool's two pass filters are used."""
     channel = library.connect(c.CAN_PS, c.CAN_29BIT_ID, MS_BAUDRATE)
-    channel.set_config([(c.J1962_PINS, MS_PINS)])
-    channel.set_config([
-        (c.DATA_RATE, MS_BAUDRATE),
-        (c.LOOPBACK, 0),
-        (c.BIT_SAMPLE_POINT, MS_BIT_SAMPLE_POINT),
-    ])
-    if pass_all:
-        channel.start_pass_filter([0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00])
-    else:
-        channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
-        channel.start_pass_filter([0x00, 0x00, 0x07, 0x00], [0x00, 0x00, 0x07, 0x00])
-    channel.clear_rx_buffer()
+    try:
+        channel.set_config([(c.J1962_PINS, MS_PINS)])
+        channel.set_config([
+            (c.DATA_RATE, MS_BAUDRATE),
+            (c.LOOPBACK, 0),
+            (c.BIT_SAMPLE_POINT, MS_BIT_SAMPLE_POINT),
+        ])
+        if pass_all:
+            channel.start_pass_filter([0x00, 0x00, 0x00, 0x00], [0x00, 0x00, 0x00, 0x00])
+        else:
+            channel.start_pass_filter([0x00, 0x00, 0x00, 0x01], [0x00, 0x00, 0x00, 0x01])
+            channel.start_pass_filter([0x00, 0x00, 0x07, 0x00], [0x00, 0x00, 0x07, 0x00])
+        channel.clear_rx_buffer()
+    except Exception:
+        # Don't leave the adapter's channel open: the Mongoose has few, and a
+        # leaked one made the next open fail with "hardware is busy".
+        try:
+            channel.disconnect()
+        except Exception:
+            pass
+        raise
     return channel, J2534CanChannel(channel)
 
 

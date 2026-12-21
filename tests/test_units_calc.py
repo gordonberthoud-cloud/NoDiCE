@@ -107,7 +107,7 @@ class BodyBusRound3Test(unittest.TestCase):
         from nodice.j2534 import constants as c
         attempts = bus_finder._attempts(0x060E)
         quiet = [a for a in attempts if len(a) > 3 and a[3] is False]
-        self.assertEqual(len(quiet), 4)
+        self.assertEqual(len(quiet), 5)
         self.assertEqual(c.CAN_CH1, 0x9000)
         self.assertEqual(c.ISO15765_CH1, 0x9400)
 
