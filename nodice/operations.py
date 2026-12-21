@@ -398,6 +398,19 @@ def _set_clock(device, pins, on_status, rec):
         return diag
 
 
+def listen_body_bus(device, on_status=None):
+    """Listen to body bus button: 60 s listen-only on the 125k MS bus (see
+    bus_finder.listen_body_bus). Logged to the CAN traffic logs."""
+    from . import bus_finder
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("listen-body-bus")
+    try:
+        return bus_finder.listen_body_bus(device, on_status=on_status, recorder=rec)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 def find_body_bus(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Find body bus button: try each way to open the 125k MS bus and report
     which one hears the car (see bus_finder). Logged to the CAN traffic logs."""
@@ -1108,10 +1121,119 @@ class FordLoggerSession(LoggerSession):
         return values
 
 
+class _Edc17LogLink:
+    """What LoggerSession.run needs from a connection: `.can` with
+    clear_rx()/clear_tx(). Holds the KWP client that the poll reads through."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.client = conn.client
+        self.channel = conn.channel
+        self.can = self
+
+    def clear_rx(self):
+        # The TP2.0 link manages its own framing/state; clearing the raw
+        # channel buffer is best-effort and not required for a KWP request.
+        try:
+            self.channel.clear_rx_buffer()
+        except Exception:
+            pass
+
+    def clear_tx(self):
+        pass
+
+
+class _Edc17LogConnection:
+    """Context manager: opens the EDC17 engine ECU over VAG TP2.0 for logging
+    and starts a KWP2000 diagnostic session. NEVER TESTED on a car."""
+
+    def __init__(self, device, pins=None):
+        self._cc = ClientConnection(device, "VAG", pins=pins)
+
+    def __enter__(self):
+        conn = self._cc.__enter__()
+        if hasattr(conn.client, "start_session"):
+            try:
+                conn.client.start_session()
+            except Exception:
+                pass
+        return _Edc17LogLink(conn)
+
+    def __exit__(self, *exc):
+        return self._cc.__exit__(*exc)
+
+
+class Edc17LoggerSession(LoggerSession):
+    """Bosch EDC17 (VAG) logging over TP2.0: read each channel's RAM address
+    with KWP2000 Read Memory By Address (0x23), one request per channel, and
+    assemble the bytes little-endian (TriCore). Same poll loop, CSV and UI as
+    the Volvo logger. Read-only. NEVER TESTED on a car.
+
+    Some EDC17 variants restrict 0x23 at runtime; an address the ECU refuses is
+    reported once and then shown as 0, like the Ford logger. Only an ECU that
+    stops answering everything ends the session.
+    """
+
+    POLL_PERIOD_S = 0.0          # one request per channel: go round as fast as it answers
+
+    def __init__(self, device, parameters, pins=None, on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._refused = set()
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _Edc17LogConnection(self.device, self.pins)
+
+    def _register(self, can):
+        self._refused = set()    # new list: give every channel a fresh chance
+
+    def _poll(self, can):
+        values, answered, last = [], 0, None
+        for param in self.parameters:
+            key = (param.addr, param.size)
+            if key in self._refused:
+                values.append(0)
+                continue
+            try:
+                raw = can.client.read_memory_by_address(param.addr, param.size)
+            except kwp_proto.KwpError as exc:
+                # A negative response (e.g. serviceNotSupported, requestOutOfRange)
+                # is permanent for this address: skip it from now on, like a PID
+                # the ECU doesn't have. Likely for a wrong (tentative) address.
+                last = exc
+                values.append(0)
+                self._refused.add(key)
+                self._say(f"{param.name}: the ECU refused this address ({exc}); skipping it.")
+                continue
+            except Exception as exc:  # noqa: BLE001 - transient (timeout/transport)
+                # Don't permanently drop a good channel over a bus hiccup; let
+                # the run loop count it toward its own retry limit.
+                last = exc
+                values.append(0)
+                continue
+            # KWP returns the memory bytes in address order; TriCore is
+            # little-endian, so the low byte comes first.
+            value = 0
+            for i, byte in enumerate(raw[:param.size]):
+                value |= byte << (8 * i)
+            values.append(value)
+            answered += 1
+        if answered == 0:
+            if self.parameters and all((p.addr, p.size) in self._refused for p in self.parameters):
+                raise RuntimeError(
+                    "The ECU refused every channel. Read Memory By Address (0x23) may be "
+                    "restricted on this EDC17, or the addresses are wrong for this software.")
+            if last is not None:
+                raise last       # transient: the run loop retries up to MAX_ERRORS
+        return values
+
+
 def logger_session(device, parameters, pins, platform=None, on_status=None):
     """The right Logger session for the selected platform."""
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "tp20":
+        return Edc17LoggerSession(device, parameters, pins=pins, on_status=on_status)
     return LoggerSession(device, parameters, pins=pins)
 
 

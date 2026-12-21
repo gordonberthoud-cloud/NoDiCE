@@ -280,7 +280,8 @@ class A2LPicker(ctk.CTkToplevel):
     def __init__(self, parent, state, existing=()):
         super().__init__(parent)
         apply_popup_icon(self)
-        self.title(f"Add parameters from an A2L  ({state.platform})")
+        from ..platforms import registry as _reg
+        self.title(f"Add parameters from an A2L  ({_reg.label(state.platform)})")
         self._existing = list(existing)   # parameters already in the Logger
         self.geometry("1180x720")
         self._st = state

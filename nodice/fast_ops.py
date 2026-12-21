@@ -168,7 +168,7 @@ def fast_flash(device, ecu_addr, firmware_path, pins=p1.PINS_DEFAULT, allow_boot
     should_stop = should_stop or (lambda: False)
     image = load_full_image(firmware_path)       # checks before touching the car
 
-    rec, on_status = _session(device, ecu_addr, pins, "Flash", on_status)
+    rec, on_status = _session(device, ecu_addr, pins, "Compare" if compare_only else "Flash", on_status)
     step = _Steps(on_status, 5 if compare_only else 7)
     result = {"written": False, "steps": [], "bytes": 0}
     try:
@@ -176,11 +176,13 @@ def fast_flash(device, ecu_addr, firmware_path, pins=p1.PINS_DEFAULT, allow_boot
             try:
                 on_state("start_pbl")
                 loader = _enter(conn, ecu_addr, step, on_status)
-                chip = loader.ident()
-                if (chip["manufacturer"], chip["device"]) != (0x20, 0x8835):
-                    raise fl.FastLoaderError(
-                        f"Unexpected flash chip (maker 0x{chip['manufacturer']:02X}, device "
-                        f"0x{chip['device']:04X}); NoDiCE's loader only writes the ST M58BW016.")
+                if not compare_only:
+                    # Compare only reads, so it leaves the chip alone entirely.
+                    chip = loader.ident()
+                    if (chip["manufacturer"], chip["device"]) != (0x20, 0x8835):
+                        raise fl.FastLoaderError(
+                            f"Unexpected flash chip (maker 0x{chip['manufacturer']:02X}, device "
+                            f"0x{chip['device']:04X}); NoDiCE's loader only writes the ST M58BW016.")
                 on_state("compare")
                 step("Comparing the ECU with the file")
                 steps, compared = plan_flash(loader, image, allow_boot, on_status)

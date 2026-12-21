@@ -142,3 +142,85 @@ class SleepTest(unittest.TestCase):
         sent = self._run("hs")
         self.assertNotIn(bytes([0xFF, 0x86]), sent["MS"])
         self.assertIn(bytes([0xFF, 0x86]), sent["HS"])
+
+
+class Round3FixesTest(unittest.TestCase):
+    def test_failed_setup_closes_channel(self):
+        closed = []
+
+        class Ch:
+            def set_config(self, params):
+                raise RuntimeError("ERR_NOT_SUPPORTED")
+            def disconnect(self):
+                closed.append(True)
+
+        class Lib:
+            def connect(self, *a):
+                return Ch()
+        with self.assertRaises(RuntimeError):
+            bus_finder._ps_at(c.CAN_PS, 0x0B03, 125000)(Lib())
+        self.assertEqual(closed, [True])
+
+    def test_ms_channel_open_failure_closes(self):
+        from nodice.platforms import p1
+        closed = []
+
+        class Ch:
+            def set_config(self, params):
+                raise RuntimeError("nope")
+            def disconnect(self):
+                closed.append(True)
+
+        class Lib:
+            def connect(self, *a):
+                return Ch()
+        with self.assertRaises(RuntimeError):
+            p1.open_ms_channel(Lib())
+        self.assertEqual(closed, [True])
+
+    def test_500k_step_sends_nothing(self):
+        steps = [a for a in bus_finder._attempts(0x060E) if "3+11 at 500k" in a[0]]
+        self.assertEqual(len(steps), 1)
+        self.assertIs(steps[0][3], False)
+
+
+class ListenBodyBusTest(unittest.TestCase):
+    def _run(self, frames_per_read):
+        from nodice.can.frame import CanFrame
+        t = [0.0]
+        lines = []
+        sent = []
+
+        class Can:
+            n = 0
+            def receive(self, max_frames=64, timeout_ms=100):
+                t[0] += 0.1
+                Can.n += 1
+                return [CanFrame(0x0131726C, bytes([Can.n % 3] + [0] * 7), extended=True)] * frames_per_read
+            def send(self, f):
+                sent.append(f)
+
+        class Ch:
+            def get_config(self, p): return 0x030B
+            def disconnect(self): pass
+
+        dev = mock.Mock(function_library="x.dll")
+        with mock.patch.object(bus_finder.j2534.shared, "acquire", return_value=object()), \
+             mock.patch.object(bus_finder.j2534.shared, "release"), \
+             mock.patch.object(bus_finder.p1, "open_ms_channel", return_value=(Ch(), Can())):
+            res = bus_finder.listen_body_bus(dev, seconds=10, on_status=lines.append,
+                                             report_every=5, clock=lambda: t[0])
+        self.assertEqual(sent, [])
+        return res, lines
+
+    def test_working_bus(self):
+        res, lines = self._run(30)
+        self.assertGreater(res["frames"], 2000)
+        self.assertTrue(any("WORKS" in ln for ln in lines))
+        self.assertTrue(any("0131726C" in ln and "changed" in ln for ln in lines))
+        self.assertTrue(any("[   5 s]" in ln for ln in lines))
+
+    def test_silent_bus(self):
+        res, lines = self._run(0)
+        self.assertEqual(res["frames"], 0)
+        self.assertTrue(any("heard NOTHING" in ln for ln in lines))

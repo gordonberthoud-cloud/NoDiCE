@@ -42,7 +42,7 @@ def R(code):
     return code + 0x40
 
 
-E_OK, E_CRC = 0x00, 0x09
+E_OK, E_CRC, E_UNKNOWN = 0x00, 0x09, 0x0C
 ERRORS = {
     0x02: "that address or length is outside what the loader allows",
     0x03: "that's the boot area (or the 0x90000 block): it needs 'Allow boot area writes'",
@@ -88,7 +88,7 @@ def load_image():
 
 
 class FastLoaderError(RuntimeError):
-    pass
+    code = None         # the loader's error code, when it answered with one
 
 
 def _u32(v):
@@ -155,7 +155,9 @@ class FastLoader:
             if d[0] != FL_ID:
                 continue
             if d[1] == R_ERROR and d[2] == cmd:
-                raise FastLoaderError(self._error_text(cmd, d[3], _be32(d[4:8])))
+                exc = FastLoaderError(self._error_text(cmd, d[3], _be32(d[4:8])))
+                exc.code = d[3]
+                raise exc
             if d[1] in codes:
                 return d
         raise FastLoaderError(f"No answer from the NoDiCE loader (command 0x{cmd:02X})")
@@ -302,8 +304,13 @@ class FastLoader:
                 self.can.send_many(frames, 5000)
                 self.can.send(trailer, 1000)
                 status = self._wblock_status(block)
+                if status is None and pos + len(chunk) == len(data) \
+                        and self.crc(addr + pos, len(chunk)) == crc32(chunk):
+                    status = E_OK        # only the last answer got lost
                 if status == E_OK:
                     break
+                if status is None:
+                    raise FastLoaderError(f"The loader stopped while writing 0x{addr + pos:X}")
                 self.resends += 1
                 self.on_status(f"Block at 0x{addr + pos:X} arrived damaged; sending it again")
             else:
@@ -315,15 +322,25 @@ class FastLoader:
                 pause_point()          # the loader just waits for the next block
 
     def _wblock_status(self, block, timeout_ms=None):
+        """The loader's verdict on `block`; None when it has stopped writing
+        (it does after the last block) and no verdict came through."""
         timeout_ms = timeout_ms or self.block_timeout_ms
         try:
             d = self._wait(C_WRITE, [R(C_WBLOCK_END)], timeout_ms=timeout_ms)
         except FastLoaderError as exc:
             if "No answer" not in str(exc):
                 raise
-            # Lost trailer: ask the loader to forget the block, then resend.
+            # Our trailer or the loader's answer got lost. Asking the loader to
+            # forget the block shows which one it is waiting for.
             self._cmd(C_WBLOCK_RETRY)
-            d = self._wait(C_WRITE, [R(C_WBLOCK_END)], timeout_ms=timeout_ms)
+            try:
+                d = self._wait(C_WBLOCK_RETRY, [R(C_WBLOCK_END)], timeout_ms=timeout_ms)
+            except FastLoaderError as refused:
+                if refused.code == E_UNKNOWN:
+                    return None
+                raise
+            if ((d[2] << 8) | d[3]) == (block + 1) & 0xFFFF:
+                return E_OK              # it has this one already
         if ((d[2] << 8) | d[3]) != block and d[4] == E_OK:
             raise FastLoaderError("The loader answered for the wrong block")
         return d[4]
@@ -427,7 +444,8 @@ def finalize_plan(steps, image, marker1, marker2):
     if not any(s.action == "erase" for s in steps):
         return steps
     markers = [marker1]
-    if any(s.action == "erase" and s.lo == 0x1E0000 for s in steps):
+    if (any(s.action == "erase" and s.lo == 0x1E0000 for s in steps)
+            or (marker1 is not None and 0x1E0000 <= marker1 < 0x1F0000)):   # erased for marker 1
         markers.append(marker2)
     last = []
     for m in markers:

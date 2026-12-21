@@ -46,3 +46,74 @@ NOTES = (
     "then compare that read byte-for-byte against the owner's known-good file "
     "before trusting it. No writing at this stage."
 )
+
+
+# ---------------------------------------------------------------------------
+# Logger channels (RAM measurement addresses)
+# ---------------------------------------------------------------------------
+# NoDiCE ships a RAM-channel list for the coworker's C1152 ECU (Bosch
+# 1037544704, 2.0 TDI CJAA). It was recovered OFFLINE, with no live car, by
+# matching the code around each RAM access in a reference C908 map pack
+# (03L906019DA, SW 1037508370) against the C1152 flash, then porting the
+# addresses. There is no A2L for this ECU, so these addresses are NOT from the
+# manufacturer -- each carries a confidence tier (the `match` field), measured
+# by hiding known channels and re-finding them:
+#
+#   confirmed  the code around the access matches uniquely in both builds
+#   likely     a strong single match, or interpolated right next to a confirmed
+#              channel (<0x20 bytes): ~80-90% land exactly right
+#   tentative  interpolated across a 0x20-0x100 gap: ~40-60% right -- a lead to
+#              check on the car, not a fact
+#
+# Reading these live over TP2.0 (KWP2000 Read Memory By Address 0x23) is NEVER
+# TESTED and some EDC17 restrict 0x23 at runtime. Treat a value that doesn't
+# make sense as a wrong address, confirm it on the car, and Edit it by hand.
+
+import csv as _csv
+import gzip as _gzip
+import os as _os
+
+CHANNELS_FILE = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                              "..", "data", "edc17", "c1152_channels.csv.gz")
+
+# Confidence tiers worth showing in the picker, best first.
+CHANNEL_TIERS = ("confirmed", "likely", "tentative")
+
+
+def channels_available():
+    return _os.path.isfile(CHANNELS_FILE)
+
+
+def load_channels():
+    """The bundled C1152 RAM channels as LogParameters, newest-match first.
+
+    Each parameter's `match` holds its confidence tier and `source_addr` the
+    reference-file address it was ported from. Returns [] if the list is
+    missing. Never touches a car.
+    """
+    from ..logging_params import LogParameter
+    if not channels_available():
+        return []
+    out = []
+    with _gzip.open(CHANNELS_FILE, "rt", newline="", encoding="utf-8") as fh:
+        for row in _csv.DictReader(fh):
+            addr = (row.get("c1152_addr") or "").strip()
+            if not addr:
+                continue
+            try:
+                out.append(LogParameter(
+                    name=(row.get("name") or "").strip(),
+                    addr=int(addr, 16),
+                    size=int(row.get("size") or 1),
+                    data_type=("float" if (row.get("data_type") or "").strip() == "float" else "int"),
+                    unit=(row.get("unit") or "").strip(),
+                    is_signed=(str(row.get("signed") or "0").strip() == "1"),
+                    factor=float(row.get("factor") or 1.0),
+                    offset=float(row.get("offset") or 0.0),
+                    match=(row.get("confidence") or "").strip(),
+                    source_addr=(int(row["c908_addr"], 16) if (row.get("c908_addr") or "").strip() else None),
+                    description=f"EDC17 C1152 ({(row.get('confidence') or '').strip()})",
+                ))
+            except (ValueError, KeyError):
+                continue
+    return out
