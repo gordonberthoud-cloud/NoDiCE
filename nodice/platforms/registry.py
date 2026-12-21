@@ -128,7 +128,7 @@ CAPS = {
     # steps (nodice/platforms/ford_s197.py).
     "Ford_S197": {"obd", "logger"},
     "Haval_UDS": _UDS_CAPS,
-    "VAG":       {"read", "flash", "pin"},
+    "VAG":       {"read", "flash", "logger", "pin"},   # EDC17 diesel: RAM logging over TP2.0
     "VAG_MED91": {"read", "flash", "pin"},
     "VAG_MED912": {"read", "flash", "pin"},
 }
