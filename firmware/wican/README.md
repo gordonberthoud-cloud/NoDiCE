@@ -4,8 +4,8 @@ The WiCAN Pro can run a script from its memory card and finish a flash by
 itself, so it doesn't matter if the phone or laptop disconnects.
 
 **Status: tested only against NoDiCE's pretend ECU. It has never run on a real
-WiCAN Pro or a real ECU.** NoDiCE's fast loader, which it depends on, hasn't
-run on a real ECU either.
+WiCAN Pro or a real ECU.** The fast loader it depends on has
+read a real ECU correctly (2026-12-21) but has not written one yet.
 
 **For an ECU on the bench only.** In a car the body bus (pins 3+11) would have
 to sleep too, and the WiCAN can't do that while it flashes.
