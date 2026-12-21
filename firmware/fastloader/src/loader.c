@@ -131,9 +131,13 @@ static uint8_t flash_prepare(void)
     uint32_t mfr, dev;
     if (g_flash_ready) return E_OK;
     if (hal_flash_type() != FLASH_TYPE_ST32) return E_CHIP;
+    /* Write protection off FIRST, as Volvo's loader does (0x7F8548 before
+       0x7F9F28): asking the chip for its ID is a store to the flash, and a
+       store while BR0's write protect is on is a bus error that resets the
+       ECU. (Found on the car 2026-12-21: Compare died at IDENT.) */
+    hal_flash_unprotect();
     hal_flash_identify(&mfr, &dev);
     if ((mfr & 0xFFu) != FLASH_MFR_ST || (dev & 0xFFFFu) != FLASH_DEV_BW016) return E_CHIP;
-    hal_flash_unprotect();
     g_flash_ready = 1;
     return E_OK;
 }
@@ -385,7 +389,10 @@ static void process(void)
     case C_IDENT: {
         uint32_t mfr = 0, dev = 0;
         uint8_t t = hal_flash_type();
-        if (t == FLASH_TYPE_ST32) hal_flash_identify(&mfr, &dev);
+        if (t == FLASH_TYPE_ST32) {
+            hal_flash_unprotect();          /* see flash_prepare(): never store while protected */
+            hal_flash_identify(&mfr, &dev);
+        }
         send(R(C_IDENT), 0, (uint8_t)mfr, (uint8_t)(dev >> 8), (uint8_t)dev, t, 0);
         break;
     }
