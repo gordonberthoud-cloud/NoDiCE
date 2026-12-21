@@ -1,0 +1,194 @@
+"""A pretend WiCAN Pro: runs the real flash script against the pretend ECU.
+
+The script runs in the real script language (Berry, the version the WiCAN
+firmware uses, see firmware/wican). Every WiCAN function it calls arrives
+here and behaves as MeatPi documents it: a send drops what was received
+before it, only flash_* may be used after flash_commit(), Stop is a kill
+before the commit and a request after it, and a run that doesn't end well
+leaves the lock on. Written from MeatPi's documentation; none of their code
+is used. Not tested against a real WiCAN Pro.
+
+The script's clock is this class's own: waiting for something that never
+comes costs no real time beyond a short look.
+"""
+
+import json
+import os
+import subprocess
+import time
+
+from nodice import wican
+from nodice.can.frame import CanFrame
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FW = os.path.join(ROOT, "firmware", "wican")
+HOST = os.path.join(FW, "build", "berry_host")
+PRELUDE = os.path.join(FW, "prelude.be")
+
+ANSWER_WAIT_S = 0.6       # the pretend ECU answers far sooner than this
+
+
+def build_host():
+    """The script runner's path, or None where Berry hasn't been fetched.
+
+    `make -C firmware/wican` fetches it once. NODICE_REQUIRE_BERRY=1 (set in
+    the workflow) turns a missing one into an error, so the tests can't be
+    skipped there without anyone noticing.
+    """
+    have = os.path.exists(os.path.join(FW, "build", "berry", "src", "berry.h"))
+    need = os.environ.get("NODICE_REQUIRE_BERRY") == "1"
+    if os.name != "posix" or not (have or need):
+        return None
+    r = subprocess.run(["make", "-s"], cwd=FW, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("building the script runner failed:\n" + r.stdout + r.stderr)
+    return HOST
+
+
+class Unplugged(Exception):
+    """The WiCAN lost power (raised by a test's hook)."""
+
+
+class Raise(Exception):
+    def __init__(self, kind, msg):
+        super().__init__(msg)
+        self.kind = kind
+
+
+class PretendWican:
+    def __init__(self, ecu, job):
+        self.ecu = ecu
+        self.sd = {"/sd/job.nwj": bytes(job)}
+        self.lock = "idle"
+        self.on_send = lambda data: None    # may raise Unplugged / Raise, or return "lose"
+        self.on_reply = lambda data: None   # may return "lose"
+        self.sent = []
+
+    def run(self, **params):
+        """One async run. Returns True when the script ended without an error."""
+        self.params = dict({"job": "/sd/job.nwj"}, **params)
+        self.committed = self.abort = self.killed = False
+        self.log, self.phases, self.progress, self.states = [], [], (0, 0), []
+        self.clock_us = 0.0
+        self.t0 = time.monotonic()
+        p = subprocess.Popen([HOST, PRELUDE, wican.SCRIPT_PATH], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for line in p.stdout:
+                if not line.startswith("["):         # Berry's own error text
+                    print("berry:", line.rstrip())
+                    continue
+                p.stdin.write(json.dumps(self._answer(json.loads(line))) + "\n")
+                p.stdin.flush()
+            self.error = p.stderr.read()
+            ok = p.wait(10) == 0 and not self.abort
+        except Unplugged:
+            p.kill()
+            p.wait()
+            self.lock = "recovery" if self.lock == "committed" or self.lock == "failed" else self.lock
+            return False
+        finally:
+            for f in (p.stdin, p.stdout, p.stderr):
+                try:
+                    f.close()
+                except BrokenPipeError:
+                    pass
+        if self.committed:
+            self.lock = "idle" if ok else "failed"
+        return ok
+
+    def stop(self):
+        """The Stop button."""
+        if self.committed:
+            self.abort = True
+        else:
+            self.killed = True
+
+    def _answer(self, call):
+        name, args = call[0], call[1:]
+        try:
+            if self.killed:
+                raise Raise("killed", "script stopped by request")
+            return {"v": getattr(self, "do_" + name)(*args)}
+        except Raise as exc:
+            return {"raise": exc.kind, "msg": str(exc)}
+
+    # ---- the bus ---------------------------------------------------------
+
+    def do_flash_can_send(self, can_id, data, ext):
+        data = bytes.fromhex(data)
+        assert can_id == 0xFFFFE and ext and len(data) == 8
+        if data[0] == 0x7A and data[1] in (0x38, 0x3E):
+            assert self.committed, "wrote or erased before flash_commit"
+        assert data[:2] != b"\x7A\x3B", "unlocked the boot area"
+        what = self.on_send(data)
+        self.ecu.receive(1000, 0)          # what has arrived so far...
+        self.ecu.clear_rx()                # ...is dropped by the send
+        self.sent.append(data)
+        if what != "lose":
+            self.ecu.send(CanFrame(can_id, data, extended=True))
+        return True
+
+    def do_flash_can_recv(self, timeout_ms, ids):
+        start = time.monotonic()
+        real = min(timeout_ms / 1000.0, ANSWER_WAIT_S)
+        while True:
+            left = real - (time.monotonic() - start)
+            got = self.ecu.receive(1, max(0, int(left * 1000)))
+            if got and self.on_reply(bytes(got[0].data)) == "lose":
+                continue
+            if got:
+                return [got[0].can_id, bytes(got[0].data).hex()]
+            if left <= 0 or (self.ecu.proc is not None and self.ecu.proc.poll() is not None):
+                break                      # nothing, or the ECU has no power
+        self.clock_us += max(0.0, timeout_ms / 1000.0 - (time.monotonic() - start)) * 1e6
+        return None
+
+    # ---- the card ----------------------------------------------------------
+
+    def do_flash_file_size(self, path):
+        assert path.startswith("/sd/")
+        return len(self.sd[path]) if path in self.sd else None
+
+    def do_flash_file_read(self, path, off, n):
+        assert path.startswith("/sd/") and 1 <= n <= 4096
+        if path not in self.sd:
+            return None
+        return self.sd[path][off:off + n].hex()
+
+    # ---- the run ---------------------------------------------------------
+
+    def do_flash_commit(self, label):
+        self.committed = True
+        self.lock = "committed"
+        return True
+
+    def do_flash_abort_requested(self):
+        return self.abort
+
+    def do_flash_state(self, s):
+        assert s in ("untouched", "loader", "unknown")
+        self.states.append(s)
+
+    def do_flash_phase(self, s):
+        self.phases.append(s)
+
+    def do_flash_progress(self, a, b):
+        assert 0 <= a <= b
+        self.progress = (a, b)
+
+    def do_flash_log(self, s):
+        assert len(s) <= 120, "the WiCAN cuts log lines at 120 characters: " + s
+        self.log.append(s)
+
+    def do_flash_param(self, name):
+        return self.params.get(name)
+
+    def do_flash_micros(self):
+        return int((time.monotonic() - self.t0) * 1e6 + self.clock_us)
+
+    def do_millis(self):
+        return self.do_flash_micros() // 1000
+
+    def do_sleep_ms(self, n):
+        self.clock_us += n * 1000

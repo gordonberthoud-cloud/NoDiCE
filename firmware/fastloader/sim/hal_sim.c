@@ -9,6 +9,7 @@
  *   SIM_FLASH      file with the starting 2 MB flash contents (default: blank)
  *   SIM_FLASH_OUT  where the flash is saved when the ECU resets
  *   SIM_MARKER     address of the "software valid" marker (default 0x1FFFFC)
+ *   SIM_MARKER2    address of the 0x1E0000 block's marker (default 0x1EFFFC)
  *   SIM_REORDER    1 = hand back buffered frames out of order (like the 13
  *                  receive buffers can on the real chip)
  *   SIM_DROP       drop the Nth frame the PC sends (once), to test resends
@@ -38,8 +39,8 @@ static uint8_t  flash[FLASH_SIZE];
 static uint8_t  ram[RAM_SIZE];
 static uint8_t  cmf[CMF_SIZE];
 
-static uint8_t  queue[MAILBOXES][8];
-static int      queued;
+static uint8_t  box[MAILBOXES][8];
+static int      full[MAILBOXES], queued, next_in, next_out;
 static int      reorder;
 static long     drop_at = -1, rx_count;
 static uint32_t erase_ms = 30;
@@ -88,37 +89,38 @@ static int read_full(uint8_t *buf, int n)
     return got;
 }
 
-/* Move frames that have arrived into free mailboxes. (A real overrun --
-   frames lost because all 13 are full -- is simulated with SIM_DROP.) */
+/* Move frames that have arrived into free mailboxes: the first free one, or
+   any free one with SIM_REORDER. (A real overrun -- frames lost because all
+   13 are full -- is simulated with SIM_DROP.) */
 static void fill(int wait_ms)
 {
     struct pollfd p = { 0, POLLIN, 0 };
     while (queued < MAILBOXES && poll(&p, 1, wait_ms) > 0 && (p.revents & (POLLIN | POLLHUP))) {
         uint8_t f[8];
+        int at;
         read_full(f, 8);
         rx_count++;
         if (rx_count == drop_at) continue;
-        memcpy(queue[queued++], f, 8);
+        at = reorder ? rand() % MAILBOXES : next_in;
+        while (full[at]) at = (at + 1) % MAILBOXES;
+        memcpy(box[at], f, 8);
+        full[at] = 1;
+        next_in = (at + 1) % MAILBOXES;
+        queued++;
         wait_ms = 0;
     }
 }
 
+/* Read the mailboxes round-robin, like hal_mpc5xx.c: out of order when they
+   were filled out of order, but every frame is read within one round. */
 int hal_can_rx(uint8_t out[8])
 {
-    int pick = 0;
-    if (queued == 0) fill(1);
-    else fill(0);
+    fill(queued == 0 ? 1 : 0);
     if (queued == 0) return 0;
-    /* Out of order, but never starving a frame: the real hardware layer reads
-       its 13 buffers round-robin, so a frame waits at most one round. */
-    if (reorder && queued > 1) {
-        static int oldest_skipped;
-        pick = rand() % queued;
-        if (pick != 0 && ++oldest_skipped > MAILBOXES) pick = 0;
-        if (pick == 0) oldest_skipped = 0;
-    }
-    memcpy(out, queue[pick], 8);
-    memmove(queue[pick], queue[pick + 1], (size_t)(queued - pick - 1) * 8);
+    while (!full[next_out]) next_out = (next_out + 1) % MAILBOXES;
+    memcpy(out, box[next_out], 8);
+    full[next_out] = 0;
+    next_out = (next_out + 1) % MAILBOXES;
     queued--;
     return 1;
 }
@@ -228,7 +230,7 @@ int main(void)
 {
     const char *path = getenv("SIM_FLASH");
     const char *s;
-    uint32_t marker = 0x1FFFFCu;
+    uint32_t marker = 0x1FFFFCu, marker2 = 0x1EFFFCu;
     memset(flash, 0xFF, sizeof flash);
     memset(cmf, 0x00, sizeof cmf);
     if (path) {
@@ -238,6 +240,7 @@ int main(void)
         fclose(f);
     }
     if ((s = getenv("SIM_MARKER"))) marker = (uint32_t)strtoul(s, NULL, 0);
+    if ((s = getenv("SIM_MARKER2"))) marker2 = (uint32_t)strtoul(s, NULL, 0);
     if ((s = getenv("SIM_REORDER"))) reorder = atoi(s);
     if ((s = getenv("SIM_DROP"))) drop_at = atol(s);
     if ((s = getenv("SIM_ERASE_MS"))) erase_ms = (uint32_t)atoi(s);
@@ -245,7 +248,7 @@ int main(void)
     srand(1234);
     ram[0x0C] = FLASH_TYPE_ST32;                    /* PBL flash-type byte */
     put32(&ram[0x84], marker);                      /* PBL table +4 */
-    put32(&ram[0x88], 0x1EFFFCu);                   /* PBL table +8 */
+    put32(&ram[0x88], marker2);                     /* PBL table +8 */
     loader_main();
     return 0;
 }

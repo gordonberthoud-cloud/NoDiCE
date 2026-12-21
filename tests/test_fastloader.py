@@ -94,6 +94,20 @@ class LoaderProtocolTest(unittest.TestCase):
         self.assertEqual(loader.read(0x70000, 0x2000), data)
         self.assertEqual(loader.resends, 1)
 
+    def test_lost_written_answer_is_recovered(self):
+        # The loader HAS the block; sending it again would write it one place on.
+        # Its answers here: 0 = started, 1 = write mode, 2 and 3 = the two blocks.
+        data = bytes(random.Random(4).getrandbits(8) for _ in range(0x2000))
+        for lost in (2, 3):
+            with self.subTest(answer=lost):
+                img = bytearray(make_image(10))
+                img[0x70000:0x80000] = b"\xFF" * 0x10000
+                ecu, loader = self.start(bytes(img), drop_rx={lost})
+                loader.block_timeout_ms = 500
+                loader.write(0x70000, data)
+                self.assertEqual(loader.read(0x70000, 0x3000), data + b"\xFF" * 0x1000)
+                self.assertEqual(loader.resends, 0)
+
     def test_write_needs_erase_is_refused(self):
         img = make_image(4)
         ecu, loader = self.start(img)
@@ -192,8 +206,8 @@ class JobsTest(unittest.TestCase):
         self.assertIn(b"\xFF\xC8", b"".join(d[:2] for d in ecu.sent))   # woke the buses
         ecu.flash()                                          # the loader reset the ECU
 
-    def flash_job(self, old, new, **kw):
-        ecu = SimEcu(old, env={"SIM_REORDER": "1"})
+    def flash_job(self, old, new, env=None, **kw):
+        ecu = SimEcu(old, env=dict({"SIM_REORDER": "1"}, **(env or {})))
         self.addCleanup(ecu.close)
         path = os.path.join(ecu.tmp, "new.bin")
         with open(path, "wb") as fh:
@@ -216,6 +230,15 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(result["steps"][-1].lo, 0x1F0000)   # ...and last
         self.assertEqual(len(result["steps"]), 3)
         self.assertTrue(any("matches the file" in m for m in log))
+
+    def test_marker_1_inside_the_1e0000_block(self):
+        # Rewriting that block for marker 1 clears marker 2 as well.
+        old = make_image(12)
+        new = bytearray(old)
+        new[0x40010] ^= 0xFF
+        result, log, flash = self.flash_job(old, bytes(new), env={"SIM_MARKER": "0x1E8000",
+                                                                  "SIM_MARKER2": "0x60004"})
+        self.assertEqual(flash, bytes(new))
 
     def test_patch_into_blank_needs_no_erase(self):
         old = make_image(13)
