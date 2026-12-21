@@ -2373,6 +2373,19 @@ class NoDiceApp(ctk.CTk):
     def _add_from_a2l(self):
         if self._params_locked():
             return
+        plat = self.selected_platform()
+        # EDC17 (VAG TP2.0) has no A2L; its RAM channels are bundled, already
+        # ported, each with a confidence tier. Use the EDC17 channel picker.
+        if platforms.protocol(plat) == "tp20":
+            from ..platforms import edc17
+            if not edc17.channels_available():
+                self._status("No EDC17 channel list is bundled with this build."); return
+            from .edc17_dialog import Edc17Picker
+            picked = Edc17Picker(self, existing=self.params, platform=plat).show()
+            if picked:
+                self.params.extend(picked); self._refill_tree()
+                self._status(f"Added {len(picked)} EDC17 channel(s).")
+            return
         if getattr(self, "_a2l_state", None) is None or self._a2l_state.platform != self.selected_platform():
             self._a2l_state = A2LState(self.selected_platform())
         picked = A2LPicker(self, self._a2l_state, existing=self.params).show()
