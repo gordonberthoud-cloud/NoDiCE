@@ -183,18 +183,28 @@ uint32_t hal_read32(uint32_t addr)
 
 uint8_t hal_flash_type(void) { return ram[0x0C]; }
 
+static int unprotected;
+void hal_flash_unprotect(void) { unprotected = 1; }
+
+/* The real ECU: any store to the flash while BR0's write protect is on is a
+   bus error, and the ECU resets (seen on the car 2026-12-21). */
+static void store_guard(const char *what)
+{
+    if (unprotected) return;
+    fprintf(stderr, "sim: %s stored to write-protected flash -- the real ECU resets here\n", what);
+    exit(4);                      /* no save: the loader is gone, nothing answers */
+}
+
 void hal_flash_identify(uint32_t *mfr, uint32_t *dev)
 {
+    store_guard("identify");
     *mfr = FLASH_MFR_ST;
     *dev = FLASH_DEV_BW016;
 }
 
-static int unprotected;
-void hal_flash_unprotect(void) { unprotected = 1; }
-
 void hal_flash_erase_start(uint32_t addr)
 {
-    if (!unprotected) { state_status = 0x80 | 0x02; return; }
+    store_guard("erase");
     if (addr >= FLASH_SIZE) { state_status = 0x80 | 0x20; return; }
     addr &= ~(erase_block_size(addr) - 1);
     erase_addr = addr;
@@ -206,7 +216,7 @@ void hal_flash_program_start(uint32_t addr, uint32_t word)
 {
     uint8_t w[4];
     int i;
-    if (!unprotected) { state_status = 0x80 | 0x02; return; }
+    store_guard("program");
     if ((long)addr == fail_program) { state_status = 0x80 | 0x10; return; }
     put32(w, word);
     for (i = 0; i < 4; i++) flash[addr + (uint32_t)i] &= w[i];       /* only 1 -> 0 */
@@ -222,7 +232,7 @@ uint32_t hal_flash_status(uint32_t addr)
     return state_status;
 }
 
-void hal_flash_read_mode(uint32_t addr) { (void)addr; state_status = 0x80; id_mode = 0; }
+void hal_flash_read_mode(uint32_t addr) { (void)addr; store_guard("read mode"); state_status = 0x80; id_mode = 0; }
 
 /* ---- start -------------------------------------------------------------- */
 
