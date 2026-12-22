@@ -409,6 +409,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 ford_row.pack(fill="x", pady=(0, 6), after=self._ford_row_anchor)
             else:
                 ford_row.pack_forget()
+        add = [("New parameter…", self._add_param), ("From A2L…", self._add_from_a2l)]
+        if platforms.has_cap(plat, "haldex"):
+            add += [None, ("Haldex (AWD) channels, listen only", self._haldex_add)]
+        if hasattr(self, "_add_btn"):
+            self._add_btn.menu_entries = add
         # Security-access inputs only for the non-D2 platforms that need them.
         sec_row = getattr(self, "_sec_row", None)
         if sec_row is not None:
@@ -1447,8 +1452,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
         # Row 2: what you do with the parameters. Rarely used ones are in More.
         act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 6))
-        menu_button(act, "Add", [("New parameter…", self._add_param), ("From A2L…", self._add_from_a2l)],
-                    width=80).pack(side="left")
+        self._add_btn = menu_button(act, "Add", [], width=80)       # filled in by _apply_feature_gating()
+        self._add_btn.pack(side="left")
         second_button(act, "Edit", self._edit_param, width=70).pack(side="left", padx=6)
         self._units_btn = second_button(act, "Units ▾", self._units_menu_btn, width=80)
         self._units_btn.pack(side="left")
@@ -2394,6 +2399,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._refill_tree()
         self._status(f"Added {len(new)} standard OBD-II parameter(s).")
 
+    def _haldex_add(self):
+        """P1: add the passive Haldex (AWD) channels (listen-only)."""
+        if self._params_locked():
+            return
+        from ..platforms import haldex_p1
+        have = {p.name for p in self.params}
+        new = [p for p in haldex_p1.log_parameters() if p.name not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} Haldex channel(s). Listen only: nothing is sent to the car. Never tested, "
+                     "and the ones switched off are raw or estimated values.")
+
     def _ford_scan(self):
         """Mustang: ask the PCM which Ford mode 22 identifiers it answers."""
         if self._params_locked():
@@ -3160,7 +3177,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if self._can_tab_connected():
             return
         if self.wireless_on:
-            if self._wireless_ecu_ok():
+            if any(p.enabled and p.kind == "can" for p in self.params):
+                messagebox.showinfo("This needs the wired adapter", parent=self, message=(
+                    "The Haldex (AWD) channels are logged by listening to the car, which only works with the "
+                    "wired adapter. Pick Wired on the Connection page, or switch those channels off."))
+            elif self._wireless_ecu_ok():
                 self._wireless_logger_check()        # goes on in _connect_logger()
             return
         if not self._platform_ok():
@@ -3295,9 +3316,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _param_problem(self):
         """A plain message if an enabled parameter can't be logged, else None."""
+        enabled = [p for p in self.params if p.enabled]
+        kinds = {getattr(p, "kind", "mem") for p in enabled}
+        if "can" in kinds and len(kinds) > 1:
+            return ("Can't connect: the Haldex (AWD) channels are logged passively on their own. "
+                    "Disable the other parameters, or disable the Haldex channels, and connect again.")
         bad = []
         for p in self.params:
             if not p.enabled:
+                continue
+            if getattr(p, "kind", "mem") == "can":
+                # CAN-decoded channels (Haldex): addr is a 29-bit frame id, not
+                # a RAM address, so the RAM-address limits don't apply.
                 continue
             if p.addr <= 0:
                 bad.append(f"{p.name}: address is 0x0")

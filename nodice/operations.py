@@ -1350,8 +1350,86 @@ class Edc17LoggerSession(LoggerSession):
         return values
 
 
+class _ListenLink:
+    """What LoggerSession.run needs from a connection: a `.can` with
+    clear_rx()/clear_tx(). Wraps the listen-only D2 channel so the Haldex
+    passive logger can drain broadcast frames through the same poll loop."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.can = conn.can
+
+
+class _HaldexListenConnection:
+    """Context manager: opens the HS bus in pass-all (listen) mode. Sends
+    NOTHING to the car -- it only receives broadcast frames."""
+
+    def __init__(self, device, pins=p1.PINS_DEFAULT):
+        self._d2 = D2Connection(device, pins, pass_all=True, with_ms=False)
+
+    def __enter__(self):
+        return _ListenLink(self._d2.__enter__())
+
+    def __exit__(self, *exc):
+        return self._d2.__exit__(*exc)
+
+
+class HaldexLoggerSession(LoggerSession):
+    """Passive P1 Haldex (AWD / DEM) logging: listen to the HS CAN bus and
+    decode the DEM's own 20 ms status broadcast (clutch pressure + status) plus
+    the engine / brake / wheel context frames it reads. See
+    nodice/platforms/haldex_p1.py for the channel catalogue.
+
+    Purely passive: it sends nothing, so it can't disturb the AWD and is safe
+    with the ignition on. NEVER TESTED on a car. Each channel keeps its last
+    decoded value until a fresh frame for that CAN id arrives, so a slow frame
+    doesn't flash to zero between polls."""
+
+    POLL_PERIOD_S = 0.050
+
+    def __init__(self, device, parameters, pins=p1.PINS_DEFAULT, on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._latest = {}     # can_id -> most recent frame data
+        self._last_raw = {}   # parameter name -> last decoded raw int
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _HaldexListenConnection(self.device, self.pins)
+
+    def _register(self, can):
+        # Nothing to register with the car: we only listen.
+        self._say("Listening to the HS bus (nothing is sent to the car).")
+
+    def _poll(self, can):
+        from .platforms import haldex_p1
+        for frame in can.receive(max_frames=128, timeout_ms=10):
+            self._latest[frame.can_id] = frame.data
+        values = []
+        for param in self.parameters:
+            sig = haldex_p1.BY_NAME.get(param.name)
+            raw = None
+            if sig is not None:
+                data = self._latest.get(sig.can_id)
+                if data is not None:
+                    raw = sig.extract(bytes(data))
+            if raw is None:
+                raw = self._last_raw.get(param.name, 0)
+            else:
+                self._last_raw[param.name] = raw
+            values.append(raw)
+        return values
+
+
+def _is_haldex_params(parameters):
+    """True when every enabled parameter is a passive-CAN (Haldex) channel."""
+    enabled = [p for p in parameters if p.enabled]
+    return bool(enabled) and all(getattr(p, "kind", "mem") == "can" for p in enabled)
+
+
 def logger_session(device, parameters, pins, platform=None, on_status=None):
     """The right Logger session for the selected platform."""
+    if _is_haldex_params(parameters):
+        return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
