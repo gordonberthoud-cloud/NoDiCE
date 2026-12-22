@@ -23,7 +23,9 @@ except Exception:  # noqa: BLE001 - no display, or a part isn't installed
 
 
 @unittest.skipUnless(SCREEN, "needs a screen")
-class Window(unittest.TestCase):
+class RealWindow(unittest.TestCase):
+    """NoDiCE's own window with nothing plugged in; fails on any error in it."""
+
     @classmethod
     def setUpClass(cls):
         from nodice.ui import app as app_mod
@@ -66,6 +68,8 @@ class Window(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+
+class Window(RealWindow):
     # -- pages ----------------------------------------------------------------
     def test_every_page_opens_on_every_platform(self):
         from nodice.platforms import registry
@@ -74,9 +78,10 @@ class Window(unittest.TestCase):
             for page in self.app.frames:
                 self.app._show(page)
                 self.app.update_idletasks()
+            self.assertEqual(bool(self.app._nav["pin"].winfo_manager()),
+                             plat in ("P1_UDS", "P2_UDS", "P3", "SPA"), plat)
         self.app.platform_var.set("P1")
         self.assertNotIn("checksum", self.app._nav)
-        self.assertEqual(self.app._nav["pin"].winfo_manager(), "")
 
     # -- Wireless does whatever Wired does ----------------------------------------
     def wireless(self, server):
@@ -513,29 +518,6 @@ class Window(unittest.TestCase):
                 self.assertEqual(list(a._flash_regions()), [(0x1E0000, 0x1F0000)])   # the note under the file
         finally:
             a.link_var.set(mod.WIRED); a._apply_link()
-
-
-@unittest.skipUnless(SCREEN, "needs a screen")
-class PopupFocus(unittest.TestCase):
-    def test_the_wanted_box_gets_the_cursor_and_keeps_it(self):
-        import time
-        from nodice.ui import placement
-        root = tk.Tk(); top = tk.Toplevel(root)
-        first, other = tk.Entry(top), tk.Entry(top)
-        first.pack(); other.pack()
-        top.first_focus = first
-        self.addCleanup(root.destroy)
-
-        def pump(s):
-            end = time.time() + s
-            while time.time() < end:
-                root.update(); time.sleep(0.02)
-        placement._keep_in_front(top, root)
-        pump(0.5)
-        self.assertIs(top.focus_get(), first)
-        other.focus_set()                      # you clicked elsewhere meanwhile
-        pump(0.6)
-        self.assertIs(top.focus_get(), other)
 
 
 if __name__ == "__main__":

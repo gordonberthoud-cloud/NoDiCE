@@ -50,6 +50,7 @@ jobs:
           pip install --only-binary=:all: customtkinter "matplotlib==3.7.5" "numpy==1.26.4" "kiwisolver==1.4.7" "contourpy==1.3.3" "bleak==3.1.0" pyinstaller pytest
 
       - name: Run the tests on Windows (32-bit)
+        timeout-minutes: 15          # a popup that freezes must not block the queue
         run: python -m pytest tests -q
 
       - name: Build the installed app (one folder, starts faster)
@@ -84,6 +85,24 @@ jobs:
           $ver = python -c "import nodice; print(nodice.__version__)"
           & $iscc "/DMyAppVersion=$ver" NoDiCE.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The finished program, the way it reaches people: update an installed
+      # current release with this installer, then use the window it starts.
+      - name: Update an installed NoDiCE and use its window
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/check_installed.ps1 -Setup dist/NoDiCE-Setup.exe -Version (python -c "import nodice; print(nodice.__version__)")
+
+      - name: Keep pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-pictures
+          path: window-*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Show what was built
         run: dir dist
