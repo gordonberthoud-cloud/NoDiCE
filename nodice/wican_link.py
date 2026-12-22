@@ -80,6 +80,7 @@ PHASES = {
     "send the loader": "Sending the loader to the ECU",
     "compare": "Comparing the ECU with the file",
     "read": "Reading the ECU to the memory card",
+    "erase": "Erasing (this can take a minute or two)",
     "write": "Writing",
     "verify": "Checking every block",
     "finish": "Finishing",
@@ -337,13 +338,14 @@ class Wican:
         if size != len(data):
             raise LinkError(f"{path} didn't arrive whole")
 
-    def send_job(self, image, on_status, on_progress, should_stop=lambda: False):
-        """Put the script and the job for this 2 MB image on the memory card.
+    def send_job(self, image, on_status, on_progress, should_stop=lambda: False, job=None):
+        """Put the script and the job for this 2 MB image on the memory card,
+        or a `job` that is built already.
 
         on_progress(done, total) in bytes. Returns False if stopped."""
         with open(wican.SCRIPT_PATH, "rb") as fh:
             script = fh.read()
-        job = wican.build_job(image)
+        job = job or wican.build_job(image)
         stamp = hashlib.sha256(script + job).hexdigest().encode("ascii")
 
         def again(what):
@@ -562,8 +564,7 @@ class Wican:
                 lost = False
             if st.get("run") != run:
                 self._wake_after(on_status)
-                raise WicanError("The WiCAN restarted part-way. Keep the ECU powered and press Flash again: "
-                                 "it picks up where it stopped.")
+                raise WicanError("The WiCAN restarted part-way. Keep the ECU powered and press Flash again.")
             if st.get("phase") != phase:
                 phase = st.get("phase")
                 if phase in PHASES:

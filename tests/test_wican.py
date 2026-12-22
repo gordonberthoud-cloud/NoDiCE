@@ -15,7 +15,9 @@ from nodice import wican
 
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import MARKER, make_image
-from tests.wican_host import Car, PretendWican, Raise, Unplugged, build_host
+from nodice.platforms import p1
+from nodice.protocols.d2 import bootloader as bl
+from tests.wican_host import STOCK, Car, PretendWican, Raise, StockEcu, Unplugged, build_host
 
 READY = build_sim() is not None and build_host() is not None
 VALID = b"\x12\x34\x56\x78"
@@ -39,6 +41,21 @@ def small(image):
 
 SMALL_OLD = small(OLD)
 SMALL_NEW = changed(0x40010, 0x50020, old=SMALL_OLD)
+
+
+def tiny(image):
+    """The same for Volvo's loader, which writes everything: 24 KB of data in all."""
+    img = bytearray(b"\xFF" * len(image))
+    for lo in (0x20000, 0x40000, 0x8FC00, 0xA0000, 0x1E0000, 0x1E8000, 0x1FC000):
+        img[lo:lo + 0x1000] = image[lo:lo + 0x1000]
+    img[0x1E1000:0x1E4000] = image[0x1E1000:0x1E4000]
+    img[0x90000:0xA0000] = b"\xFF" * 0x10000
+    img[MARKER:MARKER + 4] = VALID
+    return bytes(img)
+
+
+TINY_OLD = tiny(OLD)
+TINY_NEW = changed(0x40010, 0xA0020, old=TINY_OLD)
 
 
 class JobFileTest(unittest.TestCase):
@@ -251,6 +268,118 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse(w.run(mode="read", regions=[[0x40000, 0x48000]], out="/sd/read"))
         self.assertIn("no complete answer while reading", w.error)
         self.assertAwake(car, w)
+
+    # ---- Volvo's loader ------------------------------------------------------
+
+    def stock(self, start=0x20000, new=TINY_NEW, old=TINY_OLD):
+        ecu = StockEcu(old)
+        self.addCleanup(ecu.close)
+        w = PretendWican(ecu, self.stock_job(new, start))
+        return ecu, w
+
+    @staticmethod
+    def stock_job(new, start=0x20000):
+        chunks = [(lo, new[lo:hi]) for lo, hi in p1.ME9_ERASE_TARGETS.get(start, ((start, start + 0x100),))]
+        return wican.build_stock_job(chunks, STOCK.chunks, start)
+
+    def test_stock_loader(self):
+        ecu, w = self.stock(new=changed(0x100, 0x90100, old=TINY_NEW))
+        car = Car(ecu)
+        self.assertTrue(self.flash(w, "car", wake=False), w.log)
+        self.assertFalse(ecu.overrun)
+        self.assertEqual(w.phases[-4:], ["erase", "write", "verify", "written"])
+        self.assertGreater(ecu.writes, 1000)
+        self.assertTrue(w.tick())
+        self.assertAwake(car, w)
+        self.assertEqual((ecu.resets, ecu.sbl), (1, False))
+        self.assertEqual(ecu.flash(), TINY_NEW)             # the boot area is as it was
+        self.assertEqual(w.progress[0], w.progress[1])
+        # Nothing but what the wired tool sends too.
+        self.assertLessEqual({d[1] for d in w.sent if d[0] == 0x7A},
+                             {0xC0, 0x9C, 0xB4, 0xA0, 0xF8, *range(0xA9, 0xAF)})
+
+    def test_stock_loader_sends_what_the_wired_tool_sends(self):
+        ecu, w = self.stock(0x1E0000, new=changed(0x1E0010, 0x1E8003, old=TINY_OLD))
+        self.assertTrue(self.flash(w), w.log)
+        wired = StockEcu(TINY_OLD)
+        self.addCleanup(wired.close)
+        chunks = [(0x1E0000, changed(0x1E0010, 0x1E8003, old=TINY_OLD)[0x1E0000:0x1F0000])]
+        bl.start_pbl(wired, 0x7A)
+        bl.transfer_data(wired, 0x7A, STOCK.chunks)
+        bl.start_routine(wired, 0x7A, STOCK.call)
+        bl.erase_me9(wired, 0x7A, 0x1E0000)
+        bl.write_me9(wired, 0x7A, chunks)
+        self.assertEqual([d for d in w.sent if d[0] == 0x7A], wired.sent)
+        self.assertEqual(ecu.flash(), wired.flash())
+
+    def test_stock_loader_refuses_another_address(self):
+        ecu, w = self.stock(0x1C0000)
+        self.assertFalse(self.flash(w, wake=False))
+        self.assertIn("refused to erase at 0x1C0000. Nothing was erased", w.log[-1])
+        self.assertTrue(w.tick())
+        self.assertEqual(ecu.flash(), TINY_OLD)
+
+    def test_stock_loader_flash_that_did_not_take(self):
+        ecu, w = self.stock(0x1E0000, new=changed(0x1E0010, old=TINY_OLD))
+        ecu.bad_byte = 0x1E1234
+        self.assertFalse(self.flash(w, wake=False))
+        self.assertIn("0x1E0000-0x1EFFFF does not match the file", w.log[-1])
+
+    def test_stock_loader_frame_that_does_not_go_out(self):
+        ecu, w = self.stock(0x1E0000, new=changed(0x1E0010, old=TINY_OLD))
+        n = [0]
+
+        def refuse(d):
+            n[0] += 0xA8 < d[1] <= 0xAE and w.committed
+            if n[0] in (400, 2000):
+                n[0] += 1
+                raise Raise("flash_error", "ESP_FAIL")
+        w.on_send = refuse
+        self.assertTrue(self.flash(w), w.log)
+        self.assertEqual(ecu.flash(), changed(0x1E0010, old=TINY_OLD))
+
+    def test_stock_loader_cut_short_then_again(self):
+        ecu, w = self.stock()
+        self.cut_at(w, 3000, w.stop)
+        self.assertFalse(self.flash(w))
+        self.assertIn("stopped on request", w.log[-1])
+        w.lock, w.on_send = "idle", lambda d: None           # NoDiCE opens it
+        self.assertTrue(self.flash(w), w.log)
+        self.assertEqual(ecu.flash(), TINY_NEW)
+
+    def test_changing_loaders_after_a_flash_that_was_cut_short(self):
+        def unplug():
+            raise Unplugged
+        # Volvo's first, then NoDiCE's.
+        ecu, w = self.stock()
+        self.cut_at(w, 3000, unplug)
+        self.assertFalse(self.flash(w))
+        w.lock, w.on_send = "idle", lambda d: None
+        w.put_job(wican.build_job(TINY_NEW))
+        self.assertTrue(self.flash(w), w.log)
+        self.assertEqual(ecu.flash(), TINY_NEW)
+        # NoDiCE's loader is still running: Volvo's needs a restart first.
+        ecu = StockEcu(TINY_OLD)
+        self.addCleanup(ecu.close)
+        w = self.wican(ecu, TINY_NEW)
+        self.cut_at(w, 1500, unplug)
+        self.assertFalse(self.flash(w))
+        w.lock, w.on_send = "idle", lambda d: None
+        w.put_job(self.stock_job(TINY_NEW))
+        self.assertTrue(self.flash(w), w.log)
+        self.assertIn("another loader is still running: restarting the ECU", w.log)
+        self.assertEqual(ecu.flash(), TINY_NEW)
+
+    def test_stock_job_that_wants_the_boot_area(self):
+        for addr in (0x1FF00, 0x8FF00, 0x1FFF00):
+            ecu, w = self.stock()
+            w.put_job(wican.build_stock_job([(addr, b"x" * 0x200)], STOCK.chunks, 0x20000))
+            self.assertFalse(self.flash_quietly(w))
+            self.assertIn("boot area", w.error)
+            self.assertEqual(w.sent, [])
+
+    def flash_quietly(self, w):
+        return w.run(mode="flash", where="car")
 
     # ---- in a car, after a yes ------------------------------------------------
 

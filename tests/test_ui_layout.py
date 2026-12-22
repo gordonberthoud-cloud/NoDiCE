@@ -360,6 +360,46 @@ class Window(unittest.TestCase):
         self.assertIn("will be corrected", self.wireless_flash(bytes(d), self.mod.FLASH)[1])
         self.assertIsNone(self.wireless_flash(b"\xFF" * checksums.IMAGE_SIZE, self.mod.FLASH)[0])
 
+    def test_wireless_stock_flash_sends_the_corrected_copy(self):
+        from nodice import operations, wican
+        a, mod = self.app, self.mod
+        d = bytearray(make_image()); d[0x1D5766] ^= 0x40
+        good = os.path.join(self.dir, "good.bin")
+        with open(good, "wb") as fh:
+            fh.write(checksums.correct(bytes(d)))
+        path = os.path.join(self.dir, "tune.bin")
+        plan = operations.flash_plan(0x7A, good, start=a._flash_start())
+        want = wican.build_stock_job(plan["chunks"], plan["sbl"].chunks, plan["start"] or 0x20000)
+
+        def press(data):
+            with open(path, "wb") as fh:
+                fh.write(data)
+            sent = []
+            client = mock.Mock()
+            client.busy.return_value = False
+            client.send_job.side_effect = lambda *args: sent.append(args[4]) or True
+            a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, path)
+            with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(client, False)), \
+                    mock.patch.object(a.settings, "get", side_effect=lambda k, g=a.settings.get:
+                                      False if k == "flash_warning" else g(k)), \
+                    mock.patch.object(mod.messagebox, "showwarning"), \
+                    mock.patch.object(mod.messagebox, "askyesno", return_value=True) as ask:
+                a._on_flash()
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), data)
+            return sent, (ask.call_args.kwargs["message"] if ask.called else "")
+        a.loader_var.set(a.LOADERS[0]); a.link_var.set(mod.WIRELESS); a._apply_link()
+        try:
+            sent, question = press(bytes(d))
+            self.assertEqual(sent, [want])
+            self.assertIn("will be corrected", question)
+            self.assertIn("WiCAN", question)
+            self.assertEqual(press(b"\xFF" * checksums.IMAGE_SIZE), ([], ""))
+            with mock.patch.object(a, "_flash_start", return_value=0x1E0000):
+                self.assertEqual(list(a._flash_regions()), [(0x1E0000, 0x1F0000)])   # the note under the file
+        finally:
+            a.link_var.set(mod.WIRED); a._apply_link()
+
 
 @unittest.skipUnless(SCREEN, "needs a screen")
 class PopupFocus(unittest.TestCase):

@@ -5,7 +5,7 @@ the phone or laptop disconnects, and logging doesn't suffer from Bluetooth's
 delay.
 
 **Status: tested only against NoDiCE's pretend ECU. It has never run on a real
-WiCAN Pro or a real ECU.** The fast loader it depends on has
+WiCAN Pro or a real ECU.** NoDiCE's fast loader has
 read a real ECU correctly (2026-12-21) but has not written one yet.
 
 **Flash a spare ECU the first time.** Before a flash the script asks the
@@ -61,7 +61,23 @@ then flash a spare ECU.
 | `tests/wican_host.py`, `tests/test_wican.py` | the pretend WiCAN and the tests |
 | `tests/wican_server.py`, `tests/test_wican_link.py`, `tests/test_wican_log.py` | its web API, and the tests of NoDiCE's side |
 
-## What a flash does
+## Which loader
+
+The Flasher page's Loader choice counts here too, with the same start address
+choice for Volvo's:
+
+- **Volvo (stock)**: the steps of the wired flash, one for one. It erases
+  everything, writes everything that isn't blank and checks a sum of every
+  64 KB at the end. If it's cut short, the next try starts from the beginning.
+  It has flashed a real car with the wired adapters, never from a WiCAN.
+- **NoDiCE fast**: see below. Only writes what differs and can pick up where
+  it stopped.
+
+Read, Compare and the Logger don't depend on the choice: over Wireless, Read
+and Compare always use NoDiCE fast. Changing loaders after a flash that was cut
+short is fine.
+
+## What a flash does with NoDiCE fast
 
 1. Checks the job file, looks whether it's in a car, puts both buses to sleep, starts the ECU's own
    bootloader and loads NoDiCE's fast loader into its memory.

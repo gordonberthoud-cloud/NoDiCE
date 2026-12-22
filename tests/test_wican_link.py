@@ -8,17 +8,18 @@ the real loader code in the pretend ECU.
 import asyncio
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from nodice import ble_http as bh
-from nodice import wican, wican_link
+from nodice import operations, wican, wican_link
 from nodice.wican_link import LinkError, PasswordNeeded, Wican, WicanError, WifiLink, WirelessAdapter
 
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import MARKER
-from tests.test_wican import SMALL_NEW, SMALL_OLD
-from tests.wican_host import Car, build_host
+from tests.test_wican import SMALL_NEW, SMALL_OLD, TINY_NEW, TINY_OLD
+from tests.wican_host import Car, StockEcu, build_host
 from tests.wican_server import DEVICE_ID, BlePipe, PretendDevice, Server
 
 READY = build_sim() is not None and build_host() is not None
@@ -286,6 +287,28 @@ class WholeWayTest(unittest.TestCase):
                 self.assertIn("2 of 29 blocks differ", self.said)
                 self.assertIn("Writing", self.said)
                 self.assertEqual(*self.bar[-1])
+
+    def test_flash_with_volvos_loader(self):
+        self.begin()
+        self.ecu = self.device.ecu = StockEcu(TINY_OLD)
+        self.addCleanup(self.ecu.close)
+        car = Car(self.ecu)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tune.bin")
+            with open(path, "wb") as fh:
+                fh.write(TINY_NEW)
+            plan = operations.flash_plan(0x7A, path, start=0x20000)
+        job = wican.build_stock_job(plan["chunks"], plan["sbl"].chunks, plan["start"])
+        self.assertTrue(self.c.send_job(None, quiet, lambda d, t: None, job=job))
+        self.c.follow(self.c.start("flash", in_car=True), self.said.append, quiet,
+                      lambda d, t: self.bar.append((d, t)))
+        self.assertIn("done: written and verified", self.said)
+        self.assertEqual(self.ecu.flash(), TINY_NEW)
+        self.assertAwake(car)
+        # The other loader's job for the same file is another job.
+        n = len(self.device.uploads)
+        self.c.send_job(TINY_NEW, quiet, lambda d, t: None)
+        self.assertGreater(len(self.device.uploads), n)
 
     def test_compare_changes_nothing(self):
         self.begin()

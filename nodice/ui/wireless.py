@@ -273,7 +273,7 @@ class WirelessMixin:
         fw = self.flash_fw.get().strip()
         if not fw:
             self._status("Choose a firmware file (Flasher page)."); return
-        if not self._wireless_ecu_ok():
+        if mode == COMPARE and not self._wireless_ecu_ok():
             return
         try:
             image = fast_ops.load_full_image(fw)
@@ -294,7 +294,25 @@ class WirelessMixin:
                 image, fixed = checksums.correct_for_flash(image, fast_ops.NORMAL_AREA)
             except ValueError:
                 pass
+        self._wireless_job(mode, image, fixed=fixed)
 
+    WIRELESS_FLASH_TEXT = (
+        "\n\nNoDiCE sends the file to the WiCAN's memory card, and the WiCAN does the rest by itself."
+        "\n\nFlashing through a WiCAN has never been tried on a real ECU, so use a SPARE ECU the first time."
+        "\n\nStart?")
+
+    def _wireless_stock_flash(self, plan, fixed=()):
+        """Flash with Volvo's loader. `plan` is operations.flash_plan()'s, checked,
+        with the checksums corrected (`fixed` says which) and confirmed."""
+        try:
+            job = wican.build_stock_job(plan["chunks"], plan["sbl"].chunks,
+                                        plan["start"] or p1.ME9_ERASE_ALL)
+        except ValueError as exc:
+            messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
+            self._status("Not started -- see the message."); return
+        self._wireless_job(FLASH, None, job, fixed)
+
+    def _wireless_job(self, mode, image, job=None, fixed=()):
         progress = self._wireless_progress()
 
         def work(client, in_car):
@@ -309,7 +327,7 @@ class WirelessMixin:
                     self._post_fixed(fixed)
                 elif fixed:
                     say(f"{len(fixed)} checksum block(s) in this file are wrong: comparing with the corrected version")
-                if not client.send_job(image, say, progress, stop) or stop():
+                if not client.send_job(image, say, progress, stop, job) or stop():
                     say("Stopped. Nothing was started."); return
                 say("Starting the WiCAN's script")
                 run = client.start(mode, in_car)

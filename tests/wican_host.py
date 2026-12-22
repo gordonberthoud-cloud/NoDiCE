@@ -19,7 +19,12 @@ import time
 
 from nodice import wican
 from nodice.can.frame import CanFrame
+from nodice.formats import load_firmware
+from nodice.platforms import p1
+from nodice.protocols.d2.bootloader import checksum8
+from tests.fastloader_sim import SimEcu
 
+STOCK = load_firmware(p1.ME9_SBL_PATH)      # Volvo's loader
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FW = os.path.join(ROOT, "firmware", "wican")
 HOST = os.path.join(FW, "build", "berry_host")
@@ -94,6 +99,94 @@ class Car:
         elif data[:2] == b"\xFF\xC8":
             self.body_asleep, self.body_wakes = False, self.body_wakes + 1
         self.body_alone |= self.body_asleep and not self.asleep
+
+
+class StockEcu(SimEcu):
+    """The same pretend ECU, but it also takes Volvo's loader and then behaves as
+    that one's code says: it erases at
+    two addresses only, says A9 01 when just two more frames fit in its buffer,
+    and never admits that something went wrong."""
+
+    BUSY_EVERY = 500
+
+    def __init__(self, flash):
+        super().__init__(flash)
+        self.mem, self.sbl, self.resets = bytearray(flash), False, 0
+        self.erased, self.ptr, self.busy, self.overrun = None, None, None, False
+        self.writes, self.bad_byte = 0, None
+
+    def send(self, frame, timeout_ms=200):
+        super().send(frame, timeout_ms)
+        if self.proc is not None and bytes(frame.data[:2]) == b"\xFF\xC8":
+            self.proc.wait(5)               # NoDiCE's loader restarts the ECU
+            self.mem = bytearray(super().flash())
+            self.proc, self.ram, self.rx, self._buf = None, {}, [], b""
+            self.resets += 1
+
+    def _pbl(self, d):
+        if d[:2] == b"\xFF\xC8":
+            self.sbl, self.erased, self.ram = False, None, {}
+            self.resets += 1
+        elif self.sbl:
+            self._stock(d)
+        else:
+            if d[:2] == b"\x7A\xA0" and self._image() == STOCK.chunks[0][1]:
+                self.sbl = True
+                return self._reply(b"\x7A\xA0")
+            if d[:2] == b"\x7A\xA0":
+                with open(self.flash_in, "wb") as fh:
+                    fh.write(self.mem)
+            super()._pbl(d)
+
+    def _image(self):
+        lo = min(self.ram)
+        return bytes(self.ram[a] for a in range(lo, max(self.ram) + 1))
+
+    def _stock(self, d):
+        if d[0] != 0x7A:
+            return
+        cmd, arg = d[1], int.from_bytes(d[2:6], "big")
+        if cmd == 0xC0:
+            self.sbl, self.ram = False, {}
+            self._reply(b"\x7A\xC6")
+        elif cmd == 0x9C:
+            if p1.me9_sbl_range_problem(arg, 1) is None:
+                self.anchor = self.ptr = arg
+                self._reply(d)
+        elif cmd == 0xF8:
+            if self.anchor not in p1.ME9_ERASE_TARGETS:
+                return self._reply(b"\x7A\xF9\x02")
+            self.erased = p1.ME9_ERASE_TARGETS[self.anchor]
+            for lo, hi in self.erased:
+                self.mem[lo:hi] = b"\xFF" * (hi - lo)
+                self._reply(b"\x7A\xF9\x01")
+            self._reply(b"\x7A\xF9\x00")
+        elif 0xA8 < cmd <= 0xAE:
+            if self.erased is None:
+                return self._reply(b"\x7A\xA9\x02")
+            if self.busy is not None:
+                self.busy += 1
+                self.overrun |= self.busy > 2
+            for b in d[2:2 + cmd - 0xA8]:
+                self.mem[self.ptr] &= b if self.ptr != self.bad_byte else 0
+                self.ptr += 1
+            self.writes += 1
+            if self.writes % self.BUSY_EVERY == 0:
+                self.busy = 0
+                self._reply(b"\x7A\xA9\x01")
+        elif cmd == 0xB4:
+            self._reply(bytes([0x7A, 0xB1, checksum8(self.mem[self.anchor:arg])]))
+
+    def receive(self, max_frames=16, timeout_ms=100):
+        got = super().receive(max_frames, timeout_ms)
+        if not got and self.busy is not None and timeout_ms:
+            self.busy = None                # it has caught up
+            self._reply(b"\x7A\xA9\x00")
+            got = super().receive(max_frames, timeout_ms)
+        return got
+
+    def flash(self, wait=5.0):
+        return bytes(self.mem) if self.proc is None else super().flash(wait)
 
 
 class PretendWican:
