@@ -81,7 +81,7 @@ class WicanLoggerSession(LoggerSession):
     def _register(self, conn):
         """Start the script with the current list and wait for the ECU's yes."""
         client = conn.client
-        if client.status().get("running"):
+        if client.busy(client.status()):
             if self._run is None:
                 raise WicanError("The WiCAN is already busy with a job.")
             client.stop_run()
@@ -117,7 +117,7 @@ class WicanLoggerSession(LoggerSession):
                 self._part = None
             self._since = n
             self._line(text)
-        if not st.get("running"):
+        if not client.busy(st):
             self._run = None
             result = st.get("result") or {}
             if not result.get("ok"):

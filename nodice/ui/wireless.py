@@ -10,7 +10,7 @@ import threading
 
 import customtkinter as ctk
 
-from .. import checksums, fast_ops, operations, wican, wican_link, wican_log
+from .. import checksums, fast_ops, operations, vbatt, wican, wican_link, wican_log
 from ..platforms import p1
 from ..platforms import registry as platforms
 from . import dialogs as messagebox
@@ -111,18 +111,22 @@ class WirelessMixin:
         self._apply_link()
 
     # -- jobs ----------------------------------------------------------------------
-    def _wireless_run(self, work, log, prepare=False, password=None, in_car=False, card=True):
+    def _wireless_run(self, work, log, prepare=False, password=None, in_car=False, card=True,
+                      battery_for=None):
         """Run work(client, in_car) on the worker thread once the WiCAN is ready for it.
 
         If it wants its password or other settings, or finds itself in a car,
-        ask, then run it again. in_car=True: the user said yes to that."""
+        ask, then run it again. in_car=True: the user said yes to that.
+        battery_for: "read" or "flash" shows the voltage popup first when the
+        battery is low, as with the wired adapter."""
         adapter = self.selected_wireless()
         if adapter is None:
             self._status("No wireless adapter selected (Connection tab → Search)."); return
         password = password or self._wl_passwords.get(adapter)
 
         def again(**kw):
-            self._wireless_run(work, log, **dict({"password": password, "in_car": in_car, "card": card}, **kw))
+            self._wireless_run(work, log, **dict({"password": password, "in_car": in_car, "card": card,
+                                                "battery_for": battery_for}, **kw))
 
         def job():
             client = adapter.open()
@@ -131,7 +135,7 @@ class WirelessMixin:
                 if password:
                     client.login(password)
                     self._wl_passwords[adapter] = password
-                running = client.status().get("running")
+                running = client.busy(client.status())
                 if prepare and not running:
                     client.fix_settings(self._cb_status())
                 wrong = [] if running else client.wrong_settings()
@@ -143,6 +147,11 @@ class WirelessMixin:
                     raise wican_link.WicanError("The WiCAN has no memory card, or can't read it. The card must "
                                                 "be formatted as FAT32. Cards over 32 GB come in another "
                                                 "format: the WiCAN's own web page can format them.")
+                volts = client.volts() if battery_for and not running else None
+                if volts is not None and volts < vbatt.LOW:
+                    self._post("status", f"The battery is at {volts:.1f} V.")
+                    self._post("wireless_ask", ("battery", (battery_for, volts), again))
+                    return
                 try:
                     work(client, in_car)
                 except wican_link.InACar as exc:
@@ -173,6 +182,11 @@ class WirelessMixin:
                 again(password=password)
         elif what == "log":
             self._connect_logger(detail)
+        elif what == "battery":
+            if self._ask_low_battery(*detail):
+                again(battery_for=None)
+            else:
+                self._status("Not started.")
         elif what == "car":
             if self._confirm_in_car(detail):
                 again(in_car=True)
@@ -194,9 +208,9 @@ class WirelessMixin:
             out(f"    device:    {info.get('model', 'WiCAN Pro')} {info.get('device_id', '')}")
             out(f"    firmware:  {info.get('fw_version', '?')}")
             st = client.status()
-            if st.get("running"):
+            if client.busy(st):
                 out("  It's working on an ECU right now. Press Flash on the Flasher page to follow it.")
-            elif st.get("lock") in ("failed", "recovery"):
+            elif st.get("lock") in ("failed", "recovery") or st.get("phase") == "failed":
                 out("  Its last flash didn't finish. Keep the ECU powered and flash the same file again.")
             else:
                 out("  Ready to flash.")
@@ -222,7 +236,7 @@ class WirelessMixin:
         """Read the ECU to the WiCAN's memory card, then fetch it into `out`."""
         def work(client, _in_car):
             say, stop = self._cb_status(), self.stop_flag.is_set
-            if client.status().get("running"):
+            if client.busy(client.status()):
                 raise wican_link.WicanError("The WiCAN is already working on an ECU. Press Flash to follow that job.")
             got = client.read_ecu(regions, say, self._cb_state(), self._wireless_progress(), stop)
             if got is None:
@@ -233,7 +247,7 @@ class WirelessMixin:
             with open(out, "wb") as fh:
                 fh.write(image)
             say(f"Saved {len(image)} bytes to {out}")
-        self._wireless_run(work, "flasher")
+        self._wireless_run(work, "flasher", battery_for="read")
 
     def _wireless_wake(self):
         def work(client, _in_car):
@@ -245,7 +259,7 @@ class WirelessMixin:
         adapter = self.selected_wireless()
 
         def work(client, _in_car):
-            if client.status().get("running"):
+            if client.busy(client.status()):
                 raise wican_link.WicanError("The WiCAN is already busy with a job.")
             self._post("wireless_ask", ("log", adapter, None))
         self._wireless_run(work, "live", card=False)
@@ -274,16 +288,11 @@ class WirelessMixin:
         def work(client, in_car):
             say, stop = self._cb_status(), self.stop_flag.is_set
             st = client.status()
-            if st.get("running"):
+            if client.busy(st):
                 say("The WiCAN is already working on an ECU: following that job")
                 run, what = st.get("run"), "The WiCAN's job"
             else:
                 what = "Flash" if mode == FLASH else "Compare"
-                volts = client.volts()
-                if mode == FLASH and volts and volts < wican_link.LOW_VOLTS:
-                    raise wican_link.WicanError(
-                        f"The battery is at {volts:.1f} V. Under {wican_link.LOW_VOLTS:.0f} V the WiCAN can switch "
-                        "itself off part-way. Connect a battery charger, then flash again. Nothing was changed.")
                 if not client.send_job(image, say, progress, stop) or stop():
                     say("Stopped. Nothing was started."); return
                 say("Starting the WiCAN's script")
@@ -292,7 +301,7 @@ class WirelessMixin:
                     say("From here on the WiCAN works by itself, also if this PC disconnects")
             client.follow(run, say, self._cb_state(), progress, stop)
             say(f"{what} finished.")
-        self._wireless_run(work, "flasher")
+        self._wireless_run(work, "flasher", battery_for="flash" if mode == FLASH else "read")
 
     def _checksums_ok(self, image):
         cs = checksums.check(image)

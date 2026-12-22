@@ -52,6 +52,7 @@ HEADER = 20
 LOADER_VERSION = 1
 PART = 0x20000            # the script has the same number
 ECU_ADDR = 0x7A
+WAKE_SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "wican", "nodice_wake.be")
 LOG_SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "wican", "p1_me9_log.be")
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "wican", "p1_me9_flash.be")

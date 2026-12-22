@@ -16,23 +16,30 @@ the ECU is in a car and what that means, and only goes on after a yes.
 
 The job is the same as on the bench. What is different:
 
-- Only the engine bus (pins 6 and 14) is put to sleep and woken. That was
-  enough when a Tactrix flashed the car on 2026-12-21 (5:25, dash mostly dark
-  meanwhile, back by itself). The dash clock isn't set.
-- The WiCAN does reach the body bus (pins 3 and 11, 125 kbit/s), through its
-  second CAN chip. That one takes 0.25 to 0.6 s per send and is locked while
-  an ECU is written, so a script that put the body bus to sleep couldn't wake
-  it at the end of a flash. That's why it leaves that bus alone. NoDiCE uses
-  it for **Wake buses**, and after a job that was stopped.
-- Connect a battery charger. The WiCAN's power saving would switch it off
-  after 5 minutes under 13.1 V, so NoDiCE asks it to stay awake for 2 hours.
-  Under 11.9 V it goes to sleep regardless, so NoDiCE doesn't start a flash
-  under 12 V.
-- After a flash that stopped part-way the engine bus stays asleep, the dash
-  stays dark and the car doesn't start. Leave the ignition on and flash again.
-  The central module is asleep then, so the script can't tell it's in a car
-  and NoDiCE doesn't ask again. If the WiCAN can't finish, unplug it and flash
-  with the wired adapter.
+- Both buses are put to sleep and woken, as with the wired adapter: the engine
+  bus (pins 6 and 14) and the body bus (pins 3 and 11, 125 kbit/s). The body
+  bus goes through the WiCAN's second CAN chip, which takes 0.25 to 0.6 s per
+  message, so the start takes about 6 seconds instead of 2. The dash clock
+  isn't set.
+- While an ECU is written, the WiCAN lets nothing but the script on the buses,
+  and the script only reaches the engine bus. This lock opens when the script
+  ends. So the car is woken just after that: by NoDiCE if it's connected, and
+  by the WiCAN itself within about 10 seconds if not. For that, NoDiCE adds a
+  timer and a rule to the WiCAN ("NoDiCE wake"), which run
+  `nodice_wake.be`. It reads `/sd/nodice/asleep` to know whether there is
+  anything to wake.
+- A flash that fails wakes the car in the same way. The ECU then waits in its
+  own bootloader and the car doesn't start: leave the ignition on and flash
+  again. If the WiCAN can't finish, unplug it and flash with the wired adapter.
+- One case is left where the car stays asleep until NoDiCE is connected: when
+  the WiCAN itself loses power or restarts while it writes, or is stopped and
+  then loses the PC at once. It comes back locked and runs no rules. NoDiCE
+  opens the lock when you press Wake buses or Flash.
+- Connect a battery charger. Under 11.2 V NoDiCE shows the same voltage popup
+  as with the wired adapter, and you decide. The WiCAN's power saving would
+  switch it off after 5 minutes under 13.1 V, so NoDiCE asks it to stay awake
+  for 2 hours. Under 11.9 V it can still switch off while the file is being
+  sent or compared, but not while it writes.
 
 In NoDiCE: Connection page, pick **Wireless**, Search, then use the Flasher
 page (Read, Compare, Flash, Wake buses) and the Logger page as usual.
@@ -43,6 +50,7 @@ then flash a spare ECU.
 | File | What it is |
 |---|---|
 | `nodice/data/wican/p1_me9_flash.be` | the script that flashes, compares and reads on the WiCAN |
+| `nodice/data/wican/nodice_wake.be` | wakes the car after a job, run by a rule on the WiCAN |
 | `nodice/data/wican/p1_me9_log.be` | the script that logs |
 | `nodice/wican_log.py` | the Logger page's side of it |
 | `nodice/wican.py` | turns a 2 MB image into the job file the script reads |
@@ -55,13 +63,13 @@ then flash a spare ECU.
 
 ## What a flash does
 
-1. Checks the job file, looks whether it's in a car, puts the engine bus to sleep, starts the ECU's own
+1. Checks the job file, looks whether it's in a car, puts both buses to sleep, starts the ECU's own
    bootloader and loads NoDiCE's fast loader into its memory.
 2. Compares every block with the file. Nothing has been changed so far.
 3. Locks the WiCAN, erases the block with the "software complete" marker, then
    erases and writes the blocks that differ, 4 KB at a time. Each 4 KB has a
    CRC and an answer, and is sent again if anything got lost.
-4. Compares every block again, writes the marker block last, wakes the ECU.
+4. Compares every block again, writes the marker block last. Then the car is woken.
 
 The boot area (0x000000-0x01FFFF) and the 0x090000 block are never written.
 
@@ -95,6 +103,8 @@ passkey of your choice, and the WiCAN paired in Windows' Bluetooth settings.
 - CAN on, 500 kbit/s. Script engine on, "Allow ECU flashing" on.
 - `max_runtime_ms` of the script engine at 3600000. The default of 10 seconds
   would stop the script during the checks, before anything is written.
+- Rules on, with a 10 second timer called `nodice` and the rule "NoDiCE wake".
+  Rules and timers of your own stay as they are.
 - Start it as an async run:
   `POST /api/scripts/run {"path": "/sd/nodice/p1_me9_flash.be", "async": true,
   "params": {"job": "/sd/nodice/job", "mode": "flash", "where": "bench"}}`

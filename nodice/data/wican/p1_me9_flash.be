@@ -21,6 +21,10 @@
 # same job again: blocks that are already right are skipped. The markers that
 # tell the ECU its software is complete are erased first and written last, so
 # until then an ECU that loses power waits in its own bootloader.
+#
+# How the end shows in the status: a run whose last phase is "written" or
+# "failed" has written to the ECU, and the car is still asleep. It wakes from
+# outside this script: see sleep_buses().
 
 import json
 import gc
@@ -50,6 +54,8 @@ var done_bytes = 0
 var total_bytes = 0
 var resends = 0
 var committed = false
+var MARK = '/sd/nodice/asleep'   # nodice_wake.be reads this
+var body_asleep = false
 
 # Three kinds of error: 'job_error' ends the run, 'loader_error' is the ECU
 # refusing or not answering, 'flash_error' is the WiCAN's own (a frame didn't
@@ -235,18 +241,50 @@ end
 
 # ---- into the loader -------------------------------------------------------
 
-def sleep_bus()
-  var f = bytes('FF86000000000000')
-  var until = millis() + 2000
-  while millis() < until
-    tx(f)
-    sleep_ms(5)
+# Put the whole car to sleep, on both buses like the wired tool. The engine bus
+# gets the message every 5 ms. The body bus (pins 3 and 11) goes through the
+# WiCAN's second CAN chip, which needs 0.25 to 0.6 s for each one. The engine
+# bus goes first and wakes last: the body bus must never sleep alone, that
+# left a warning light on in a real car. On the bench nobody answers there.
+#
+# After flash_commit() that chip is locked until this script has ended. So the
+# car is woken by NoDiCE when it sees the end, and in any case by the
+# WiCAN itself: nodice_wake.be, which looks at the file written here.
+def body_send(frame)
+  try
+    return can_send('ms', TX_ID, frame.tohex(), false, true)
+  except 'obd_error'
+    return false            # still locked after an earlier run that was cut off
   end
 end
 
-def wake_bus()
-  tx(bytes('FFC8000000000000'))
+def sleep_buses()
+  flash_file_write(MARK, bytes('35'))
+  var f = bytes('FF86000000000000'), missed = 0
+  for i: 1..8
+    var until = millis() + 250
+    while millis() < until
+      tx(f)
+      sleep_ms(5)
+    end
+    if missed < 2
+      if body_send(f) body_asleep = true else missed += 1 end
+    end
+  end
+  if !body_asleep flash_log('only the engine bus is asleep: nobody answered on the body bus') end
+end
+
+# Only before flash_commit(). If the body bus doesn't take it, the file stays
+# as it is and nodice_wake.be tries again.
+def wake_buses()
+  var ok = true, f = bytes('FFC8000000000000')
+  if body_asleep
+    ok = body_send(f)
+    if ok body_send(f) end
+  end
+  tx(f)
   sleep_ms(50)
+  if ok flash_file_write(MARK, bytes('30')) end
 end
 
 # Primary bootloader: send, then wait for an answer that starts with `want`.
@@ -310,7 +348,7 @@ end
 
 def enter(man)
   flash_phase('start the bootloader')
-  sleep_bus()
+  sleep_buses()
   # The bootloader answers C6. A loader still running from a try that was cut
   # short answers that it doesn't know the command: carry on with that one.
   for i: 1..3
@@ -517,8 +555,7 @@ def flash(man, rest, markers)
     for blk: markers write_block(blk) end
     check_blocks(man['blocks'], [])
   end
-  wake_bus()
-  flash_state('untouched')      # the closest word for "runs its own software"
+  flash_state('untouched')      # the closest word for "has its own software"
   flash_log(f"done: every block matches the file ({resends} pieces sent again)")
 end
 
@@ -615,7 +652,7 @@ def main()
     enter(man)
     if mode == 'read'
       read_regions()
-      wake_bus()
+      wake_buses()
       asleep = false
       flash_log(f"the ECU has been read ({resends} pieces asked for again)")
       flash_phase('done')
@@ -624,17 +661,27 @@ def main()
     var p = plan(man)
     if mode == 'compare'
       for blk: p[0] + p[1] flash_log(f"would write {hex(blk[0])}") end
-      wake_bus()
+      wake_buses()
       flash_log('nothing was changed')
     else
       # Also when nothing differs: a run that commits and ends well is what
       # opens the WiCAN's lock after an earlier one that failed.
       flash(man, p[0], p[1])
+      flash_phase('written')
+      return
     end
-  except 'job_error', 'loader_error', 'flash_error' as e, m
+  except .. as e, m
+    if committed
+      # Ending without an error is what opens the lock, and only then can the
+      # car be woken. So a flash that failed says so with its phase.
+      flash_log(size(str(m)) > 120 ? str(m)[0..119] : str(m))
+      flash_phase('failed')
+      return
+    end
+    if e != 'job_error' && e != 'loader_error' && e != 'flash_error' raise e, m end
     flash_log(m)
-    if asleep && !committed
-      try wake_bus() except .. end
+    if asleep
+      try wake_buses() except .. end
     end
     raise 'job_error', m
   end

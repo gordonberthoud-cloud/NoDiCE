@@ -58,10 +58,14 @@ class Raise(Exception):
 class Car:
     """Puts a pretend ECU in a car: the other modules chatter on its bus until
     they're told to sleep, and the central module says who it is when asked.
-    In a real car the dash is dark while `asleep`."""
+    In a real car the dash is dark while `asleep`. `body` is its other bus
+    (pins 3 and 11), with nothing on it but sleep and wake."""
 
     def __init__(self, ecu, vin_reply="8F50F9FB59563100", lose=0):
         self.asleep, self.sleeps, self.wakes, self.asked = False, 0, 0, 0
+        self.body_asleep, self.body_sleeps, self.body_wakes = False, 0, 0
+        self.body_alone = False             # was the body bus ever the only one asleep?
+        ecu.car = self
         real = ecu.send
 
         def add(can_id, data):
@@ -80,8 +84,16 @@ class Car:
                     self.asked += 1
                     if self.asked > lose:
                         add(0x00800003, vin_reply)
+            self.body_alone |= self.body_asleep and not self.asleep
             return real(frame, *a, **k)
         ecu.send = send
+
+    def body(self, data):
+        if data[:2] == b"\xFF\x86":
+            self.body_asleep, self.body_sleeps = True, self.body_sleeps + 1
+        elif data[:2] == b"\xFF\xC8":
+            self.body_asleep, self.body_wakes = False, self.body_wakes + 1
+        self.body_alone |= self.body_asleep and not self.asleep
 
 
 class PretendWican:
@@ -93,10 +105,20 @@ class PretendWican:
         self.on_send = lambda data: None    # may raise Unplugged / Raise, or return "lose"
         self.on_reply = lambda data: None   # may return "lose"
         self.sent = []
+        self.body_deaf = 0                  # this many sends on the body bus fail
         self.real_time = False              # True: sleeping takes as long as it says
 
     def put_job(self, job):
         self.sd = {f"/sd/job.{i}": p for i, p in enumerate(wican.job_parts(bytes(job)) or [b""])}
+
+    def tick(self, script=wican.WAKE_SCRIPT_PATH):
+        """The WiCAN's rule runs a script by itself. Returns False if it can't."""
+        if self.lock != "idle":
+            return False
+        kept = self.log, self.phases, self.progress, self.states, self.abort, self.error
+        ok = self.run(script)
+        self.log, self.phases, self.progress, self.states, self.abort, self.error = kept
+        return ok
 
     def run(self, script=wican.SCRIPT_PATH, **params):
         """One async run. Returns True when the script ended without an error."""
@@ -179,6 +201,23 @@ class PretendWican:
                 break                      # nothing, or the ECU has no power
         self.clock_us += max(0.0, timeout_ms / 1000.0 - (time.monotonic() - start)) * 1e6
         return None
+
+    def do_can_send(self, bus, can_id, data, wake, ext):
+        if self.lock != "idle":
+            raise Raise("obd_error", "an ECU flash holds the bus")
+        data = bytes.fromhex(data)
+        assert can_id == 0xFFFFE and ext and not wake and len(data) == 8
+        if bus == "can":
+            self.ecu.send(CanFrame(can_id, data, extended=True))
+            return True
+        assert bus == "ms"
+        self.do_sleep_ms(400)
+        car = getattr(self.ecu, "car", None)
+        if car is None or self.body_deaf:
+            self.body_deaf = max(0, self.body_deaf - 1)
+            return False
+        car.body(data)
+        return True
 
     # ---- the card ----------------------------------------------------------
 

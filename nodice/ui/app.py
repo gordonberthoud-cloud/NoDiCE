@@ -2153,8 +2153,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         volts = self.vbatt.fresh()
         if volts is None and self._vbatt_dll:
             volts = self.vbatt.poll()        # a quick reading right now
-        if volts is None or volts >= vbatt.LOW:
-            return True
+        return volts is None or volts >= vbatt.LOW or self._ask_low_battery(job, volts)
+
+    def _ask_low_battery(self, job, volts):
+        """The voltage popup before a job. True = go on (also with "Ignore")."""
         if self._vbatt_dialog is not None:
             self._vbatt_dialog.destroy(); self._vbatt_dialog = None
         dlg = VoltageDialog(self, mode=VB_PRESTART, job=job, volts=volts)
