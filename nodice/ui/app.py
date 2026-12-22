@@ -140,6 +140,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._job_log = "flasher"
         self._job_status = ""
         self._job_done_n = 0
+        self._job_addr = None
 
         # Flasher / general stop flag.
         self.stop_flag = threading.Event()
@@ -1487,6 +1488,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._job_status = "Working..."
         self._progress_max = 0
         self._job_done_n = 0
+        self._job_addr = None
         # Show the bar (hidden while idle) and keep it moving until real
         # progress numbers arrive.
         self.progress.pack(fill="x", pady=4, before=self._status_label)
@@ -1508,6 +1510,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if self._progress_max and self._job_done_n:
             pct = min(100.0, 100.0 * self._job_done_n / self._progress_max)
             extra = f"  -  {pct:.1f}%"
+        addr = getattr(self, "_job_addr", None)
+        if addr is not None:
+            extra += f"  -  writing 0x{addr:06X}"
         return f"\u23f3 {self._job_status}   (working {elapsed}{extra})"
 
     # -- keep the PC awake ----------------------------------------------------------
@@ -1600,6 +1605,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             acc["n"] += n
             self._post("progress", acc["n"])
         return inc
+
+    def _cb_address(self):
+        """Tell the loading bar which flash address is being written."""
+        return lambda addr: self._post("write_addr", addr)
 
     # -- Connection actions ---------------------------------------------------
     def _refresh_devices(self):
@@ -1935,7 +1944,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
                                                 pause_point=self._flash_pause_point,
                                                 platform=self.selected_platform(),
-                                                security=self._security_inputs())
+                                                security=self._security_inputs(),
+                                                on_address=self._cb_address())
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
@@ -1989,7 +1999,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                                           on_state=self._cb_state(),
                                           on_progress=lambda n: bar["inc"](n), on_plan=planned,
                                           should_stop=self._should_stop_or_pause,
-                                          pause_point=self._flash_pause_point)
+                                          pause_point=self._flash_pause_point,
+                                          on_address=self._cb_address())
                 if compare_only:
                     self._post("log", ("flasher", f"  Compare finished: {len(res['steps'])} block(s) differ."))
                 else:
@@ -3396,6 +3407,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 elif kind == "show_messages":
                     self._toggle_messages(True)
                 elif kind == "state":
+                    if payload != "write":
+                        self._job_addr = None      # address shows only while writing
                     # Entering a phase we can't measure (e.g. the erase): make
                     # the bar move again even if an earlier phase left it filling.
                     if payload in self._BUSY_STATES and self.busy \
@@ -3405,6 +3418,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                         self.progress.start()
                 elif kind == "progress_max":
                     self._progress_max = max(1, payload)
+                elif kind == "write_addr":
+                    self._job_addr = payload
                 elif kind == "progress":
                     self._job_done_n = payload
                     if self._progress_max:

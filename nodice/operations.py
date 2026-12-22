@@ -1538,8 +1538,11 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
-                   pause_point=None, platform=None, security=None):
+                   pause_point=None, platform=None, security=None, on_address=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
+
+    `on_address(addr)` is told the flash address being written as it goes
+    (for the loading bar).
 
     `pause_point()` is called between write batches (the SBL is idle there:
     it just waits and keeps its own watchdog fed); it may block while the
@@ -1641,11 +1644,13 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
 
                 on_state("write")
                 step(f"Writing 0x{total:X} bytes")
+                from .progress_addr import track_address
+                write_progress = track_address([(o, len(d)) for o, d in chunks], on_progress, on_address)
                 if me9:
-                    d2.bootloader.write_me9(can, ecu_addr, chunks, on_progress, on_status,
+                    d2.bootloader.write_me9(can, ecu_addr, chunks, write_progress, on_status,
                                             pause_point=pause_point)
                 else:
-                    d2.bootloader.transfer_data(can, ecu_addr, chunks, on_progress, on_status)
+                    d2.bootloader.transfer_data(can, ecu_addr, chunks, write_progress, on_status)
                 on_status("Written and verified.")
                 on_state("done")
             finally:
