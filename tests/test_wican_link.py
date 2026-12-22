@@ -275,9 +275,9 @@ class WholeWayTest(unittest.TestCase):
         self.c.POLL_S = self.c.RETRY_S = 0.02
         self.said, self.bar = [], []
 
-    def go(self, mode="flash", stop=lambda: False, **start):
+    def go(self, mode="flash", stop=lambda: False):
         self.assertTrue(self.c.send_job(SMALL_NEW, quiet, lambda d, t: None))
-        run = self.c.start(mode, **start)
+        run = self.c.start(mode)
         self.c.follow(run, self.said.append, quiet, lambda d, t: self.bar.append((d, t)), stop)
 
     def test_flash(self):
@@ -302,7 +302,7 @@ class WholeWayTest(unittest.TestCase):
             plan = operations.flash_plan(0x7A, path, start=0x20000)
         job = wican.build_stock_job(plan["chunks"], plan["sbl"].chunks, plan["start"])
         self.assertTrue(self.c.send_job(None, quiet, lambda d, t: None, job=job))
-        self.c.follow(self.c.start("flash", in_car=True), self.said.append, quiet,
+        self.c.follow(self.c.start("flash"), self.said.append, quiet,
                       lambda d, t: self.bar.append((d, t)))
         self.assertIn("done: written and verified", self.said)
         self.assertEqual(self.ecu.flash(), TINY_NEW)
@@ -321,17 +321,12 @@ class WholeWayTest(unittest.TestCase):
     def test_in_a_car(self):
         self.begin()
         car = Car(self.ecu)
-        with self.assertRaises(wican_link.InACar):
-            self.go()
-        self.assertEqual(car.sleeps, 0)
-        sent = len(self.device.uploads)
-        self.go(in_car=True)                                 # after the user's yes
+        self.go()                                            # just like that: no second question
         self.assertEqual(self.ecu.flash(), SMALL_NEW)
         self.assertAwake(car)
         self.assertIn("Woke the buses (HS + MS).", self.said)
         self.assertRegex(" ".join(self.said), r"Set the dashboard clock to \d\d:\d\d\.")
         self.assertEqual([d[:4] for b, d in self.device.can_sent if b == "ms"][-3:], [b"\xCF\x51\xB0\x07"] * 3)
-        self.assertEqual(len(self.device.uploads), sent)     # the file was there already
 
     def restarted_ecu(self):
         """The wake-up also restarted the ECU: half written, so it stays in its own bootloader."""
@@ -350,7 +345,7 @@ class WholeWayTest(unittest.TestCase):
         self.begin()
         car = Car(self.ecu)
         self.c.send_job(SMALL_NEW, quiet, lambda d, t: None)
-        run = self.c.start("flash", in_car=True)
+        run = self.c.start("flash")
         self.assertFalse(self.device.tick())                 # not while it works
         self.device.thread.join(60)
         self.assertTrue(car.asleep and car.body_asleep)
@@ -367,7 +362,7 @@ class WholeWayTest(unittest.TestCase):
         self.addCleanup(self.ecu.close)
         car = Car(self.ecu)
         with self.assertRaisesRegex(WicanError, "^The WiCAN stopped: block 0x50000 could not be written"):
-            self.go(in_car=True)
+            self.go()
         self.assertAwake(car)
 
     def test_start_while_the_wake_rule_runs(self):
@@ -512,12 +507,12 @@ class WholeWayTest(unittest.TestCase):
             w.on_send = on_send
         self.device.hook = hook
         with self.assertRaisesRegex(WicanError, "restarted"):
-            self.go(in_car=True)
+            self.go()
         self.device.thread.join(20)
         self.assertAwake(car)                                # it was locked, so NoDiCE opened it
         self.device.hook = lambda w: None
         car = self.restarted_ecu()
-        self.go(in_car=True)
+        self.go()
         self.assertAwake(car)
         self.assertEqual(self.ecu.flash(), SMALL_NEW)
 
@@ -534,10 +529,10 @@ class WholeWayTest(unittest.TestCase):
         self.begin()
         car = Car(self.ecu)
         with self.assertRaisesRegex(WicanError, "stopped on request"):
-            self.go(in_car=True, stop=lambda: bool(self.device.running and self.device.wican.committed))
+            self.go(stop=lambda: bool(self.device.running and self.device.wican.committed))
         self.assertAwake(car)
         self.restarted_ecu()
-        self.go(in_car=True)                                 # and it can be finished
+        self.go()                                            # and it can be finished
         self.assertEqual(self.ecu.flash(), SMALL_NEW)
 
 

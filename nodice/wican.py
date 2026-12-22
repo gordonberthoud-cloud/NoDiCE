@@ -11,8 +11,8 @@ picked on the Flasher page.
 
 Only put in a job when the user allowed it for this flash: the boot area
 (0x000000-0x01FFFF) and the 0x090000 block. The script checks that again.
-Before a flash the script stops when it finds itself in a car, unless it was
-started for one. The same script reads the ECU to the memory card.
+It works the same in the car and on the bench. The same script reads the ECU
+to the memory card.
 wican_link.py sends the job and follows the run.
 
 Job file (big-endian):
