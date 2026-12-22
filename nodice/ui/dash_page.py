@@ -5,7 +5,7 @@ import customtkinter as ctk
 
 from ..platforms import registry as platforms
 from . import theme
-from .widgets import MessageBox, SplitPane, card, columns, heading, second_button
+from .widgets import MessageBox, SplitPane, card, columns, heading, second_button, wrap_to_width
 
 
 class DashPage(ctk.CTkFrame):
@@ -29,8 +29,10 @@ class DashPage(ctk.CTkFrame):
         self._choices(self._display, "Units", (("°C", "temp_c"), ("°F", "temp_f"))).pack(fill="x", padx=14, pady=(6, 0))
         self._choices(self._display, "Tests", (("Gauge sweep", "sweep"), ("Lamp test", "lamps"))).pack(
             fill="x", padx=14, pady=(6, 0))
-        ctk.CTkLabel(self._display, text="Units, format and tests are experimental: not yet proven on a car.",
-                     text_color=theme.AMBER).pack(anchor="w", padx=14, pady=(4, 8))
+        note = ctk.CTkLabel(self._display, text="Units, format and tests are experimental: not yet proven on a car.",
+                            text_color=theme.AMBER, justify="left")
+        note.pack(anchor="w", padx=14, pady=(4, 8))
+        wrap_to_width(note, self._display, 28)
 
         buses, _sub = card(cols, "Buses", "Wake buses is also on the Flasher, for when a job was cut short.")
         buses.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=4, pady=4)
