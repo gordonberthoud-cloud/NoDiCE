@@ -61,9 +61,20 @@ jobs:
       - name: Check that Bluetooth works in the built app
         shell: pwsh
         run: |
-          $p = Start-Process dist/folder/NoDiCE/NoDiCE.exe -ArgumentList "--check-bluetooth" -Wait -PassThru
-          "exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { exit 1 }
+          # Takes about a second. Once it hung for good and blocked every later
+          # build, so give up after two minutes and show where it was stuck.
+          $p = Start-Process dist/folder/NoDiCE/NoDiCE.exe -ArgumentList "--check-bluetooth" -PassThru
+          $null = $p.Handle          # without this ExitCode stays empty
+          $done = $p.WaitForExit(120000)
+          if (-not $done) {
+            $p.Refresh()
+            "still running after 2 minutes, window: '$($p.MainWindowTitle)'"
+            $p.Kill()
+          } else { "exit code: $($p.ExitCode)" }
+          if (-not $done -or $p.ExitCode -ne 0) {
+            Get-Content "$env:TEMP/nodice-check.txt" -ErrorAction SilentlyContinue
+            exit 1
+          }
 
       - name: Build the installer
         shell: pwsh

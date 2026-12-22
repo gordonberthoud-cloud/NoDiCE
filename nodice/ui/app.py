@@ -3822,7 +3822,12 @@ def main():
         rescue.run_repair()
         return
     if "--check-bluetooth" in sys.argv[1:]:     # the build runs this on the finished .exe
+        import faulthandler
+        import tempfile
         from .. import ble_http
+        # If loading it hangs, say where and give up (the build prints this file).
+        trace = open(os.path.join(tempfile.gettempdir(), "nodice-check.txt"), "w", encoding="utf-8")
+        faulthandler.dump_traceback_later(60, exit=True, file=trace)
         sys.exit(0 if ble_http.check_windows_parts() else 1)
     _set_windows_app_id()
     # Crash safety (Gordon 2026-12-14): log every error instead of closing,
