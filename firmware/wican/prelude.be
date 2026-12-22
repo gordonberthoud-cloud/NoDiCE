@@ -11,11 +11,13 @@ def flash_can_recv(ms, ids)
   var r = _call('flash_can_recv', [ms, ids])
   return r == nil ? nil : [r[0], bytes(r[1])]
 end
+def can_send(bus, id, hex, wake, ext) return _call('can_send', [bus, id, hex, wake == true, ext == true]) end
 def flash_file_size(p) return _call('flash_file_size', [p]) end
 def flash_file_read(p, off, n)
   var r = _call('flash_file_read', [p, off, n])
   return r == nil ? nil : bytes(r)
 end
+def flash_file_write(p, b, append) return _call('flash_file_write', [p, b.tohex(), append == true]) end
 def flash_commit(label) return _call('flash_commit', [label]) end
 def flash_abort_requested() return _call('flash_abort_requested', []) end
 def flash_state(s) return _call('flash_state', [s]) end

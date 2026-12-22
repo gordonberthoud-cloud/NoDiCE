@@ -10,8 +10,9 @@ The ECU side is NoDiCE's own fast loader (see fastloader.py); its 4 KB blocks
 with a CRC and an answer each are what makes this workable.
 
 Never put in a job: the boot area (0x000000-0x01FFFF) and the 0x090000 block.
-For an ECU on the bench only, until this has been proven there: the script
-refuses to run in a car. wican_link.py sends the job and follows the run.
+Before a flash the script stops when it finds itself in a car, unless it was
+started for one. The same script reads the ECU to the memory card.
+wican_link.py sends the job and follows the run.
 
 Job file (big-endian):
     0   "NWJ1"
@@ -51,6 +52,8 @@ HEADER = 20
 LOADER_VERSION = 1
 PART = 0x20000            # the script has the same number
 ECU_ADDR = 0x7A
+WAKE_SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "wican", "nodice_wake.be")
+LOG_SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "wican", "p1_me9_log.be")
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "wican", "p1_me9_flash.be")
 
@@ -108,6 +111,16 @@ def build_job(image, loader=None):
         blocks.append([lo, hi, fl.crc32(new), writes])
     if not total:
         raise ValueError("That image is blank (all 0xFF) everywhere NoDiCE writes.")
+    return _pack(loader, frames, blocks, total)
+
+
+def build_read_job(loader=None):
+    """The job file for reading: it only brings the loader."""
+    loader = fl.load_image() if loader is None else bytes(loader)
+    return _pack(loader, _loader_frames(loader), [], 0)
+
+
+def _pack(loader, frames, blocks, total):
     manifest = json.dumps({
         "v": 1,
         "loader": [fl.LOADER_ADDRESS, fl.LOADER_ADDRESS + len(loader), checksum8(loader),

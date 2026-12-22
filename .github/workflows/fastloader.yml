@@ -43,4 +43,4 @@ jobs:
           NODICE_REQUIRE_BERRY: "1"
         run: |
           make -C firmware/wican
-          python -m pytest tests/test_wican.py tests/test_wican_link.py -q
+          python -m pytest tests/test_wican.py tests/test_wican_link.py tests/test_wican_log.py -q

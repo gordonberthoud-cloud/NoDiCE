@@ -1124,7 +1124,7 @@ class LoggerSession:
                             on_status("Connected. Reading live values.")
                         errors = 0
                         self.polls += 1
-                        t = time.monotonic() - start
+                        t = self._when(time.monotonic() - start)
                         params = self.parameters
                         values = {}
                         for i, param in enumerate(params):
@@ -1160,8 +1160,14 @@ class LoggerSession:
             )
 
     def _poll(self, can):
-        data = d2.request.process(can, d2.messages.ECU.ECM_ME, [0xA6, 0xF0, 0x00], [0x01])
-        # Split the concatenated big-endian values per parameter size.
+        return self._split(d2.request.process(can, d2.messages.ECU.ECM_ME, [0xA6, 0xF0, 0x00], [0x01]))
+
+    def _when(self, elapsed):
+        """The time of the sample just polled, in seconds since the start."""
+        return elapsed
+
+    def _split(self, data):
+        """The concatenated big-endian values, one raw number per parameter."""
         result = []
         idx = 0
         offset = 0

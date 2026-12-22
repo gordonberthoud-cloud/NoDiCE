@@ -84,7 +84,7 @@ class Window(unittest.TestCase):
         self.assertTrue(all(b.cget("state") == "disabled" for b in a._wired_btns))
         texts = {b.cget("text") for b in a._wired_btns}
         self.assertTrue({"Identify car", "Test connection", "Set clock to PC time", "Find body bus"} <= texts)
-        self.assertNotIn("Stop", texts)
+        self.assertFalse(texts & {"Stop", "Wake buses", "Read ECU"})     # these work over Wireless too
         self.assertFalse(any("Change" in t for t in texts))
         a.link_var.set(self.mod.WIRED); a._apply_link()
         self.assertTrue(all(b.cget("state") == "normal" for b in a._wired_btns))
@@ -270,6 +270,51 @@ class Window(unittest.TestCase):
     def test_saying_no_flashes_nothing(self):
         d = bytearray(make_image()); d[0x1D5766] ^= 0x40
         self.assertIsNone(self.flash(bytes(d), confirm=False)[0])
+
+    def wireless_flash(self, data, mode):
+        """Flash or compare over Wireless with the WiCAN replaced. Returns
+        (the image sent to it or None, the confirm question)."""
+        from nodice.ui import wireless
+        a = self.app
+        path = os.path.join(self.dir, "tune.bin")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, path)
+        sent = []
+
+        class Client:
+            def status(self):
+                return {}
+
+            def busy(self, _st):
+                return False
+
+            def send_job(self, image, *_a):
+                sent.append(bytes(image))
+                return True
+
+            def start(self, _mode, _in_car):
+                return 1
+
+            def follow(self, *_a):
+                pass
+
+        with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(Client(), False)), \
+                mock.patch.object(wireless.messagebox, "showwarning"), \
+                mock.patch.object(wireless.messagebox, "askyesno", return_value=True) as ask:
+            a._wireless_flash(mode)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), data)
+        return (sent[0] if sent else None), (ask.call_args.kwargs["message"] if ask.called else "")
+
+    def test_wireless_flash_corrects_checksums_too(self):
+        d = bytearray(make_image()); d[0x1D5766] ^= 0x40
+        for mode in (self.mod.FLASH, self.mod.COMPARE):
+            image, question = self.wireless_flash(bytes(d), mode)
+            self.assertEqual(image, checksums.correct(bytes(d)))
+        self.assertEqual(question, "")                      # comparing writes nothing, so nothing to ask
+        self.assertIn("will be corrected", self.wireless_flash(bytes(d), self.mod.FLASH)[1])
+        self.assertIsNone(self.wireless_flash(b"\xFF" * checksums.IMAGE_SIZE, self.mod.FLASH)[0])
 
 
 @unittest.skipUnless(SCREEN, "needs a screen")

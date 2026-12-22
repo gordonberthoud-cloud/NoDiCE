@@ -52,11 +52,12 @@ class DashPage(ctk.CTkFrame):
         return row
 
     def wired_buttons(self):
-        """The buttons that need the wired adapter (everything but Stop)."""
+        """The buttons that need the wired adapter (everything but Wake buses and Stop)."""
+        either = (self.app._on_wakeup, self.app._on_stop)
         found, todo = [], [self]
         while todo:
             w = todo.pop()
-            if isinstance(w, ctk.CTkButton) and w.cget("command") != self.app._on_stop and w is not self.chip:
+            if isinstance(w, ctk.CTkButton) and w.cget("command") not in either and w is not self.chip:
                 found.append(w)
             elif not isinstance(w, ctk.CTkButton):
                 todo.extend(w.winfo_children())

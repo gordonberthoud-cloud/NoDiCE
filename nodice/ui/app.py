@@ -53,6 +53,7 @@ from .widgets import (Grip, MessageBox, SplitButton, SplitPane, card, columns, h
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
 from .treeutil import autohide as enable_autohide, enable_autosize, fit_all, remember_widths
+from ..wican_link import WirelessAdapter
 from .wireless import COMPARE, FLASH, WIRED, WIRELESS, WirelessMixin
 from .icons import icon
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
@@ -197,6 +198,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         # Wired (J2534) or Wireless (WiCAN Pro), see wireless.py.
         self.link_var = tk.StringVar(value=WIRELESS if self.settings.get("link") == WIRELESS else WIRED)
         self.wireless_var = tk.StringVar()
+        self._record_when_connected = False
         self._wl_passwords = {}          # adapter -> admin password, for this session only
         self._load_wireless()
 
@@ -1133,7 +1135,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             return e
 
         # Read card
-        rd, self._read_sub = flash_card(0, "Read (backup)", "Safe: nothing is written to the car.")
+        rd, _sub = flash_card(0, "Read (backup)", "Safe: nothing is written to the car.")
         r = row(rd, "Area")
         self.read_area_var = tk.StringVar(value=self.READ_AREAS[0][0])
         self.read_area_om = ctk.CTkOptionMenu(r, variable=self.read_area_var, values=[t for t, _ in self.READ_AREAS],
@@ -1149,7 +1151,6 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.read_out = file_entry(self._read_save_row, True, [("Binary", "*.bin")])
         self._read_btn = ctk.CTkButton(rd, text="Read ECU", width=120, command=self._on_read)
         self._read_btn.pack(anchor="w", padx=14, pady=(8, 12))
-        self._wired_btns.append(self._read_btn)
 
         # Flash card
         fl, _sub = flash_card(1, "Flash", "Writes to the car. Checks the file first.")
@@ -1170,8 +1171,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                                          variable=self.allow_boot_var, text_color=theme.BAD_TEXT,
                                          command=self._on_allow_boot)
         self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
-                                     "itself, so a dropped connection doesn't matter. For a spare ECU on the bench "
-                                     "only.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
+                                     "itself, so a dropped connection doesn't matter. Never tried on a real ECU "
+                                     "yet: read first, then compare, then flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
         self._flash_info = ctk.CTkLabel(fl, text="", height=16, anchor="w", justify="left", wraplength=420)
         wrap_to_width(self._wl_note, fl, 32)
         wrap_to_width(self._flash_info, fl, 32)
@@ -1189,7 +1190,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         tools.pack(fill="x", padx=4, pady=(4, 2))
         second_button(tools, "Stop", self._on_stop, width=80).pack(side="left")
         second_button(tools, "Wake buses", self._on_wakeup, width=110).pack(side="left", padx=8)
-        self._wired_btns += [b for b in tools.winfo_children() if b.cget("command") != self._on_stop]
+        self._wired_btns += [b for b in tools.winfo_children() if b.cget("command") not in (self._on_stop, self._on_wakeup)]
         self._adv_btn = second_button(tools, "Advanced  ▸", self._toggle_advanced, width=120)
         self._adv_btn.pack(side="right")
 
@@ -1636,9 +1637,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 return False
             if car and not self._platform_ok():
                 return False
-            if self._connected and not self.release_logger(self):
-                # The Logger holds the adapter open; a second open fails instantly.
-                return False
+        if self._connected and not self.release_logger(self):
+            # The Logger holds the adapter open; a second open fails instantly.
+            return False
         self._count_use()
         self.busy = True
         self._update_awake()             # PC sleep would cut the adapter mid-job
@@ -1889,6 +1890,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
+        if self.wireless_on:
+            self._wireless_wake(); return
         d, p = self.selected_device(), self.selected_pins()
         self._run(lambda: operations.wakeup(d, p, self._cb_status()),
                   log="dash" if self._page == "dash" else "flasher")
@@ -2001,7 +2004,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             regions = [area]
         total = sum(hi - lo for lo, hi in regions)
         sbl = self.read_sbl.get().strip() or None
-        fast = self._fast_loader()
+        fast = self.wireless_on or self._fast_loader()
         if fast:
             if area == "whole":
                 regions = [fast_ops.FULL]          # all 2 MB, boot + 0x90000 included
@@ -2009,6 +2012,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._status("With NoDiCE fast, read inside the 2 MB flash in 0x100-byte steps "
                              "(e.g. start 0x20000, size 0x1000)."); return
             total = sum(hi - lo for lo, hi in regions)
+        if self.wireless_on:
+            if self._wireless_ecu_ok() and self._read_time_ok(total, fast=True):
+                self._wireless_read(regions, out)
+            return
         def work():
             inc = self._cb_progress(total)
             operations.last_traffic_log = None
@@ -2291,8 +2298,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         volts = self.vbatt.fresh()
         if volts is None and self._vbatt_dll:
             volts = self.vbatt.poll()        # a quick reading right now
-        if volts is None or volts >= vbatt.LOW:
-            return True
+        return volts is None or volts >= vbatt.LOW or self._ask_low_battery(job, volts)
+
+    def _ask_low_battery(self, job, volts):
+        """The voltage popup before a job. True = go on (also with "Ignore")."""
         if self._vbatt_dialog is not None:
             self._vbatt_dialog.destroy(); self._vbatt_dialog = None
         dlg = VoltageDialog(self, mode=VB_PRESTART, job=job, volts=volts)
@@ -3131,13 +3140,12 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         return True
 
     def _toggle_connection(self):
+        self._record_when_connected = False
         if self._connected:
             self._logger_disconnected()
             return
-        if self.needs_wire():
-            return
-        device = self.selected_device()
-        if device is None:
+        device = None if self.wireless_on else self.selected_device()
+        if device is None and not self.wireless_on:
             self._status("No adapter selected."); return
         if not any(p.enabled for p in self.params):
             self._status("Load/enable some parameters first."); return
@@ -3151,18 +3159,30 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._status("Busy -- wait for the current action to finish."); return
         if self._can_tab_connected():
             return
+        if self.wireless_on:
+            if self._wireless_ecu_ok():
+                self._wireless_logger_check()        # goes on in _connect_logger()
+            return
         if not self._platform_ok():
             return
         self._count_use()
+        self._connect_logger(device)
+
+    def _connect_logger(self, device):
+        """Start the Logger over this adapter, wired or wireless."""
+        wireless = isinstance(device, WirelessAdapter)
         self._logger_stop.clear()
         self._connected = True
         self._plot_start = time.time()
         self._plot_history = {}
         self._sync_plots()
         self._connect_btn.configure(text="Disconnect ECU", fg_color="#8b0000")
-        session = operations.logger_session(device, self.params, self.selected_pins(),
-                                            platform=self.selected_platform(),
-                                            on_status=lambda m: self._post("loggerstatus", m))
+        if wireless:
+            session = self._wireless_logger_session(device)
+        else:
+            session = operations.logger_session(device, self.params, self.selected_pins(),
+                                                platform=self.selected_platform(),
+                                                on_status=lambda m: self._post("loggerstatus", m))
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
         def work():
@@ -3177,11 +3197,13 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._report_error("live", "Logger error", exc)
             finally:
                 self._post("logger_ended", None)
-        self._log(self.live_log, f"Connecting via {device.name} ...")
+        self._log(self.live_log, f"Connecting via {device.label if wireless else device.name} ...")
         self._logger_thread = threading.Thread(target=work, daemon=True)
         self._logger_thread.start()
         self._update_log_status()
         self._update_awake()
+        if self._record_when_connected:
+            self._start_logging()
 
     # Works like the v1.5.0 wrapper: Connect shows live values only (min/max in
     # memory). Start Logging records a session to tempLog_NNN.csv (connecting
@@ -3220,6 +3242,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if not self._connected:
             self._toggle_connection()
             if not self._connected:
+                self._record_when_connected = self.wireless_on and self.busy    # it's still connecting
                 return
         try:
             path = self._next_temp_path()
