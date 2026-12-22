@@ -1,0 +1,257 @@
+"""The wireless side of the app: the Connection page's Wired / Wireless choice,
+and flashing or comparing through a WiCAN Pro.
+
+A mixin for NoDiceApp. Everything else that talks to a car needs the wired
+adapter; `needs_wire()` says so instead of failing.
+"""
+
+import os
+import threading
+
+import customtkinter as ctk
+
+from .. import checksums, fast_ops, operations, wican, wican_link
+from ..platforms import registry as platforms
+from . import dialogs as messagebox
+
+WIRED, WIRELESS = "Wired", "Wireless"
+FLASH, COMPARE = "flash", "compare"
+
+
+class WirelessMixin:
+
+    # -- which connection? ----------------------------------------------------
+    @property
+    def wireless_on(self):
+        return self.link_var.get() == WIRELESS
+
+    def selected_wireless(self):
+        for a in self.wireless:
+            if a.label == self.wireless_var.get():
+                return a
+        return None
+
+    def needs_wire(self):
+        """True (after saying so) when Wireless is picked: this job can't use it."""
+        if not self.wireless_on:
+            return False
+        messagebox.showinfo("This needs the wired adapter", parent=self, message=(
+            "Over Wireless, NoDiCE can flash the engine ECU and compare it with a file.\n\n"
+            "For everything else, pick Wired on the Connection page."))
+        return True
+
+    def _load_wireless(self):
+        """The WiCANs seen before, so one can be picked without searching."""
+        saved = [wican_link.WirelessAdapter.from_saved(d) for d in self.settings.get("wireless_seen")]
+        self.wireless = [a for a in saved if a is not None]
+
+    def _on_link_change(self, _value=None):
+        if self.busy:
+            self.link_var.set(WIRED if self.wireless_on else WIRELESS)
+            self._status("Busy -- wait for the current action to finish."); return
+        self._remember("link", self.link_var.get())
+        self._apply_link()
+        if self.wireless_on and not self.wireless:
+            self._find_wireless()
+
+    def _apply_link(self):
+        """Show what fits the picked connection, on both pages."""
+        on = self.wireless_on
+        self._dev_label.configure(text="Wireless adapter:" if on else "J2534 adapter:")
+        for show, widgets in ((not on, [self._dev_om] + self._wired_rows), (on, [self._wl_om])):
+            for w in widgets:
+                w.grid() if show else w.grid_remove()
+        self._refresh_btn.configure(text="\U0001f50e Search" if on else "\U0001f504 Refresh",
+                                    command=self._find_wireless if on else self._refresh_devices)
+        self._show_wireless_list()
+        for b in self._wired_btns:
+            b.configure(state="disabled" if on else "normal")
+        self._read_sub.configure(text="Reading needs the wired adapter." if on
+                                 else "Safe: nothing is written to the car.")
+        self._on_loader()
+        self._on_device_for_vbatt()
+
+    def _show_wireless_list(self):
+        labels = self.settings.sort_labels("wireless", [a.label for a in self.wireless])
+        self._wl_om.configure(values=labels or [""])
+        if self.wireless_var.get() not in labels:
+            saved = self.settings.get("wireless")
+            self.wireless_var.set(saved if saved in labels else labels[0] if labels else "")
+
+    # -- finding one -------------------------------------------------------------
+    def _find_wireless(self):
+        if getattr(self, "_wl_searching", False):
+            return
+        self._wl_searching = True
+        self._refresh_btn.configure(state="disabled", text="Searching…")
+        self._status("Looking for a WiCAN Pro over Bluetooth and Wi-Fi...")
+        known = [a.device_id for a in self.wireless if a.device_id]
+
+        def work():
+            try:
+                self._post("wireless_found", wican_link.find(known))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                self._post("wireless_found", ([], str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_wireless_found(self, found):
+        adapters, note = found
+        self._wl_searching = False
+        self._refresh_btn.configure(state="normal")
+        if adapters:
+            self.wireless = adapters
+            self._remember("wireless_seen", [a.saved() for a in adapters])
+            self._status(f"Found {len(adapters)} wireless connection(s).")
+        else:
+            self._status("No WiCAN Pro found.")
+            self._log(self.conn_log, "No WiCAN Pro found. Is it plugged in and powered? For Bluetooth, switch it "
+                                     "on in the WiCAN's own settings and pair it once in Windows' Bluetooth "
+                                     "settings. For Wi-Fi, connect this PC to the WiCAN's network.")
+        if note:
+            self._log(self.conn_log, f"  ({note})")
+        self._apply_link()
+
+    # -- jobs ----------------------------------------------------------------------
+    def _wireless_run(self, work, log, prepare=False, password=None):
+        """Run work(client) on the worker thread once the WiCAN is ready for it.
+
+        If it wants its password or other settings, ask, then run it again."""
+        adapter = self.selected_wireless()
+        if adapter is None:
+            self._status("No wireless adapter selected (Connection tab → Search)."); return
+        password = password or self._wl_passwords.get(adapter)
+
+        def again(**kw):
+            self._wireless_run(work, log, **dict({"password": password}, **kw))
+
+        def job():
+            client = adapter.open()
+            try:
+                self._post("status", f"Connecting to {adapter.label}")
+                if password:
+                    client.login(password)
+                    self._wl_passwords[adapter] = password
+                running = client.status().get("running")
+                if prepare and not running:
+                    client.fix_settings(self._cb_status())
+                wrong = [] if running else client.wrong_settings()
+                if wrong:
+                    self._post("status", "The WiCAN isn't set up for flashing yet.")
+                    self._post("wireless_ask", ("settings", wrong, again))
+                    return
+                if not running and not client.has_card():
+                    raise wican_link.WicanError("The WiCAN has no memory card, or can't read it. It needs a "
+                                                "card of 32 GB or less, formatted as FAT32.")
+                work(client)
+            except wican_link.PasswordNeeded as exc:
+                self._wl_passwords.pop(adapter, None)
+                self._post("status", str(exc))
+                self._post("wireless_ask", ("password", str(exc), again))
+            except wican_link.PairingNeeded as exc:
+                raise wican_link.WicanError(
+                    f"{exc}. Open Windows' Bluetooth settings, add the device whose name starts with "
+                    f"\"WiC_\" and type the passkey you chose on the WiCAN, then try again. If it's already "
+                    f"listed there, remove it first.") from exc
+            finally:
+                client.close()
+        self._run(job, log=log, wireless=True)
+
+    def _on_wireless_ask(self, ask):
+        """The WiCAN wants something from the user (asked once the job has ended)."""
+        if self.busy:
+            self.after(100, lambda: self._on_wireless_ask(ask)); return
+        what, detail, again = ask
+        if what == "password":
+            text = ctk.CTkInputDialog(title="WiCAN password", text=detail + "\n\nAdmin password:")
+            password = text.get_input()
+            if password:
+                again(password=password)
+        elif messagebox.askyesno("Set up this WiCAN?", parent=self, message=(
+                "To flash an ECU, the WiCAN needs these settings:\n\n  • " + "\n  • ".join(detail)
+                + "\n\nNoDiCE can change them now. The WiCAN restarts, which takes about half a minute.")):
+            again(prepare=True)
+        else:
+            self._status("Nothing was changed on the WiCAN.")
+
+    def _wireless_detect(self):
+        """Connection page: open it and say what it is and whether it's ready."""
+        def out(text):
+            self._post("log", ("conn", text))
+
+        def work(client):
+            info = client.info()
+            out("  Opened OK.")
+            out(f"    device:    {info.get('model', 'WiCAN Pro')} {info.get('device_id', '')}")
+            out(f"    firmware:  {info.get('fw_version', '?')}")
+            st = client.status()
+            if st.get("running"):
+                out("  It's working on an ECU right now. Press Flash on the Flasher page to follow it.")
+            elif st.get("lock") in ("failed", "recovery"):
+                out("  Its last flash didn't finish. Keep the ECU powered and flash the same file again.")
+            else:
+                out("  Ready to flash.")
+            self._post("status", "Adapter opened.")
+        self._wireless_run(work, "conn")
+
+    def _wireless_flash(self, mode):
+        """Flash the file, or just compare, through the WiCAN."""
+        fw = self.flash_fw.get().strip()
+        if not fw:
+            self._status("Choose a firmware file (Flash tab)."); return
+        if self.selected_platform() != platforms.DEFAULT or self.selected_ecu() != wican.ECU_ADDR:
+            messagebox.showinfo("Not over Wireless", parent=self, message=(
+                f"Over Wireless, NoDiCE only works with the engine ECU (0x{wican.ECU_ADDR:02X}) of the "
+                f"{platforms.label(platforms.DEFAULT)} platform."))
+            return
+        try:
+            image = fast_ops.load_full_image(fw)
+        except (ValueError, OSError) as exc:
+            messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
+            self._status("Not started -- see the message."); return
+        if mode == FLASH and not (self._checksums_ok(image) and self._confirm_wireless_flash(fw)):
+            return
+
+        def progress(done, total):
+            self._post("progress_max", total)
+            self._post("progress", done)
+
+        def work(client):
+            say, stop = self._cb_status(), self.stop_flag.is_set
+            st = client.status()
+            if st.get("running"):
+                say("The WiCAN is already working on an ECU: following that job")
+                run, what = st.get("run"), "The WiCAN's job"
+            else:
+                what = "Flash" if mode == FLASH else "Compare"
+                if not client.send_job(image, say, progress, stop) or stop():
+                    say("Stopped. Nothing was started."); return
+                say("Starting the WiCAN's script")
+                run = client.start(mode)
+                if mode == FLASH:
+                    say("From here on the WiCAN works by itself, also if this PC disconnects")
+            client.follow(run, say, self._cb_state(), progress, stop)
+            say(f"{what} finished.")
+        self._wireless_run(work, "flasher")
+
+    def _checksums_ok(self, image):
+        cs = checksums.check(image)
+        if cs["ok"]:
+            return True
+        messagebox.showwarning("Checksums", parent=self, message=(
+            (cs["problem"] or "Some checksum blocks in this file are wrong, so the car would not start.")
+            + "\n\nOpen the Checksum page, check this file and save a corrected copy, then flash that."))
+        self._status("Flash not started -- checksums.")
+        return False
+
+    def _confirm_wireless_flash(self, fw):
+        if messagebox.askyesno("Is this ECU on the bench?", parent=self, icon="warning", default="no", message=(
+                f"This WRITES to ECU 0x{wican.ECU_ADDR:02X} through {self.wireless_var.get()}.\n\n"
+                f"File: {os.path.basename(fw)}\n\n"
+                "NoDiCE sends the file to the WiCAN's memory card. The WiCAN then compares every flash block and "
+                "rewrites the ones that differ, by itself. The boot area is never touched.\n\n"
+                "If it stops part-way, keep the ECU powered and flash again.\n\n"
+                "Flashing through a WiCAN has never been tried on a real ECU. Use a SPARE ECU ON THE BENCH, "
+                "not one in a car.\n\nIs it a spare ECU on the bench?")):
+            return True
+        self._status("Flash cancelled.")
+        return False

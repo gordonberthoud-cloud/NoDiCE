@@ -1,0 +1,540 @@
+# NoDiCE: flash a Volvo P1 Bosch ME9.0 from the WiCAN Pro's memory card.
+#
+# Runs on the WiCAN Pro (firmware 6.0.0-beta.17 or newer), started as an async
+# run. The job file comes from nodice/wican.py, which also documents its
+# layout; the ECU side is NoDiCE's fast loader (firmware/fastloader).
+#
+# Parameters:
+#   job     the job file without its part number, "/sd/....": the WiCAN takes
+#           files of 2 MB at most, so the job is <job>.0, <job>.1 and so on
+#   mode    "compare" (the default) changes nothing: it says what differs.
+#           "flash" writes.
+#   bench   must be true for "flash": this is for an ECU on the bench, not for
+#           one in a car. The script also checks: see refuse_in_a_car().
+#   gap_us  least time between frames (default 0)
+#
+# If a flash fails or the WiCAN restarts, leave the ECU powered and start the
+# same job again: blocks that are already right are skipped. The markers that
+# tell the ECU its software is complete are erased first and written last, so
+# until then an ECU that loses power waits in its own bootloader.
+
+import json
+import gc
+
+var TX_ID = 0x000FFFFE
+var FLASH_END = 0x200000
+var PART = 0x20000        # size of every part of the job file but the last
+var PIECE = 4096          # data bytes per piece (then its CRC frame)
+var PER_FRAME = 7
+var SENDS = 6             # times a piece is sent before giving up
+var BLOCK_TRIES = 3       # times a flash block is erased and written
+
+# loader commands (firmware/fastloader/src/protocol.h); an answer is +0x40
+var C_HELLO = 0x31, C_PEEK = 0x32, C_IDENT = 0x33, C_WRITE = 0x38
+var C_WBLOCK_END = 0x39, C_WBLOCK_RETRY = 0x3A, C_CRC = 0x3C, C_ERASE = 0x3E
+var R_ERROR = 0x7F
+var E_OK = 0x00, E_STATE = 0x0B, E_UNKNOWN = 0x0C
+
+var job = flash_param('job')
+var gap_us = flash_param('gap_us')
+if gap_us == nil gap_us = 0 end
+var last_tx = 0
+var data_at = 0           # where the frames start in the job file
+var done_bytes = 0
+var total_bytes = 0
+var resends = 0
+var committed = false
+
+# Three kinds of error: 'job_error' ends the run, 'loader_error' is the ECU
+# refusing or not answering, 'flash_error' is the WiCAN's own (a frame didn't
+# go out). While writing, the last two are retried.
+def fail(msg)
+  raise 'job_error', msg
+end
+
+def hex(v) return format('0x%X', v) end
+
+# bytes.get() makes a 32-bit value signed
+def u32(b, off) return b.get(off, -4) & 0xFFFFFFFF end
+
+# ---- the job file ----------------------------------------------------------
+
+def read_file(off, n)
+  var out = bytes()
+  while n > 0
+    var want = n > 4096 ? 4096 : n
+    var at = off % PART
+    if want > PART - at want = PART - at end
+    var got = nil
+    for i: 0..3
+      got = flash_file_read(f"{job}.{off / PART}", at, want)
+      if got != nil && size(got) == want break end
+      got = nil
+      sleep_ms(50)
+    end
+    if got == nil fail(f"the memory card gave no data at {off} of {job}") end
+    out += got
+    off += want
+    n -= want
+  end
+  return out
+end
+
+def load_job()
+  var first = job != nil ? flash_file_size(job + '.0') : nil
+  if first == nil fail('there is no job file') end
+  var head = first >= 20 ? read_file(0, 20) : bytes()
+  if size(head) != 20 || head[0..3] != bytes('4E574A31') fail('that is not a NoDiCE job file') end
+  var mlen = u32(head, 4), fsize = u32(head, 8)
+  var whole = fsize >= 20 && fsize % 4 == 0 && mlen <= fsize - 20
+  var at = 0
+  while whole && at < fsize
+    var want = fsize - at > PART ? PART : fsize - at
+    whole = flash_file_size(f"{job}.{at / PART}") == want
+    at += want
+  end
+  if !whole fail('the job file is incomplete: send it again') end
+  flash_phase('check the file')
+  var a = 0, b = 0, off = 20
+  while off < fsize
+    var n = fsize - off
+    if n > 4096 n = 4096 end
+    var d = read_file(off, n)
+    var i = 0
+    while i < n
+      a += d.get(i, -4)      # signed, which the masks below take care of
+      b += a
+      i += 4
+    end
+    a = a & 0xFFFFFFFF
+    b = b & 0xFFFFFFFF
+    off += n
+    if off % 0x10000 < 4096
+      flash_progress(off, fsize)
+      gc.collect()
+    end
+  end
+  if a != u32(head, 12) || b != u32(head, 16)
+    fail('the job file is damaged: send it again')
+  end
+  var man = json.load(read_file(20, mlen).asstring())
+  if man == nil || man.find('v') != 1 fail('this script does not know that job file') end
+  for blk: man['blocks']
+    var lo = blk[0], hi = blk[1]
+    if lo < 0x20000 || hi > FLASH_END || (lo < 0xA0000 && hi > 0x90000)
+      fail(f"the job wants to write the boot area ({hex(lo)}): refused")
+    end
+    for w: blk[3]
+      if w[0] < lo || w[0] + w[1] > hi fail('this script does not know that job file') end
+    end
+  end
+  data_at = 20 + mlen
+  return man
+end
+
+# ---- frames ----------------------------------------------------------------
+
+def tx(frame)
+  if gap_us > 0
+    while flash_micros() - last_tx < gap_us end
+  end
+  flash_can_send(TX_ID, frame, true)
+  last_tx = flash_micros()
+end
+
+def command(code, arg, n)
+  var f = bytes()
+  f.add(0x7A, 1)
+  f.add(code, 1)
+  f.add(arg != nil ? arg : 0, -4)
+  f.add(n != nil ? n : 0, -2)
+  return f
+end
+
+# The next frame from the ECU's bootloader or loader, or nil.
+def answer(timeout_ms)
+  var until = millis() + timeout_ms
+  while true
+    var left = until - millis()
+    if left < 0 left = 0 end
+    var f = flash_can_recv(left)
+    if f == nil return nil end
+    if size(f[1]) == 8 && f[1][0] == 0x7A return f[1] end
+  end
+end
+
+def loader_error(d)
+  var why = {0x02: 'address not allowed', 0x03: 'boot area', 0x04: 'unknown flash chip',
+             0x05: 'erase failed', 0x06: 'programming failed', 0x07: 'read back wrong',
+             0x08: 'needs erasing first', 0x0A: 'flash chip never finished'}.find(d[3], 'error ' + hex(d[3]))
+  return f"loader command {hex(d[2])}: {why} at {hex(u32(d, 4))}"
+end
+
+# Ask the loader something. Every command here may safely be asked twice, so
+# a lost question or answer only costs a repeat. A loader that is still
+# waiting for data from an earlier try answers E_STATE once, then listens.
+def ask(code, arg, n, timeout_ms, tries)
+  for i: 1..tries
+    var d = nil
+    try
+      tx(command(code, arg, n))
+      d = answer(timeout_ms)
+      while d != nil && d[1] != code + 0x40 && d[1] != R_ERROR d = answer(timeout_ms) end
+    except 'flash_error' as e, m
+      flash_log(f"sending failed: {m}")
+      sleep_ms(200)
+    end
+    if d != nil && d[1] == code + 0x40 return d end
+    if d != nil && d[3] != E_STATE raise 'loader_error', loader_error(d) end
+  end
+  raise 'loader_error', f"no answer from the loader (command {hex(code)})"
+end
+
+def crc_of(lo, hi)
+  return u32(ask(C_CRC, lo, (hi - lo) / 256, 10000, 3), 2)
+end
+
+# ---- a car? ----------------------------------------------------------------
+
+# Nothing here has been proven on a car yet, so it doesn't run in one. The way
+# to tell is the car's central module: we ask it for the VIN (which changes
+# nothing). An ECU alone on the bench has no such neighbour, so it stays quiet.
+def refuse_in_a_car()
+  flash_phase('look for a car')
+  for i: 1..3
+    tx(bytes('CB50B9FB00000000'))
+    var until = millis() + 500
+    while millis() < until
+      var f = flash_can_recv(until - millis() > 0 ? until - millis() : 0)
+      if f == nil break end
+      var d = f[1]
+      if size(d) >= 3 && d[1] == 0x50 && (d[2] == 0xF9 || d[2] == 0x7F)
+        fail('this ECU is in a car (the central module answered). Only for an ECU on the bench: nothing was changed')
+      end
+    end
+  end
+end
+
+# ---- into the loader -------------------------------------------------------
+
+def sleep_bus()
+  var f = bytes('FF86000000000000')
+  var until = millis() + 2000
+  while millis() < until
+    tx(f)
+    sleep_ms(5)
+  end
+end
+
+def wake_bus()
+  tx(bytes('FFC8000000000000'))
+  sleep_ms(50)
+end
+
+# Primary bootloader: send, then wait for an answer that starts with `want`.
+def pbl(frame, want, tries, what)
+  for i: 1..tries
+    tx(frame)
+    var until = millis() + 3000
+    while millis() < until
+      var d = answer(until - millis() > 0 ? until - millis() : 0)
+      if d == nil break end
+      if d[1 .. size(want)] == want return true end
+    end
+  end
+  fail(f"the ECU did not answer: {what}")
+end
+
+def set_address(addr)
+  pbl(command(0x9C, addr), bytes('9C'), 5, 'set address')
+end
+
+def hello(version)
+  var d = ask(C_HELLO, nil, nil, 1000, 4)
+  if d[2] != version fail(f"loader version {d[2]}, this job needs {version}") end
+end
+
+# The loader's first act is to repeat the start command. If that got lost and
+# we ask again, the running loader says it doesn't know it: also good.
+def start_loader()
+  for i: 1..3
+    tx(command(0xA0))
+    var d = answer(1000)
+    while d != nil && d[1] != 0xA0 && d[1] != R_ERROR d = answer(1000) end
+    if d != nil return end
+  end
+  fail('the loader did not start')
+end
+
+def upload(ldr)
+  var frames = read_file(data_at + ldr[4], ldr[3] * 8)
+  for attempt: 1..3
+    set_address(ldr[0])
+    var i = 0
+    while i < size(frames)
+      tx(frames[i .. i + 7])
+      i += 8
+    end
+    set_address(ldr[0])
+    tx(command(0xB4, ldr[1]))
+    var d = answer(3000)
+    while d != nil && d[1] != 0xB1 d = answer(3000) end
+    if d != nil && d[2] == ldr[2]
+      set_address(ldr[0])
+      start_loader()
+      return
+    end
+    flash_log('the loader arrived damaged, sending it again')
+  end
+  fail('the ECU never got the loader whole')
+end
+
+def enter(man)
+  flash_phase('start the bootloader')
+  sleep_bus()
+  # The bootloader answers C6. A loader still running from a try that was cut
+  # short answers that it doesn't know the command: carry on with that one.
+  for i: 1..3
+    tx(command(0xC0))
+    var d = answer(3000)
+    while d != nil && d[1] != 0xC6 && !(d[1] == R_ERROR && (d[3] == E_STATE || d[3] == E_UNKNOWN))
+      d = answer(3000)
+    end
+    if d != nil
+      if d[1] == 0xC6
+        flash_phase('send the loader')
+        upload(man['loader'])
+      else
+        flash_log('the loader is still running from an earlier try')
+      end
+      hello(man['loader_version'])
+      return
+    end
+  end
+  fail('the ECU did not start its bootloader: check its power, switch it off for 30 seconds, try again')
+end
+
+# ---- planning --------------------------------------------------------------
+
+def block_holding(blocks, addr)
+  for blk: blocks
+    if blk[0] <= addr && addr < blk[1] return blk end
+  end
+  fail(f"the 'software complete' marker is at {hex(addr)}, outside what this job may write")
+end
+
+def has(list, blk)
+  for x: list
+    if x[0] == blk[0] return true end
+  end
+  return false
+end
+
+# [blocks to write, marker blocks]: the second list is erased first and
+# written last. The loader itself clears marker 1 before its first erase and
+# marker 2 when 0x1E0000 is erased, so their blocks must be written again.
+def plan(man)
+  flash_phase('compare')
+  var id = ask(C_IDENT, nil, nil, 3000, 3)
+  if id[3] != 0x20 || id.get(4, -2) != 0x8835 fail('the ECU has another flash chip: not written') end
+  var blocks = man['blocks'], differ = [], markers = [], n = 0
+  for blk: blocks
+    if crc_of(blk[0], blk[1]) != blk[2] differ.push(blk) end
+    n += 1
+    flash_progress(n, size(blocks))
+  end
+  flash_log(f"{size(differ)} of {size(blocks)} blocks differ")
+  if size(differ) == 0 return [[], []] end
+  var m1 = u32(ask(C_PEEK, 0x7F8084, nil, 3000, 3), 2)
+  var m2 = u32(ask(C_PEEK, 0x7F8088, nil, 3000, 3), 2)
+  if m1 < FLASH_END markers.push(block_holding(blocks, m1)) end
+  var wipes_m2 = false
+  for blk: differ if blk[0] == 0x1E0000 wipes_m2 = true end end
+  for blk: markers if blk[0] == 0x1E0000 wipes_m2 = true end end
+  if wipes_m2 && m2 < FLASH_END
+    var blk = block_holding(blocks, m2)
+    if !has(markers, blk) markers.push(blk) end
+  end
+  var rest = []
+  for blk: differ
+    if !has(markers, blk) rest.push(blk) end
+  end
+  return [rest, markers]
+end
+
+# ---- writing ---------------------------------------------------------------
+
+def check_stop()
+  if flash_abort_requested()
+    fail('stopped on request: the ECU is waiting in the loader. Keep it powered and start the job again')
+  end
+end
+
+# 3 s of silence is a lost answer: the loader reports every half second.
+def erase(blk)
+  for i: 1..5
+    var d = nil
+    try
+      tx(command(C_ERASE, blk[0]))
+      d = answer(3000)
+      while d != nil && !(d[1] == C_ERASE + 0x40 && d[2] != 1) && d[1] != R_ERROR d = answer(3000) end
+    except 'flash_error' as e, m
+      flash_log(f"sending failed: {m}")
+      sleep_ms(200)
+    end
+    if d != nil && d[1] == C_ERASE + 0x40 return end
+    if d != nil && d[3] != E_STATE raise 'loader_error', loader_error(d) end
+  end
+  raise 'loader_error', f"no answer while erasing {hex(blk[0])}"
+end
+
+# What the loader said about piece `n`: true = written, false = send it again.
+def piece_ok(n, is_last)
+  var d = answer(8000)
+  var asked = false
+  while true
+    if d == nil
+      if asked raise 'loader_error', 'the loader stopped answering' end
+      # Its answer or our CRC frame got lost. Telling it to forget the piece
+      # shows which one it is waiting for.
+      asked = true
+      tx(command(C_WBLOCK_RETRY))
+      d = answer(8000)
+      continue
+    end
+    if d[1] == C_WBLOCK_END + 0x40
+      var at = d.get(2, -2)
+      if at == n return d[4] == E_OK end
+      if at == n + 1 && asked return true end       # it has this one already
+      raise 'loader_error', 'the loader answered for another piece'
+    end
+    if d[1] == R_ERROR
+      # After the last piece the loader is done writing and doesn't know the
+      # question any more: it has it. (The block's CRC is checked anyway.)
+      if asked && is_last && d[2] == C_WBLOCK_RETRY && d[3] == E_UNKNOWN return true end
+      raise 'loader_error', loader_error(d)
+    end
+    d = answer(8000)
+  end
+end
+
+def write_part(w)
+  var len = w[1], off = data_at + w[2], pieces = (len + PIECE - 1) / PIECE
+  ask(C_WRITE, w[0], len / 256, 3000, 4)
+  for n: 0 .. pieces - 1
+    check_stop()
+    var here = n == pieces - 1 ? len - n * PIECE : PIECE
+    var fbytes = ((here + PER_FRAME - 1) / PER_FRAME + 1) * 8
+    var frames = read_file(off, fbytes)
+    var ok = false
+    for attempt: 1..SENDS
+      try
+        var i = 0
+        while i < fbytes
+          tx(frames[i .. i + 7])
+          i += 8
+        end
+        ok = piece_ok(n, n == pieces - 1)
+      except 'flash_error' as e, m
+        flash_log(f"sending failed: {m}")
+        sleep_ms(200)
+        ok = piece_ok(n, n == pieces - 1)
+      end
+      if ok break end
+      resends += 1
+    end
+    if !ok raise 'loader_error', f"the data for {hex(w[0] + n * PIECE)} kept arriving damaged" end
+    off += fbytes
+    done_bytes += here
+    flash_progress(done_bytes, total_bytes)
+    gc.collect()
+  end
+end
+
+def write_block(blk)
+  var before = done_bytes
+  for attempt: 1..BLOCK_TRIES
+    check_stop()
+    try
+      done_bytes = before
+      erase(blk)
+      for w: blk[3] write_part(w) end
+      if crc_of(blk[0], blk[1]) == blk[2] return end
+      flash_log(f"block {hex(blk[0])} does not match the file")
+    except 'loader_error', 'flash_error' as e, m
+      flash_log(f"block {hex(blk[0])}: {m}")
+      sleep_ms(500)
+    end
+  end
+  fail(f"block {hex(blk[0])} could not be written. Keep the ECU powered and start the job again")
+end
+
+def check_blocks(blocks, skip)
+  for blk: blocks
+    if !has(skip, blk) && crc_of(blk[0], blk[1]) != blk[2]
+      fail(f"block {hex(blk[0])} does not match the file. Keep the ECU powered and start the job again")
+    end
+  end
+end
+
+def flash(man, rest, markers)
+  for blk: rest + markers
+    for w: blk[3] total_bytes += w[1] end
+  end
+  flash_commit('NoDiCE P1 ME9.0')
+  committed = true
+  if size(markers) + size(rest) > 0
+    flash_state('loader')
+    flash_phase('write')
+    for blk: markers erase(blk) end
+    for blk: rest
+      flash_log(f"writing {hex(blk[0])}")
+      write_block(blk)
+    end
+    # Everything else must be right before the ECU is told it is complete.
+    flash_phase('verify')
+    check_blocks(man['blocks'], markers)
+    flash_phase('finish')
+    for blk: markers write_block(blk) end
+    check_blocks(man['blocks'], [])
+  end
+  wake_bus()
+  flash_state('untouched')      # the closest word for "runs its own software"
+  flash_log(f"done: every block matches the file ({resends} pieces sent again)")
+end
+
+def main()
+  var mode = flash_param('mode')
+  if mode == nil mode = 'compare' end
+  if mode != 'compare' && mode != 'flash' fail('mode is compare or flash') end
+  if mode == 'flash' && flash_param('bench') != true
+    fail('only for an ECU on the bench: start it with bench = true')
+  end
+  flash_state('untouched')
+  var man = load_job()
+  var asleep = false        # wake only what we put to sleep
+  try
+    refuse_in_a_car()
+    asleep = true
+    enter(man)
+    var p = plan(man)
+    if mode == 'compare'
+      for blk: p[0] + p[1] flash_log(f"would write {hex(blk[0])}") end
+      wake_bus()
+      flash_log('nothing was changed')
+    else
+      # Also when nothing differs: a run that commits and ends well is what
+      # opens the WiCAN's lock after an earlier one that failed.
+      flash(man, p[0], p[1])
+    end
+  except 'job_error', 'loader_error', 'flash_error' as e, m
+    flash_log(m)
+    if asleep && !committed
+      try wake_bus() except .. end
+    end
+    raise 'job_error', m
+  end
+  flash_phase('done')
+end
+
+main()

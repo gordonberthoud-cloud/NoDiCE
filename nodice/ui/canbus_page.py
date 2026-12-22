@@ -128,6 +128,8 @@ class CanBusPage(ctk.CTkFrame):
             return
         if app._connected and not app.release_logger(self):
             return
+        if app.needs_wire():
+            return
         device = app.selected_device()
         if device is None:
             app._status("No adapter selected (Connection tab → Refresh).")

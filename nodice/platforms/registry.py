@@ -109,34 +109,52 @@ def estimate_read_minutes(platform, nbytes):
 #   pin        PIN / security-access page
 # The CAN sniffer is always available and is not gated.
 
-_D2_CAPS = {"read", "flash", "logger", "obd", "d2dtc", "dimclock", "dimset", "config", "pin"}
-_UDS_CAPS = {"read", "flash", "logger", "obd", "config", "pin"}
+_D2_CAPS = {"read", "flash", "logger", "obd", "d2dtc", "dimclock", "dimset", "config"}
+_UDS_CAPS = {"read", "flash", "logger", "obd", "config"}
+# The PIN page only appears, and only works, where NoDiCE can actually recover a
+# security PIN: the Volvo UDS platforms (P1_UDS/P2_UDS/P3/SPA). Those use a
+# seed/key login whose key is the Volvo algorithm over a 5-byte car PIN, so the
+# page can brute-force it. D2 cars have no seed/key login at all (nothing to
+# crack); Ford/Haval UDS and VAG use different, unknown key maths. So none of
+# those show the page.
+_VOLVO_UDS_CAPS = _UDS_CAPS | {"pin"}
 
 CAPS = {
     "P1":        _D2_CAPS | {"checksum"},   # petrol ME9: checksum tables too
     "P2":        _D2_CAPS,
     "P2_250":    _D2_CAPS,
     "P80":       {"read", "flash", "d2dtc", "config"},   # oldest; no legislated OBD
-    "P1_UDS":    _UDS_CAPS,
-    "P2_UDS":    _UDS_CAPS,
-    "P3":        _UDS_CAPS,
-    "SPA":       _UDS_CAPS,
-    "Ford_KWP":  {"read", "flash", "obd", "pin"},
+    "P1_UDS":    _VOLVO_UDS_CAPS,
+    "P2_UDS":    _VOLVO_UDS_CAPS,
+    "P3":        _VOLVO_UDS_CAPS,
+    "SPA":       _VOLVO_UDS_CAPS,
+    "Ford_KWP":  {"read", "flash", "obd"},
     "Ford_UDS":  _UDS_CAPS,
     # 2005-2010 Mustang PCM: identify + generic OBD-II codes (step 1) and
     # OBD-II / Ford mode 22 logging (step 2). read/flash arrive with later
     # steps (nodice/platforms/ford_s197.py).
     "Ford_S197": {"obd", "logger"},
     "Haval_UDS": _UDS_CAPS,
-    "VAG":       {"read", "flash", "logger", "pin"},   # EDC17 diesel: RAM logging over TP2.0
-    "VAG_MED91": {"read", "flash", "pin"},
-    "VAG_MED912": {"read", "flash", "pin"},
+    "VAG":       {"read", "flash", "logger"},   # EDC17 diesel: RAM logging over TP2.0
+    "VAG_MED91": {"read", "flash"},
+    "VAG_MED912": {"read", "flash"},
 }
 
 
 def has_cap(platform, cap):
     """Does the selected platform have this kind of feature (for UI visibility)?"""
     return cap in CAPS.get(platform, set())
+
+
+# Platforms whose security PIN the PIN page can brute-force: Volvo UDS, which
+# use the Volvo seed/key algorithm (nodice.protocols.security.volvo_uds_key).
+PIN_PLATFORMS = {"P1_UDS", "P2_UDS", "P3", "SPA"}
+
+
+def pin_crackable(platform):
+    """True where the PIN page can recover the security PIN (Volvo UDS seed/key).
+    Matches has_cap(platform, 'pin')."""
+    return platform in PIN_PLATFORMS
 
 
 # Which protocol stack each platform talks. This is metadata the UI uses to say
