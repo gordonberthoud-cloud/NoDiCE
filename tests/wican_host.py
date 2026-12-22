@@ -58,15 +58,19 @@ class Raise(Exception):
 class PretendWican:
     def __init__(self, ecu, job):
         self.ecu = ecu
-        self.sd = {"/sd/job.nwj": bytes(job)}
+        self.sd = {}
+        self.put_job(job)
         self.lock = "idle"
         self.on_send = lambda data: None    # may raise Unplugged / Raise, or return "lose"
         self.on_reply = lambda data: None   # may return "lose"
         self.sent = []
 
+    def put_job(self, job):
+        self.sd = {f"/sd/job.{i}": p for i, p in enumerate(wican.job_parts(bytes(job)) or [b""])}
+
     def run(self, **params):
         """One async run. Returns True when the script ended without an error."""
-        self.params = dict({"job": "/sd/job.nwj"}, **params)
+        self.params = dict({"job": "/sd/job"}, **params)
         self.committed = self.abort = self.killed = False
         self.log, self.phases, self.progress, self.states = [], [], (0, 0), []
         self.clock_us = 0.0

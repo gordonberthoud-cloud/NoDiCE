@@ -13,7 +13,10 @@ SORT_AZ = "az"
 SORT_USED = "used"
 
 DEFAULTS = {
+    "link": "Wired",         # Connection: Wired | Wireless
     "device": "",
+    "wireless": "",
+    "wireless_seen": [],     # the WiCANs found last time
     "pins": "",
     "ecu": "",
     "platform": "",
@@ -31,7 +34,7 @@ DEFAULTS = {
     "browse_dirs": {},       # each Browse button's own folder, by button key
     "auto_platform": True,   # Connection: Auto-select platform after Identify
     "last_dir": "",          # folder of the last file opened or saved (every Browse/Save starts there)   # the "Flashing failures can happen" popup
-    "usage": {"device": {}, "pins": {}, "ecu": {}, "platform": {}, "baud": {}},
+    "usage": {"device": {}, "wireless": {}, "pins": {}, "ecu": {}, "platform": {}, "baud": {}},
 }
 
 

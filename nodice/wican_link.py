@@ -1,0 +1,409 @@
+"""Talking to a WiCAN Pro from the PC, over Bluetooth or Wi-Fi.
+
+The WiCAN does the flashing on its own (see wican.py and the script in
+data/wican). What is left for the PC: find it, check that it's set up for
+this, put the job on its memory card, start the script and show how it's
+going. If the connection drops, the WiCAN carries on and the PC picks up
+where it is.
+
+Written from MeatPi's description of the web API of firmware 6
+(6.0.0-beta.17 or newer). Never tried on a real WiCAN Pro.
+"""
+
+import hashlib
+import http.client
+import json
+import time
+from dataclasses import dataclass
+
+from . import ble_http, wican
+from .ble_http import LinkError, PairingNeeded  # noqa: F401 - used through this module
+
+FOLDER = "/sd/nodice"
+SCRIPT = FOLDER + "/p1_me9_flash.be"
+JOB = FOLDER + "/job"
+LOGIN = "/api/auth/login"
+STAMP = FOLDER + "/job.id"             # says which job is complete on the card
+ACCESS_POINT = "192.168.0.10"          # the WiCAN's address on its own Wi-Fi
+MIN_RUNTIME_MS = 300000                # the checks before a flash take longer than its 10 s default
+NEEDS_FIRMWARE = "This WiCAN's firmware can't flash an ECU: update it to 6.0.0-beta.17 or newer."
+
+# What the script needs: {settings page: {key: (is it right?, value to set, in words)}}
+SETTINGS = {
+    "script_engine": {
+        "enabled": (lambda v: v is True, True, "Script engine: on"),
+        "allow_reflash": (lambda v: v is True, True, "Allow ECU flashing: on"),
+        "max_runtime_ms": (lambda v: isinstance(v, int) and v >= MIN_RUNTIME_MS, MIN_RUNTIME_MS,
+                           "Longest script run: 5 minutes"),
+    },
+    "can_manager": {
+        "enabled": (lambda v: v is True, True, "CAN: on"),
+        "baud": (lambda v: v == "500", "500", "CAN speed: 500 kbit/s"),
+        "silent": (lambda v: not v, False, "CAN listen-only: off"),
+    },
+}
+
+PHASES = {
+    "check the file": "Checking the file on the memory card",
+    "look for a car": "Checking that the ECU isn't in a car",
+    "start the bootloader": "Starting the ECU's bootloader",
+    "send the loader": "Sending the loader to the ECU",
+    "compare": "Comparing the ECU with the file",
+    "write": "Writing",
+    "verify": "Checking every block",
+    "finish": "Finishing",
+}
+
+
+class WicanError(Exception):
+    """The WiCAN said no, or something about it isn't right."""
+
+
+class PasswordNeeded(WicanError):
+    """The WiCAN has an admin password and wants it."""
+
+
+class WifiLink:
+    """The WiCAN at this address, over Wi-Fi."""
+
+    where = "Wi-Fi"
+
+    def __init__(self, host, timeout=40.0):
+        self.host, self.timeout = host, timeout
+        self._cookie = None
+
+    def request(self, method, path, body=b"", ctype="", on_sent=None):
+        headers = {"Content-Length": str(len(body))}
+        if ctype:
+            headers["Content-Type"] = ctype
+        if self._cookie:
+            headers["Cookie"] = self._cookie
+        host, _, port = self.host.partition(":")
+        conn = http.client.HTTPConnection(host, int(port or 80), timeout=self.timeout)
+        try:
+            conn.putrequest(method, path)
+            for k, v in headers.items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            for i in range(0, len(body), 16384):
+                conn.send(body[i:i + 16384])
+                if on_sent:
+                    on_sent(min(i + 16384, len(body)))
+            rsp = conn.getresponse()
+            cookie = rsp.getheader("Set-Cookie")
+            if cookie and cookie.startswith("wican_session="):
+                self._cookie = cookie.split(";")[0]
+            return rsp.status, rsp.read()
+        except (OSError, http.client.HTTPException) as exc:
+            raise LinkError(f"no answer from the WiCAN over Wi-Fi ({exc or type(exc).__name__})") from exc
+        finally:
+            conn.close()
+
+    def close(self):
+        pass
+
+
+@dataclass(frozen=True)
+class WirelessAdapter:
+    """One way to reach one WiCAN, as listed on the Connection page."""
+    kind: str                # "ble" | "wifi"
+    device_id: str           # 12 hex digits ("" = it didn't say: locked with a password)
+    host: str = ""           # Wi-Fi only
+
+    @property
+    def label(self):
+        name = f"WiCAN Pro {self.device_id[-4:].upper()}".rstrip()
+        return f"{name} ({'Bluetooth' if self.kind == 'ble' else 'Wi-Fi'})"
+
+    def open(self):
+        return Wican(ble_http.BleLink(self.device_id) if self.kind == "ble" else WifiLink(self.host))
+
+    def saved(self):
+        return {"kind": self.kind, "device_id": self.device_id, "host": self.host}
+
+    @classmethod
+    def from_saved(cls, d):
+        try:
+            if d["device_id"] and d["kind"] == "ble" or d["host"] and d["kind"] == "wifi":
+                return cls(d["kind"], str(d["device_id"]), str(d.get("host", "")))
+        except (KeyError, TypeError):
+            pass
+        return None
+
+
+def _wifi_id(host):
+    """The device id of the WiCAN Pro at `host` ("" = locked), None = no WiCAN."""
+    try:
+        status, body = WifiLink(host, timeout=3.0).request("GET", "/api/info")
+        info = json.loads(body) if status == 200 else {}
+        if status == 401:                      # locked with a password: its name may say who it is
+            return host.split(".")[0][len("wican_"):] if host.startswith("wican_") else ""
+        return info.get("device_id") if info.get("device_type") == "wican_pro" else None
+    except (LinkError, ValueError, AttributeError):
+        return None
+
+
+def find(known=(), seconds=5.0):
+    """Look for WiCANs. `known` are device ids seen before.
+
+    Returns (list of WirelessAdapter, note): the note says why Bluetooth
+    couldn't be searched, or is "".
+    """
+    ids, note = [], ""
+    if ble_http.available():
+        try:
+            ids = ble_http.scan(seconds)
+        except LinkError as exc:
+            note = str(exc)
+    else:
+        note = "Bluetooth support isn't part of this copy of NoDiCE"
+    out = [WirelessAdapter("ble", i) for i in ids]
+    seen = set()
+    for host in [f"wican_{i}.local" for i in dict.fromkeys([*ids, *known])] + [ACCESS_POINT]:
+        device_id = _wifi_id(host)
+        if device_id is not None and device_id not in seen:
+            seen.add(device_id)
+            out.append(WirelessAdapter("wifi", device_id, host))
+    return out, note
+
+
+class Wican:
+    """What NoDiCE asks of a WiCAN, over either link."""
+
+    RETRY_S = 2.0
+    POLL_S = 1.0
+
+    def __init__(self, link, sleep=time.sleep):
+        self.link, self._sleep = link, sleep
+        self._password = None
+
+    def close(self):
+        self.link.close()
+
+    # ---- requests ----------------------------------------------------------
+
+    def _call(self, method, path, doc=None, body=b"", ctype="", on_sent=None, missing_ok=False):
+        if doc is not None:
+            body, ctype = json.dumps(doc).encode("utf-8"), "application/json"
+        status, raw = self.link.request(method, path, body, ctype, on_sent)
+        if status == 401 and self._password and path != LOGIN:
+            self.login(self._password)               # a restart ends the login
+            status, raw = self.link.request(method, path, body, ctype, on_sent)
+        if status in (200, 202):
+            return raw
+        if status == 404 and missing_ok:
+            return None
+        if status == 401:
+            if self.link.where == "Bluetooth":
+                raise WicanError("The WiCAN still has its factory Bluetooth passkey. Choose your own on its "
+                                 "web page (Bluetooth settings), then pair it with Windows again.")
+            raise PasswordNeeded("This WiCAN asks for its admin password.")
+        if status == 423:
+            raise WicanError("The WiCAN is flashing an ECU right now.")
+        try:
+            why = str(json.loads(raw)["error"])
+        except (ValueError, KeyError, TypeError):
+            why = f"error {status}"
+        raise WicanError(f"The WiCAN refused: {why}")
+
+    def _json(self, method, path, doc=None, missing_ok=False):
+        raw = self._call(method, path, doc, missing_ok=missing_ok)
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise LinkError("the WiCAN sent an answer NoDiCE can't read") from None
+
+    def login(self, password):
+        try:
+            self._json("POST", LOGIN, {"password": password})
+        except PasswordNeeded:
+            raise PasswordNeeded("That's not this WiCAN's admin password.") from None
+        self._password = password
+
+    def status(self, since=0):
+        st = self._json("GET", f"/api/scripts/status?since={since}", missing_ok=True)
+        if st is None:
+            raise WicanError(NEEDS_FIRMWARE)
+        return st
+
+    # ---- is it ready? --------------------------------------------------------
+
+    def info(self):
+        return self._json("GET", "/api/info")
+
+    def has_card(self):
+        return bool(self._json("GET", "/api/status").get("bits", {}).get("sdcard_mounted"))
+
+    def wrong_settings(self):
+        """What has to change before it can flash, in words ([] = ready)."""
+        out = []
+        for page, keys in SETTINGS.items():
+            now = self._json("GET", f"/api/settings/{page}", missing_ok=True)
+            if now is None:
+                raise WicanError(NEEDS_FIRMWARE)
+            wrong = [text for key, (ok, _new, text) in keys.items() if not ok(now.get(key))]
+            out += wrong
+            if not wrong and now.get("pending_reboot"):
+                out.append("Restart, so that saved settings take effect")
+        return out
+
+    def fix_settings(self, on_status, wait_s=120.0):
+        """Change them and restart the WiCAN, then wait until it's back."""
+        for page, keys in SETTINGS.items():
+            now = self._json("GET", f"/api/settings/{page}")
+            new = dict(now)
+            for key, (ok, value, _text) in keys.items():
+                if not ok(now.get(key)):
+                    new[key] = value
+            if new != now:
+                self._json("PUT", f"/api/settings/{page}", new)
+        on_status("Restarting the WiCAN with the new settings...")
+        if not self._json("POST", "/api/settings/submit").get("reboot"):
+            self._json("POST", "/api/restart")
+        end = time.monotonic() + wait_s
+        self._sleep(5.0)
+        while True:
+            try:
+                left = self.wrong_settings()
+                break
+            except LinkError:
+                if time.monotonic() > end:
+                    raise WicanError(f"The WiCAN didn't come back after its restart. If this PC was on the "
+                                     f"WiCAN's own Wi-Fi, connect to it again.") from None
+                self._sleep(self.RETRY_S)
+        if left:
+            raise WicanError("The WiCAN didn't take these settings: " + "; ".join(left))
+        on_status("The WiCAN is set up.")
+
+    # ---- the job -------------------------------------------------------------
+
+    def _patiently(self, what, on_status, should_stop, tries=5):
+        """Do something that may safely be done twice; again if the link drops."""
+        for n in range(1, tries + 1):
+            try:
+                return what()
+            except PairingNeeded:
+                raise
+            except LinkError as exc:
+                if n == tries or should_stop():
+                    raise
+                on_status(f"Connection trouble ({exc}). Trying again...")
+                self._sleep(self.RETRY_S)
+
+    def _put(self, path, data, on_sent=None):
+        raw = self._call("POST", "/api/fs/upload?path=" + path, body=data,
+                         ctype="application/octet-stream", on_sent=on_sent)
+        try:
+            size = json.loads(raw).get("size")
+        except (ValueError, AttributeError):
+            size = None
+        if size != len(data):
+            raise LinkError(f"{path} didn't arrive whole")
+
+    def send_job(self, image, on_status, on_progress, should_stop=lambda: False):
+        """Put the script and the job for this 2 MB image on the memory card.
+
+        on_progress(done, total) in bytes. Returns False if stopped."""
+        with open(wican.SCRIPT_PATH, "rb") as fh:
+            script = fh.read()
+        job = wican.build_job(image)
+        stamp = hashlib.sha256(script + job).hexdigest().encode("ascii")
+
+        def again(what):
+            return self._patiently(what, on_status, should_stop)
+
+        if again(lambda: self._call("GET", "/api/fs/download?path=" + STAMP, missing_ok=True)) == stamp:
+            on_status("The WiCAN already has this file.")
+            return True
+        files = [(SCRIPT, script)] + [(f"{JOB}.{i}", p) for i, p in enumerate(wican.job_parts(job))]
+        total, done = sum(len(d) for _p, d in files), 0
+        on_status(f"Sending the file to the WiCAN over {self.link.where} ({total / 1e6:.1f} MB)")
+        again(lambda: self._put(STAMP, b"-"))
+        for path, data in files:
+            if should_stop():
+                return False
+            again(lambda: self._put(path, data, lambda n: on_progress(done + n, total)))
+            done += len(data)
+            on_progress(done, total)
+        again(lambda: self._put(STAMP, stamp))
+        return True
+
+    def forget_job(self):
+        """Send everything again next time."""
+        try:
+            self._put(STAMP, b"-")
+        except (LinkError, WicanError):
+            pass
+
+    def start(self, mode):
+        """Start the script. "flash" is for an ECU on the bench only: the caller
+        has asked. Returns the run's number."""
+        before = self.status()
+        if before.get("running"):
+            raise WicanError("The WiCAN is already busy with a job.")
+        try:
+            return self._json("POST", "/api/scripts/run", {
+                "path": SCRIPT, "async": True,
+                "params": {"job": JOB, "mode": mode, "bench": mode == "flash"}})["run"]
+        except (LinkError, KeyError):
+            # The answer got lost, so it may have started. Look, never start twice.
+            now = self._patiently(self.status, lambda m: None, lambda: False)
+            if now.get("run") != before.get("run") or now.get("running"):
+                return now.get("run")
+            raise
+
+    def follow(self, run, on_status, on_state, on_progress, should_stop=lambda: False):
+        """Show how the run is going until it ends. Raises WicanError if it
+        ended badly. A lost connection doesn't matter: the WiCAN carries on."""
+        since, phase, seen, lost, stopping = 0, None, None, False, False
+        while True:
+            try:
+                if should_stop() and not stopping:
+                    self._json("POST", "/api/scripts/stop")
+                    stopping = True
+                st = self.status(since)
+            except PairingNeeded:
+                raise
+            except LinkError as exc:
+                if should_stop():
+                    raise WicanError("Not connected, so the WiCAN can't be stopped from here: it carries on by "
+                                     "itself. Keep the ECU powered. Press Flash again to see how it's "
+                                     "going.") from None
+                if not lost:
+                    on_status(f"Lost the connection ({exc}). The WiCAN carries on by itself. Reconnecting...")
+                lost = True
+                self._sleep(self.RETRY_S)
+                continue
+            if lost:
+                on_status("Connected again.")
+                lost = False
+            if st.get("run") != run:
+                raise WicanError("The WiCAN restarted part-way. Keep the ECU powered and press Flash again: "
+                                 "it picks up where it stopped.")
+            if st.get("phase") != phase:
+                phase = st.get("phase")
+                if phase in PHASES:
+                    on_status(PHASES[phase])
+                    on_state("compare")              # moves until there are numbers
+            for line in st.get("log", []):
+                on_status(str(line.get("msg", "")))
+            since = max([since] + [line.get("n", 0) for line in st.get("log", [])])
+            p = st.get("progress") or {}
+            now = (p.get("done", 0), p.get("total", 0))
+            if now != seen and now[1]:
+                on_progress(*now)
+            seen = now
+            if not st.get("running"):
+                return self._outcome(st)
+            self._sleep(self.POLL_S)
+
+    def _outcome(self, st):
+        result = st.get("result") or {}
+        if result.get("ok") and not st.get("abort_requested"):
+            return
+        why = str(result.get("error") or "the script ended without saying why")
+        if "job file" in why or "memory card" in why:
+            self.forget_job()
+        raise WicanError("The WiCAN stopped: " + why)

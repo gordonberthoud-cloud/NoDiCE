@@ -51,6 +51,7 @@ from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
 from .treeutil import autohide as enable_autohide, enable_autosize
+from .wireless import COMPARE, FLASH, WIRED, WIRELESS, WirelessMixin
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
@@ -120,7 +121,7 @@ def _set_windows_app_id():
         pass
 
 
-class NoDiceApp(ctk.CTk):
+class NoDiceApp(WirelessMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
         ctk.set_appearance_mode(Settings().get("appearance") or theme.APPEARANCE)
@@ -187,10 +188,17 @@ class NoDiceApp(ctk.CTk):
         self.sort_var = tk.StringVar(value="Most used" if self.settings.get("sort") == SORT_USED else "A–Z")
         self.baud_var = tk.StringVar(value=self.settings.get("baud") or "")
 
+        # Wired (J2534) or Wireless (WiCAN Pro), see wireless.py.
+        self.link_var = tk.StringVar(value=WIRELESS if self.settings.get("link") == WIRELESS else WIRED)
+        self.wireless_var = tk.StringVar()
+        self._wl_passwords = {}          # adapter -> admin password, for this session only
+        self._load_wireless()
+
         self._build()
         self._refresh_devices()
+        self._apply_link()
         for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu"),
-                         (self.platform_var, "platform")):
+                         (self.platform_var, "platform"), (self.wireless_var, "wireless")):
             var.trace_add("write", lambda *_a, v=var, k=key: self._remember(k, v.get()))
         self.baud_var.trace_add("write", lambda *_a: self._on_baud_change())
         self._on_baud_change()
@@ -211,6 +219,9 @@ class NoDiceApp(ctk.CTk):
 
     # -- selection helpers ----------------------------------------------------
     def selected_device(self):
+        """The wired adapter to use (None while Wireless is picked)."""
+        if self.wireless_on:
+            return None
         label = self.device_var.get()
         for i, d in enumerate(self.devices):
             if d.label == label:
@@ -404,30 +415,43 @@ class NoDiceApp(ctk.CTk):
 
         grid = ctk.CTkFrame(f, fg_color="transparent")
         grid.pack(fill="x", padx=18, pady=10)
-        self._dev_om = self._labeled_option(grid, 0, "J2534 adapter:", self.device_var, [])
-        ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95,
-                      command=self._refresh_devices).grid(row=0, column=2, padx=6)
+        self._row_label(grid, 0, "Connection:")
+        ctk.CTkSegmentedButton(grid, values=[WIRED, WIRELESS], variable=self.link_var,
+                               command=self._on_link_change).grid(row=0, column=1, sticky="w", padx=4, pady=6)
+        # One adapter row: the list and its button follow the choice above.
+        self._dev_label = self._row_label(grid, 1, "J2534 adapter:")
+        self._dev_om = self._option(grid, 1, self.device_var, [])
+        self._wl_om = self._option(grid, 1, self.wireless_var, [])
+        self._refresh_btn = ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95, command=self._refresh_devices)
+        self._refresh_btn.grid(row=1, column=2, padx=6)
         from .grouped_menu import GroupedOptionMenu
-        ctk.CTkLabel(grid, text="Car Platform:", width=120, anchor="w").grid(row=1, column=0, sticky="w", padx=4, pady=6)
+        self._row_label(grid, 2, "Car Platform:")
         self._plat_om = GroupedOptionMenu(grid, self.platform_var, platforms.GROUPS,
                                           label=platforms.label, width=320)
-        self._plat_om.grid(row=1, column=1, sticky="we", padx=4, pady=6)
+        self._plat_om.grid(row=2, column=1, sticky="we", padx=4, pady=6)
         self._plat_note = ctk.CTkLabel(grid, text="", text_color=("#9a6700", "#e5a50a"), anchor="w", justify="left", wraplength=360)
-        self._plat_note.grid(row=1, column=2, sticky="w", padx=6)
+        self._plat_note.grid(row=2, column=2, sticky="w", padx=6)
         self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
-        self._pins_om = self._labeled_option(grid, 2, "CAN pins:", self.pins_var, [])
-        self._ecu_om = self._labeled_option(grid, 3, "Target ECU:", self.ecu_var, [])
-        self._baud_om = self._labeled_option(grid, 4, "CAN Baud Rate:", self.baud_var, [])
-        ctk.CTkLabel(grid, text="Sort lists:", width=120, anchor="w").grid(row=5, column=0, sticky="w", padx=4, pady=6)
+        pins_label = self._row_label(grid, 3, "CAN pins:")
+        self._pins_om = self._option(grid, 3, self.pins_var, [])
+        self._row_label(grid, 4, "Target ECU:")
+        self._ecu_om = self._option(grid, 4, self.ecu_var, [])
+        baud_label = self._row_label(grid, 5, "CAN Baud Rate:")
+        self._baud_om = self._option(grid, 5, self.baud_var, [])
+        # A wireless adapter always uses pins 6+14 at 500k: nothing to pick.
+        self._wired_rows = [pins_label, self._pins_om, baud_label, self._baud_om]
+        self._row_label(grid, 6, "Sort lists:")
         ctk.CTkSegmentedButton(grid, values=["Most used", "A–Z"], variable=self.sort_var,
-                               command=self._on_sort_change).grid(row=5, column=1, sticky="w", padx=4, pady=6)
+                               command=self._on_sort_change).grid(row=6, column=1, sticky="w", padx=4, pady=6)
         grid.columnconfigure(1, weight=1)
         self._apply_sort()
 
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=18)
         ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
-        ctk.CTkButton(brow, text="\U0001f50d  Identify", command=self._on_identify).pack(side="left", padx=8)
+        identify = ctk.CTkButton(brow, text="\U0001f50d  Identify", command=self._on_identify)
+        identify.pack(side="left", padx=8)
+        self._wired_btns = [identify]    # greyed out while Wireless is picked
         self.auto_platform_var = tk.BooleanVar(value=self.settings.get("auto_platform") is not False)
         ctk.CTkCheckBox(brow, text="Auto-select platform", variable=self.auto_platform_var,
                         command=lambda: self._remember("auto_platform", bool(self.auto_platform_var.get()))
@@ -435,8 +459,14 @@ class NoDiceApp(ctk.CTk):
 
         self.conn_log = self._log_box(f)
 
-    def _labeled_option(self, parent, row, label, var, values):
-        ctk.CTkLabel(parent, text=label, width=120, anchor="w").grid(row=row, column=0, sticky="w", padx=4, pady=6)
+    @staticmethod
+    def _row_label(parent, row, text):
+        lb = ctk.CTkLabel(parent, text=text, width=120, anchor="w")
+        lb.grid(row=row, column=0, sticky="w", padx=4, pady=6)
+        return lb
+
+    @staticmethod
+    def _option(parent, row, var, values):
         om = ctk.CTkOptionMenu(parent, variable=var, values=values or [""], width=320)
         om.grid(row=row, column=1, sticky="we", padx=4, pady=6)
         return om
@@ -454,6 +484,7 @@ class NoDiceApp(ctk.CTk):
     def _apply_sort(self):
         st = self.settings
         self._dev_om.configure(values=st.sort_labels("device", [d.label for d in self.devices]) or [""])
+        self._show_wireless_list()
         self._pins_om.configure(values=st.sort_labels("pins", [t for t, _ in p1.PIN_CHOICES]))
         self._ecu_om.configure(values=st.sort_labels("ecu", [t for t, _ in ECU_PRESETS]))
         # Grouped by maker; Most used / A-Z sorts within each group (A-Z by the shown name).
@@ -470,11 +501,14 @@ class NoDiceApp(ctk.CTk):
 
     def _count_use(self):
         """Called when an action actually uses the current choices."""
-        self.settings.count_use("device", self.device_var.get())
-        self.settings.count_use("pins", self.pins_var.get())
+        if self.wireless_on:
+            self.settings.count_use("wireless", self.wireless_var.get())
+        else:
+            self.settings.count_use("device", self.device_var.get())
+            self.settings.count_use("pins", self.pins_var.get())
         self.settings.count_use("ecu", self.ecu_var.get())
         self.settings.count_use("platform", self.platform_var.get())
-        if self.baud_var.get().isdigit():
+        if self.baud_var.get().isdigit() and not self.wireless_on:
             self.settings.count_use("baud", self.baud_var.get())
         self.settings.save()
         if self.settings.get("sort") == SORT_USED:
@@ -909,8 +943,9 @@ class NoDiceApp(ctk.CTk):
             c = ctk.CTkFrame(cols, corner_radius=10)
             c.grid(row=0, column=col, sticky="nsew", padx=4)
             ctk.CTkLabel(c, text=title, font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
-            ctk.CTkLabel(c, text=sub, text_color=("gray38", "gray60")).pack(anchor="w", padx=14)
-            return c
+            sl = ctk.CTkLabel(c, text=sub, text_color=("gray38", "gray60"))
+            sl.pack(anchor="w", padx=14)
+            return c, sl
 
         def row(c, label):
             r = ctk.CTkFrame(c, fg_color="transparent")
@@ -933,7 +968,7 @@ class NoDiceApp(ctk.CTk):
             return e
 
         # Read card
-        rd = card(0, "\U0001f4d6  Read (backup)", "Safe: nothing is written to the car.")
+        rd, self._read_sub = card(0, "\U0001f4d6  Read (backup)", "Safe: nothing is written to the car.")
         r = row(rd, "Area:")
         self.read_area_var = tk.StringVar(value=self.READ_AREAS[0][0])
         self.read_area_om = ctk.CTkOptionMenu(r, variable=self.read_area_var, values=[t for t, _ in self.READ_AREAS],
@@ -945,7 +980,7 @@ class NoDiceApp(ctk.CTk):
         self.read_addr = ctk.CTkEntry(cr, width=110); self.read_addr.insert(0, "0x20000"); self.read_addr.pack(side="left")
         ctk.CTkLabel(cr, text="Size:", width=40, anchor="e").pack(side="left", padx=(8, 4))
         self.read_size = ctk.CTkEntry(cr, width=110); self.read_size.insert(0, "0x1000"); self.read_size.pack(side="left")
-        lr = row(rd, "Loader:")
+        self._read_loader_row = lr = row(rd, "Loader:")
         self.loader_var = tk.StringVar(value=self.LOADERS[0])
         ctk.CTkOptionMenu(lr, variable=self.loader_var, values=list(self.LOADERS),
                           command=lambda _v: self._on_loader()).pack(side="left", fill="x", expand=True)
@@ -953,9 +988,10 @@ class NoDiceApp(ctk.CTk):
         self.read_out = file_entry(self._read_save_row, True, [("Binary", "*.bin")])
         self._read_btn = ctk.CTkButton(rd, text="\U0001f4d6  Read ECU", width=160, command=self._on_read)
         self._read_btn.pack(anchor="w", padx=14, pady=(8, 12))
+        self._wired_btns.append(self._read_btn)
 
         # Flash card
-        fl = card(1, "⚡  Flash", "Writes to the car. Checks the file first.")
+        fl, _sub = card(1, "⚡  Flash", "Writes to the car. Checks the file first.")
         r = row(fl, "File:")
         self.flash_fw = file_entry(r, False, [("Firmware", "*.bin *.vbf"), ("All files", "*.*")],
                                    on_pick=self._update_flash_file_info)
@@ -979,6 +1015,9 @@ class NoDiceApp(ctk.CTk):
         ctk.CTkLabel(self._fast_opts, text="NoDiCE fast: reads all 2 MB; flashing only rewrites the blocks "
                      "that differ from the file. Experimental -- try it on a spare ECU first.",
                      text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
+        self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
+                                     "itself, so a dropped connection doesn't matter. For a spare ECU on the bench "
+                                     "only.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")
@@ -1007,6 +1046,7 @@ class NoDiceApp(ctk.CTk):
         # works, but sleeping only one bus left the airbag (SRS) light on.
         ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
                       command=self._on_test).pack(side="left")
+        self._wired_btns += [b for b in tools.winfo_children() if b.cget("command") != self._on_stop]
         self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
                                       border_width=1, command=self._toggle_advanced)
         self._adv_btn.pack(side="right")
@@ -1081,17 +1121,24 @@ class NoDiceApp(ctk.CTk):
         return self.loader_var.get() == self.LOADERS[1]
 
     def _on_loader(self):
+        """Show the choices that fit the loader (over Wireless there are none)."""
+        for w in (self._read_loader_row, self._flash_start_row, self._flash_loader_row, self._fast_opts,
+                  self._wl_note, self._compare_btn):
+            w.pack_forget()
         fast = self._fast_loader()
-        if fast:
-            self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
-            self._compare_btn.pack(side="left", padx=(10, 0))
-            self._flash_start_row.pack_forget()
+        if self.wireless_on:
+            self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
         else:
-            self._fast_opts.pack_forget()
-            self._compare_btn.pack_forget()
-            self.allow_boot_var.set(False)
-            if not self._flash_start_row.winfo_ismapped():
+            self._read_loader_row.pack(fill="x", padx=14, pady=3, before=self._read_save_row)
+            self._flash_loader_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
+            if fast:
+                self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
+            else:
                 self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
+        if fast or self.wireless_on:
+            self._compare_btn.pack(side="left", padx=(10, 0))
+        if not fast or self.wireless_on:
+            self.allow_boot_var.set(False)
 
     def _on_allow_boot(self):
         if not self.allow_boot_var.get():
@@ -1410,21 +1457,24 @@ class NoDiceApp(ctk.CTk):
     def _post(self, kind, payload=None):
         self.events.put((kind, payload))
 
-    def _run(self, fn, log="flasher", car=True, kind=None):
+    def _run(self, fn, log="flasher", car=True, kind=None, wireless=False):
         """Run `fn` on a worker thread. Errors go to the Output box of the tab
         that started it (`log` = "conn" | "flasher" | "live"). Returns False if
-        it couldn't start."""
+        it couldn't start. `wireless` jobs leave the wired adapter alone."""
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return False
-        if self.selected_device() is None:
-            self._status("No adapter selected (Connection tab → Refresh)."); return False
-        if self._can_tab_connected():
-            return False
-        if car and not self._platform_ok():
-            return False
-        if self._connected and not self.release_logger(self):
-            # The Logger holds the adapter open; a second open fails instantly.
-            return False
+        if not wireless:
+            if self.needs_wire():
+                return False
+            if self.selected_device() is None:
+                self._status("No adapter selected (Connection tab → Refresh)."); return False
+            if self._can_tab_connected():
+                return False
+            if car and not self._platform_ok():
+                return False
+            if self._connected and not self.release_logger(self):
+                # The Logger holds the adapter open; a second open fails instantly.
+                return False
         self._count_use()
         self.busy = True
         self._update_awake()             # PC sleep would cut the adapter mid-job
@@ -1565,6 +1615,8 @@ class NoDiceApp(ctk.CTk):
             self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh.")
 
     def _on_detect(self):
+        if self.wireless_on:
+            self._wireless_detect(); return
         device = self.selected_device()
         if device is None:
             self._status("No adapter selected."); return
@@ -1828,6 +1880,8 @@ class NoDiceApp(ctk.CTk):
                 return
             if choice != PROCEED:
                 self._status("Flash cancelled."); return
+        if self.wireless_on:
+            self._wireless_flash(FLASH); return
         if self._fast_loader():
             self._fast_flash(d, p, ecu, fw, compare_only=False); return
         try:
@@ -1895,6 +1949,8 @@ class NoDiceApp(ctk.CTk):
         fw = self.flash_fw.get().strip()
         if not fw:
             self._status("Choose a firmware file (Flash tab)."); return
+        if self.wireless_on:
+            self._wireless_flash(COMPARE); return
         self._fast_flash(d, p, ecu, fw, compare_only=True)
 
     def _fast_flash(self, d, p, ecu, fw, compare_only):
@@ -2855,6 +2911,8 @@ class NoDiceApp(ctk.CTk):
         if self._connected:
             self._logger_disconnected()
             return
+        if self.needs_wire():
+            return
         device = self.selected_device()
         if device is None:
             self._status("No adapter selected."); return
@@ -3364,6 +3422,10 @@ class NoDiceApp(ctk.CTk):
                     self.dtc.module_cleared(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
+                elif kind == "wireless_found":
+                    self._on_wireless_found(payload)
+                elif kind == "wireless_ask":
+                    self._on_wireless_ask(payload)
                 elif kind == "ford_scan":
                     self._on_ford_scan(payload)
                 elif kind == "values":

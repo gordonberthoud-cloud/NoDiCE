@@ -12,6 +12,7 @@ import unittest
 
 from nodice import fastloader as fl
 from nodice import wican
+from nodice.can.frame import CanFrame
 
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import MARKER, make_image
@@ -167,6 +168,27 @@ class ScriptTest(unittest.TestCase):
         self.refused(w, ecu, "bench", bench=None)
         self.assertEqual(w.sent, [])
 
+    def test_refuses_in_a_car(self):
+        # The central module answers the VIN question (or refuses it).
+        for reply in ("8F50F9FB59563100", "CB507FB912000000"):
+            for lose in (0, 2):                               # even if the first two get lost
+                with self.subTest(reply=reply, lose=lose):
+                    ecu, asked = self.ecu(), []
+                    w = self.wican(ecu)
+                    real = ecu.send
+
+                    def send(frame, *a, **k):
+                        if bytes(frame.data)[:4] == bytes.fromhex("CB50B9FB"):
+                            asked.append(1)
+                            ecu.rx.append(CanFrame(0x01234567, bytes(8), extended=True))      # other traffic
+                            if len(asked) > lose:
+                                ecu.rx.append(CanFrame(0x00800003, bytes.fromhex(reply), extended=True))
+                        return real(frame, *a, **k)
+                    ecu.send = send
+                    for mode in ("flash", "compare"):
+                        self.refused(w, ecu, "in a car", mode=mode)
+                    self.assertEqual({d[:2] for d in w.sent}, {b"\xCB\x50"})   # not even put to sleep
+
     def test_damaged_or_cut_job_file(self):
         good = wican.build_job(SMALL_NEW)
         flipped = bytearray(good)
@@ -177,11 +199,14 @@ class ScriptTest(unittest.TestCase):
         for bad in (flipped, swapped, good[:-8], good[:10], b"", b"x" * 400):
             ecu = self.ecu()
             w = self.wican(ecu)
-            w.sd["/sd/job.nwj"] = bytes(bad)
+            w.put_job(bad)
             self.refused(w, ecu, "job file")
             self.assertEqual(w.sent, [])
-        w.sd.clear()
-        self.refused(w, ecu, "no job file")
+        for part in ("/sd/job.0", "/sd/job.1"):
+            w = self.wican(ecu)
+            self.assertGreater(len(w.sd), 2)
+            del w.sd[part]
+            self.refused(w, ecu, "job file")
 
     def test_job_that_wants_the_boot_area(self):
         for lo in (0x10000, 0x90000):
@@ -193,8 +218,8 @@ class ScriptTest(unittest.TestCase):
             body = text + b" " * (-len(text) % 4) + good[20 + mlen:]
             ecu = self.ecu()
             w = self.wican(ecu)
-            w.sd["/sd/job.nwj"] = b"NWJ1" + struct.pack(
-                ">IIII", len(text) + -len(text) % 4, 20 + len(body), *wican.word_sums(body)) + body
+            w.put_job(b"NWJ1" + struct.pack(
+                ">IIII", len(text) + -len(text) % 4, 20 + len(body), *wican.word_sums(body)) + body)
             self.refused(w, ecu, "boot area")
 
     def test_marker_somewhere_unexpected(self):

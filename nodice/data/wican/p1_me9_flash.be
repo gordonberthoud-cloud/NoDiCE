@@ -5,11 +5,12 @@
 # layout; the ECU side is NoDiCE's fast loader (firmware/fastloader).
 #
 # Parameters:
-#   job     the job file, "/sd/...."
+#   job     the job file without its part number, "/sd/....": the WiCAN takes
+#           files of 2 MB at most, so the job is <job>.0, <job>.1 and so on
 #   mode    "compare" (the default) changes nothing: it says what differs.
 #           "flash" writes.
-#   bench   must be true for "flash": only the engine bus is put to sleep, so
-#           this is for an ECU on the bench, not for one in a car.
+#   bench   must be true for "flash": this is for an ECU on the bench, not for
+#           one in a car. The script also checks: see refuse_in_a_car().
 #   gap_us  least time between frames (default 0)
 #
 # If a flash fails or the WiCAN restarts, leave the ECU powered and start the
@@ -22,6 +23,7 @@ import gc
 
 var TX_ID = 0x000FFFFE
 var FLASH_END = 0x200000
+var PART = 0x20000        # size of every part of the job file but the last
 var PIECE = 4096          # data bytes per piece (then its CRC frame)
 var PER_FRAME = 7
 var SENDS = 6             # times a piece is sent before giving up
@@ -61,9 +63,11 @@ def read_file(off, n)
   var out = bytes()
   while n > 0
     var want = n > 4096 ? 4096 : n
+    var at = off % PART
+    if want > PART - at want = PART - at end
     var got = nil
     for i: 0..3
-      got = flash_file_read(job, off, want)
+      got = flash_file_read(f"{job}.{off / PART}", at, want)
       if got != nil && size(got) == want break end
       got = nil
       sleep_ms(50)
@@ -77,14 +81,19 @@ def read_file(off, n)
 end
 
 def load_job()
-  var fsize = job != nil ? flash_file_size(job) : nil
-  if fsize == nil fail('there is no job file') end
-  var head = fsize >= 20 ? read_file(0, 20) : bytes()
+  var first = job != nil ? flash_file_size(job + '.0') : nil
+  if first == nil fail('there is no job file') end
+  var head = first >= 20 ? read_file(0, 20) : bytes()
   if size(head) != 20 || head[0..3] != bytes('4E574A31') fail('that is not a NoDiCE job file') end
-  var mlen = u32(head, 4)
-  if u32(head, 8) != fsize || fsize % 4 != 0 || mlen > fsize - 20
-    fail('the job file is incomplete: send it again')
+  var mlen = u32(head, 4), fsize = u32(head, 8)
+  var whole = fsize >= 20 && fsize % 4 == 0 && mlen <= fsize - 20
+  var at = 0
+  while whole && at < fsize
+    var want = fsize - at > PART ? PART : fsize - at
+    whole = flash_file_size(f"{job}.{at / PART}") == want
+    at += want
   end
+  if !whole fail('the job file is incomplete: send it again') end
   flash_phase('check the file')
   var a = 0, b = 0, off = 20
   while off < fsize
@@ -183,6 +192,27 @@ end
 
 def crc_of(lo, hi)
   return u32(ask(C_CRC, lo, (hi - lo) / 256, 10000, 3), 2)
+end
+
+# ---- a car? ----------------------------------------------------------------
+
+# Nothing here has been proven on a car yet, so it doesn't run in one. The way
+# to tell is the car's central module: we ask it for the VIN (which changes
+# nothing). An ECU alone on the bench has no such neighbour, so it stays quiet.
+def refuse_in_a_car()
+  flash_phase('look for a car')
+  for i: 1..3
+    tx(bytes('CB50B9FB00000000'))
+    var until = millis() + 500
+    while millis() < until
+      var f = flash_can_recv(until - millis() > 0 ? until - millis() : 0)
+      if f == nil break end
+      var d = f[1]
+      if size(d) >= 3 && d[1] == 0x50 && (d[2] == 0xF9 || d[2] == 0x7F)
+        fail('this ECU is in a car (the central module answered). Only for an ECU on the bench: nothing was changed')
+      end
+    end
+  end
 end
 
 # ---- into the loader -------------------------------------------------------
@@ -482,7 +512,10 @@ def main()
   end
   flash_state('untouched')
   var man = load_job()
+  var asleep = false        # wake only what we put to sleep
   try
+    refuse_in_a_car()
+    asleep = true
     enter(man)
     var p = plan(man)
     if mode == 'compare'
@@ -496,7 +529,7 @@ def main()
     end
   except 'job_error', 'loader_error', 'flash_error' as e, m
     flash_log(m)
-    if !committed
+    if asleep && !committed
       try wake_bus() except .. end
     end
     raise 'job_error', m

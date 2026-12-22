@@ -17,6 +17,7 @@ import sys
 REQUIRED = {
     "customtkinter": "customtkinter",
     "matplotlib": "matplotlib",
+    "bleak": "bleak",            # Bluetooth, for the WiCAN Pro
 }
 
 _log_path = None

@@ -10,7 +10,8 @@ The ECU side is NoDiCE's own fast loader (see fastloader.py); its 4 KB blocks
 with a CRC and an answer each are what makes this workable.
 
 Never put in a job: the boot area (0x000000-0x01FFFF) and the 0x090000 block.
-For an ECU on the bench only: in a car, the body bus would have to sleep too.
+For an ECU on the bench only, until this has been proven there: the script
+refuses to run in a car. wican_link.py sends the job and follows the run.
 
 Job file (big-endian):
     0   "NWJ1"
@@ -29,6 +30,10 @@ Manifest:
                    4 KB pieces: data frames, then the piece's CRC frame.
     bytes          data bytes if every block had to be written
 Offsets count from the first frame.
+
+The WiCAN takes files of 2 MB at most and a full job can be a little more, so
+the job goes onto the card in parts (see job_parts). Small parts also mean
+that a connection that drops only costs the part it was sending.
 """
 
 import json
@@ -44,6 +49,7 @@ from .protocols.d2.bootloader import checksum8
 MAGIC = b"NWJ1"
 HEADER = 20
 LOADER_VERSION = 1
+PART = 0x20000            # the script has the same number
 ECU_ADDR = 0x7A
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "wican", "p1_me9_flash.be")
@@ -113,3 +119,8 @@ def build_job(image, loader=None):
     manifest += b" " * (-len(manifest) % 4)
     body = manifest + bytes(frames)
     return MAGIC + struct.pack(">IIII", len(manifest), HEADER + len(body), *word_sums(body)) + body
+
+
+def job_parts(job):
+    """The job cut up the way it lies on the card: <name>.0, <name>.1, ..."""
+    return [job[i:i + PART] for i in range(0, len(job), PART)]
