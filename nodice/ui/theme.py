@@ -4,7 +4,7 @@ import customtkinter as ctk
 
 # Light / Dark / System (follows Windows). Chosen in Settings, remembered.
 APPEARANCE_CHOICES = ("Light", "Dark", "System")
-APPEARANCE = "Dark"                # default until you pick one
+APPEARANCE = "System"              # default: follow the OS light/dark setting
 COLOR_THEME = "blue"
 
 WINDOW_SIZE = "1260x840"
