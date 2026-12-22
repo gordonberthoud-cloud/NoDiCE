@@ -23,8 +23,8 @@ datas += [("assets/nodice.ico", "assets")]
 datas += [("nodice/data/p1_me9_sbl.vbf", "nodice/data")]
 # NoDiCE's own fast loader for the P1 ME9.0 (built from firmware/fastloader)
 datas += [("nodice/data/fastloader/p1_me9_fastloader.bin", "nodice/data/fastloader")]
-# The script a WiCAN Pro runs to flash a P1 ME9.0 on its own (see nodice/wican.py)
-datas += [("nodice/data/wican/p1_me9_flash.be", "nodice/data/wican")]
+# The scripts a WiCAN Pro runs to flash, read and log a P1 ME9.0 (see nodice/wican.py)
+datas += [("nodice/data/wican/*.be", "nodice/data/wican")]
 # Built-in A2L + master binaries for finding Logger labels in a user's own .bin.
 datas += [("nodice/data/xref", "nodice/data/xref")]
 

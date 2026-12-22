@@ -93,18 +93,19 @@ class PretendWican:
         self.on_send = lambda data: None    # may raise Unplugged / Raise, or return "lose"
         self.on_reply = lambda data: None   # may return "lose"
         self.sent = []
+        self.real_time = False              # True: sleeping takes as long as it says
 
     def put_job(self, job):
         self.sd = {f"/sd/job.{i}": p for i, p in enumerate(wican.job_parts(bytes(job)) or [b""])}
 
-    def run(self, **params):
+    def run(self, script=wican.SCRIPT_PATH, **params):
         """One async run. Returns True when the script ended without an error."""
         self.params = dict({"job": "/sd/job"}, **params)
         self.committed = self.abort = self.killed = False
         self.log, self.phases, self.progress, self.states = [], [], (0, 0), []
         self.clock_us = 0.0
         self.t0 = time.monotonic()
-        p = subprocess.Popen([HOST, PRELUDE, wican.SCRIPT_PATH], stdin=subprocess.PIPE,
+        p = subprocess.Popen([HOST, PRELUDE, script], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             for line in p.stdout:
@@ -170,6 +171,8 @@ class PretendWican:
             got = self.ecu.receive(1, max(0, int(left * 1000)))
             if got and self.on_reply(bytes(got[0].data)) == "lose":
                 continue
+            if got and ids is not None and got[0].can_id not in (ids if isinstance(ids, list) else [ids]):
+                continue
             if got:
                 return [got[0].can_id, bytes(got[0].data).hex()]
             if left <= 0 or (self.ecu.proc is not None and self.ecu.proc.poll() is not None):
@@ -188,6 +191,13 @@ class PretendWican:
         if path not in self.sd:
             return None
         return self.sd[path][off:off + n].hex()
+
+    def do_flash_file_write(self, path, data, append):
+        assert path.startswith("/sd/") and not self.committed
+        data = bytes.fromhex(data)
+        assert 0 < len(data) <= 4096
+        self.sd[path] = (self.sd[path] if append else b"") + data
+        return True
 
     # ---- the run ---------------------------------------------------------
 
@@ -224,4 +234,7 @@ class PretendWican:
         return self.do_flash_micros() // 1000
 
     def do_sleep_ms(self, n):
+        if self.real_time:
+            time.sleep(n / 1000.0)
+            return
         self.clock_us += n * 1000

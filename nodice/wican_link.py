@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 
 from . import ble_http, wican
+from . import fastloader as fl
 from .ble_http import LinkError, PairingNeeded  # noqa: F401 - used through this module
 
 FOLDER = "/sd/nodice"
@@ -25,7 +26,12 @@ JOB = FOLDER + "/job"
 LOGIN = "/api/auth/login"
 STAMP = FOLDER + "/job.id"             # says which job is complete on the card
 ACCESS_POINT = "192.168.0.10"          # the WiCAN's address on its own Wi-Fi
-MIN_RUNTIME_MS = 300000                # the checks before a flash take longer than its 10 s default
+MIN_RUNTIME_MS = 3600000               # reading and logging take longer than its 10 s default
+READ_SCRIPT = FOLDER + "/p1_me9_read.be"   # the same script; its own copy, so a flash job stays complete
+READ_JOB = FOLDER + "/readjob"
+READ_OUT = FOLDER + "/read"
+WAKE = "FF C8 00 00 00 00 00 00"
+STOP_READING = "7A 36 00 00 00 00 00 00"   # NoDiCE's loader ignores a wake-up in the middle of a read
 AWAKE_S = 2 * 3600                     # long enough to send a file and flash it twice
 LOW_VOLTS = 12.0                       # under 11.9 V for 5 minutes it switches off whatever we ask
 NEEDS_FIRMWARE = "This WiCAN's firmware can't flash an ECU: update it to 6.0.0-beta.17 or newer."
@@ -36,7 +42,7 @@ SETTINGS = {
         "enabled": (lambda v: v is True, True, "Script engine: on"),
         "allow_reflash": (lambda v: v is True, True, "Allow ECU flashing: on"),
         "max_runtime_ms": (lambda v: isinstance(v, int) and v >= MIN_RUNTIME_MS, MIN_RUNTIME_MS,
-                           "Longest script run: 5 minutes"),
+                           "Longest script run: 1 hour"),
     },
     "can_manager": {
         "enabled": (lambda v: v is True, True, "CAN: on"),
@@ -51,6 +57,7 @@ PHASES = {
     "start the bootloader": "Starting the ECU's bootloader",
     "send the loader": "Sending the loader to the ECU",
     "compare": "Comparing the ECU with the file",
+    "read": "Reading the ECU to the memory card",
     "write": "Writing",
     "verify": "Checking every block",
     "finish": "Finishing",
@@ -325,17 +332,68 @@ class Wican:
             on_status("The WiCAN already has this file.")
             return True
         files = [(SCRIPT, script)] + [(f"{JOB}.{i}", p) for i, p in enumerate(wican.job_parts(job))]
-        total, done = sum(len(d) for _p, d in files), 0
-        on_status(f"Sending the file to the WiCAN over {self.link.where} ({total / 1e6:.1f} MB)")
         again(lambda: self._put(STAMP, b"-"))
+        if not self._send(files, again, on_status, on_progress, should_stop):
+            return False
+        again(lambda: self._put(STAMP, stamp))
+        return True
+
+    def _send(self, files, again, on_status, on_progress, should_stop):
+        total, done = sum(len(d) for _p, d in files), 0
+        what = f"the file ({total / 1e6:.1f} MB)" if total > 1e6 else "the script"
+        on_status(f"Sending {what} to the WiCAN over {self.link.where}")
         for path, data in files:
             if should_stop():
                 return False
             again(lambda: self._put(path, data, lambda n: on_progress(done + n, total)))
             done += len(data)
             on_progress(done, total)
-        again(lambda: self._put(STAMP, stamp))
         return True
+
+    def read_ecu(self, regions, on_status, on_state, on_progress, should_stop=lambda: False):
+        """Read [start, end) regions of the ECU's flash. Changes nothing.
+
+        The WiCAN reads them to its memory card, then they come over here.
+        Returns {start address: bytes}, or None if stopped."""
+        def again(what):
+            return self._patiently(what, on_status, should_stop)
+
+        for lo, hi in regions:
+            if not 0 <= lo < hi <= fl.FLASH_SIZE or lo % fl.UNIT or hi % fl.UNIT:
+                raise ValueError(f"Can't read 0x{lo:X}-0x{hi - 1:X}: over Wireless, NoDiCE reads the 2 MB flash "
+                                 "in 0x100-byte steps.")
+        with open(wican.SCRIPT_PATH, "rb") as fh:
+            files = [(READ_SCRIPT, fh.read()), (READ_JOB + ".0", wican.build_read_job())]
+        again(self.stay_awake)
+        if not self._send(files, again, on_status, on_progress, should_stop) or should_stop():
+            return None
+        run = self._start({"path": READ_SCRIPT, "params": {
+            "job": READ_JOB, "mode": "read", "regions": [list(r) for r in regions], "out": READ_OUT}})
+        crcs = []
+
+        def line(text):
+            if text.startswith("#part "):
+                crcs.append(int(text.split()[2], 16))
+            else:
+                on_status(text)
+        self.follow(run, line, on_state, on_progress, should_stop)
+        pieces = [(at, min(at + wican.PART, hi)) for lo, hi in regions for at in range(lo, hi, wican.PART)]
+        if len(crcs) != len(pieces):
+            raise WicanError("Part of the WiCAN's report got lost. Read again.")
+        total, out = sum(hi - lo for lo, hi in pieces), {}
+        on_status(f"Fetching what it read over {self.link.where} ({total / 1e6:.1f} MB)")
+        for i, ((lo, hi), crc) in enumerate(zip(pieces, crcs)):
+            if should_stop():
+                return None
+            out[lo] = again(lambda: self._fetch(f"{READ_OUT}.{i}", hi - lo, crc))
+            on_progress(sum(map(len, out.values())), total)
+        return out
+
+    def _fetch(self, path, size, crc):
+        data = self._call("GET", "/api/fs/download?path=" + path)
+        if len(data) != size or fl.crc32(data) != crc:
+            raise LinkError(f"{path} didn't arrive whole")
+        return data
 
     def forget_job(self):
         """Send everything again next time."""
@@ -361,22 +419,55 @@ class Wican:
             pass                                     # it has nothing to hold off
 
     def start(self, mode, in_car=False):
-        """Start the script; in_car=True only after asking the user (without it
-        the run ends with InACar if there is a car). Returns the run's number."""
+        """Start the job that was sent; in_car=True only after asking the user
+        (without it a flash ends with InACar if there is a car). Returns the
+        run's number."""
+        params = {"job": JOB, "mode": mode}
+        if mode == "flash":
+            params["where"] = "car" if in_car else "bench"
+        return self._start({"path": SCRIPT, "params": params})
+
+    def start_text(self, script, params):
+        """Start a script that isn't on the card (8 KB at most, all included)."""
+        return self._start({"src": script, "params": params})
+
+    def stop_run(self, wait_s=5.0):
+        """Stop a run that isn't flashing and wait until it has ended."""
+        self._json("POST", "/api/scripts/stop")
+        end = time.monotonic() + wait_s
+        while self.status().get("running") and time.monotonic() < end:
+            self._sleep(0.1)
+
+    def _start(self, what):
+        """Start this script by itself. Returns the run's number."""
         self._patiently(self.stay_awake, lambda m: None, lambda: False)
         before = self.status()
         if before.get("running"):
             raise WicanError("The WiCAN is already busy with a job.")
         try:
-            return self._json("POST", "/api/scripts/run", {
-                "path": SCRIPT, "async": True,
-                "params": {"job": JOB, "mode": mode, "where": "car" if in_car else "bench"}})["run"]
+            return self._json("POST", "/api/scripts/run", dict(what, **{"async": True}))["run"]
         except (LinkError, KeyError):
             # The answer got lost, so it may have started. Look, never start twice.
             now = self._patiently(self.status, lambda m: None, lambda: False)
             if now.get("run") != before.get("run") or now.get("running"):
                 return now.get("run")
             raise
+
+    def wake(self):
+        """Wake every module on both buses. Returns the names of the buses it
+        went out on (the body bus goes through the WiCAN's second CAN chip)."""
+        self._can_send("can", STOP_READING, WAKE)
+        try:
+            self._can_send("ms", WAKE)
+        except WicanError:                           # another car, or that chip is busy
+            return ["HS"]
+        return ["HS", "MS"]
+
+    def _can_send(self, bus, *frames):
+        r = self._json("POST", "/api/can/send", {
+            "bus": bus, "frames": [{"id": "000FFFFE", "ext": True, "data": f} for f in frames]})
+        if not r.get("ok"):
+            raise WicanError("Nobody on the car's bus answered the WiCAN. Is it plugged in, with the ignition on?")
 
     def follow(self, run, on_status, on_state, on_progress, should_stop=lambda: False):
         """Show how the run is going until it ends. Raises WicanError if it
@@ -428,8 +519,17 @@ class Wican:
         if result.get("ok") and not st.get("abort_requested"):
             return
         why = str(result.get("error") or "the script ended without saying why")
+        asleep = ""
         if "this ECU is in a car" in why:
             raise InACar("The WiCAN found itself in a car. Nothing was changed.")
+        if st.get("lock") == "idle" and st.get("phase") not in ("", "check the file", "look for a car"):
+            # Nothing was written. If it was cut off it couldn't wake the car.
+            try:
+                self.wake()
+            except (LinkError, WicanError):
+                asleep = " The car may still be asleep: press Wake buses."
+        if "killed" in why and st.get("lock") == "idle":
+            raise WicanError("Stopped. Nothing was changed on the ECU." + asleep)
         if "job file" in why or "memory card" in why:
             self.forget_job()
-        raise WicanError("The WiCAN stopped: " + why)
+        raise WicanError(f"The WiCAN stopped: {why}.{asleep}" if asleep else "The WiCAN stopped: " + why)

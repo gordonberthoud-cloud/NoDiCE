@@ -16,6 +16,7 @@ def flash_file_read(p, off, n)
   var r = _call('flash_file_read', [p, off, n])
   return r == nil ? nil : bytes(r)
 end
+def flash_file_write(p, b, append) return _call('flash_file_write', [p, b.tohex(), append == true]) end
 def flash_commit(label) return _call('flash_commit', [label]) end
 def flash_abort_requested() return _call('flash_abort_requested', []) end
 def flash_state(s) return _call('flash_state', [s]) end

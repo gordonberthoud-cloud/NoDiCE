@@ -166,7 +166,6 @@ class ScriptTest(unittest.TestCase):
         w = self.wican(ecu)
         for where in (None, "", True, "garage"):
             self.refused(w, ecu, "where the ECU is", where=where)
-        self.refused(w, ecu, "where the ECU is", where="garage", mode="compare")
         self.assertEqual(w.sent, [])
 
     def test_stops_in_a_car(self):
@@ -176,11 +175,63 @@ class ScriptTest(unittest.TestCase):
                 with self.subTest(reply=reply, lose=lose):
                     ecu = self.ecu()
                     w = self.wican(ecu)
-                    for params in ({"mode": "flash"}, {"mode": "compare"}, {"mode": "compare", "where": None}):
-                        car = Car(ecu, reply, lose)
-                        self.refused(w, ecu, "this ECU is in a car", **params)
-                        self.assertEqual(car.sleeps, 0)
+                    car = Car(ecu, reply, lose)
+                    self.refused(w, ecu, "this ECU is in a car")
+                    self.assertEqual(car.sleeps, 0)
                     self.assertEqual({d[:2] for d in w.sent}, {b"\xCB\x50"})
+
+    # ---- reading -------------------------------------------------------------
+
+    def read(self, ecu, regions, **params):
+        w = PretendWican(ecu, wican.build_read_job())
+        ok = w.run(**dict({"mode": "read", "regions": regions, "out": "/sd/read"}, **params))
+        crcs = [line.split()[1:] for line in w.log if line.startswith("#part ")]
+        parts = [w.sd[f"/sd/read.{i}"] for i in range(len(crcs))]
+        self.assertEqual([[str(i), f"{fl.crc32(p):08X}"] for i, p in enumerate(parts)], crcs)
+        return w, ok, parts
+
+    def test_read(self):
+        ecu = self.ecu()
+        car = Car(ecu)
+        regions = [[0x1BF00, 0x1BF00 + wican.PART + 0x300], [0x1FF100, 0x200000], [0, 0x100]]
+        w, ok, parts = self.read(ecu, regions)
+        self.assertTrue(ok, w.log)
+        want = [SMALL_OLD[0x1BF00:0x3BF00], SMALL_OLD[0x3BF00:0x3C200], SMALL_OLD[0x1FF100:], SMALL_OLD[:0x100]]
+        self.assertEqual(parts, want)
+        self.assertEqual(w.progress, (sum(map(len, want)),) * 2)
+        self.assertFalse(w.committed)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+        self.assertEqual(ecu.flash(), SMALL_OLD)
+
+    def test_read_overwrites_an_older_one(self):
+        ecu = self.ecu()
+        w = PretendWican(ecu, wican.build_read_job())
+        w.sd["/sd/read.0"] = b"x" * 5000
+        self.assertTrue(w.run(mode="read", regions=[[0x40000, 0x40600]], out="/sd/read"), w.log)
+        self.assertEqual(w.sd["/sd/read.0"], SMALL_OLD[0x40000:0x40600])
+
+    def test_read_with_lost_frames(self):
+        ecu, rnd = self.ecu(), random.Random(3)
+        w = PretendWican(ecu, wican.build_read_job())
+        # Any frame but those that say what the bootloader and HELLO want.
+        w.on_reply = lambda d: "lose" if (d[0] < 0x70 or d[1] in (0x74, 0x76)) and rnd.random() < 0.004 else None
+        w.on_send = lambda d: "lose" if d[:2] in (b"\x7A\x34", b"\x7A\x36") and rnd.random() < 0.05 else None
+        self.assertTrue(w.run(mode="read", regions=[[0x40000, 0x48000]], out="/sd/read"), w.log)
+        self.assertEqual(w.sd["/sd/read.0"], SMALL_OLD[0x40000:0x48000])
+        self.assertNotIn("(0 pieces", w.log[-1])
+
+    def test_read_when_the_ecu_goes_away(self):
+        ecu = self.ecu()
+        car, w = Car(ecu), PretendWican(ecu, wican.build_read_job())
+        n = [0]
+
+        def lose(d):
+            n[0] += d[0] < 0x70
+            return "lose" if n[0] > 500 else None
+        w.on_reply = lose
+        self.assertFalse(w.run(mode="read", regions=[[0x40000, 0x48000]], out="/sd/read"))
+        self.assertIn("no complete answer while reading", w.error)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
 
     # ---- in a car, after a yes ------------------------------------------------
 
@@ -200,7 +251,8 @@ class ScriptTest(unittest.TestCase):
     def test_compare_in_a_car_wakes_it_again(self):
         ecu = self.ecu()
         car, w = Car(ecu), self.wican(ecu)
-        self.assertTrue(w.run(where="car"), w.log)
+        self.assertTrue(w.run(), w.log)                      # changes nothing, so it doesn't ask
+        self.assertEqual(car.asked, 0)
         self.assertEqual((car.asleep, car.wakes), (False, 1))
         self.assertEqual(ecu.flash(), SMALL_OLD)
 

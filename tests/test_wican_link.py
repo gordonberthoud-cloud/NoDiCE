@@ -157,7 +157,7 @@ class WicanTest(unittest.TestCase):
 
     def test_settings(self):
         self.assertEqual(self.c.wrong_settings(), [
-            "Script engine: on", "Allow ECU flashing: on", "Longest script run: 5 minutes", "CAN: on"])
+            "Script engine: on", "Allow ECU flashing: on", "Longest script run: 1 hour", "CAN: on"])
         self.c.fix_settings(self.said.append)
         self.assertEqual(self.device.boots, 2)
         self.assertEqual(self.c.wrong_settings(), [])
@@ -170,12 +170,14 @@ class WicanTest(unittest.TestCase):
         self.c.fix_settings(self.said.append)
         self.assertEqual(self.device.boots, 2)
 
-    def test_longer_runtime_is_left_alone(self):
+    def test_only_what_is_wrong_is_changed(self):
         self.device.set_up()
-        self.device.stored["script_engine"]["max_runtime_ms"] = 900000
-        self.device.stored["can_manager"]["baud"] = "250"
+        for page in (self.device.stored, self.device.applied):
+            page["script_engine"]["max_runtime_ms"] = 900000
+            page["can_manager"]["baud"] = "250"
         self.c.fix_settings(self.said.append)
-        self.assertEqual(self.device.applied["script_engine"]["max_runtime_ms"], 900000)
+        self.assertEqual(self.device.applied["script_engine"]["max_runtime_ms"], 3600000)
+        self.assertIs(self.device.applied["script_engine"]["cli"], True)
         self.assertEqual(self.device.applied["can_manager"]["baud"], "500")
 
     def test_password(self):
@@ -278,15 +280,69 @@ class WholeWayTest(unittest.TestCase):
     def test_in_a_car(self):
         self.begin()
         car = Car(self.ecu)
-        for mode in ("compare", "flash"):
-            with self.assertRaises(wican_link.InACar):
-                self.go(mode)
+        with self.assertRaises(wican_link.InACar):
+            self.go()
         self.assertEqual(car.sleeps, 0)
         sent = len(self.device.uploads)
         self.go(in_car=True)                                 # after the user's yes
         self.assertEqual(self.ecu.flash(), SMALL_NEW)
         self.assertEqual((car.asleep, car.wakes), (False, 1))
         self.assertEqual(len(self.device.uploads), sent)     # the file was there already
+
+    def read(self, regions, stop=lambda: False):
+        return self.c.read_ecu(regions, self.said.append, quiet, lambda d, t: self.bar.append((d, t)), stop)
+
+    def test_read(self):
+        for name, link in (("Wi-Fi", None), ("Bluetooth", lambda d: PipeLink(BlePipe(d)))):
+            with self.subTest(name):
+                self.begin(link)
+                got = self.read([(0x1000, 0x2000), (0x30000, 0x30000 + wican.PART + 0x700)])
+                self.assertEqual(got, {0x1000: SMALL_OLD[0x1000:0x2000], 0x30000: SMALL_OLD[0x30000:0x50000],
+                                       0x50000: SMALL_OLD[0x50000:0x50700]})
+                self.assertEqual(*self.bar[-1])
+                self.assertFalse(any("#part" in s for s in self.said))
+                self.assertEqual(self.ecu.flash(), SMALL_OLD)
+
+    def test_read_leaves_a_flash_job_alone(self):
+        self.begin()
+        self.c.send_job(SMALL_NEW, quiet, lambda d, t: None)
+        self.read([(0, 0x100)])
+        n = len(self.device.uploads)
+        self.c.send_job(SMALL_NEW, self.said.append, lambda d, t: None)
+        self.assertEqual(len(self.device.uploads), n)        # still there, still complete
+        self.assertIn("The WiCAN already has this file.", self.said)
+
+    def test_read_that_arrives_damaged(self):
+        self.begin()
+        real, times = self.device.handle, []
+
+        def handle(method, target, *a):
+            status, out, cookie = real(method, target, *a)
+            if "read.0" in target:
+                times.append(1)
+                if len(times) == 1:
+                    out = b"\0" + out[1:]
+            return status, out, cookie
+        self.device.handle = handle
+        self.assertEqual(self.read([(0x1000, 0x1100)]), {0x1000: SMALL_OLD[0x1000:0x1100]})
+        self.assertEqual(len(times), 2)
+
+    def test_stopping_a_read_wakes_the_car(self):
+        self.begin()
+        car = Car(self.ecu)
+        with self.assertRaisesRegex(WicanError, "^Stopped. Nothing was changed on the ECU.$"):
+            self.read([(0, 0x100000)], lambda: self.device.running and self.device.wican.progress[0] > 5000)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+        self.assertEqual({b for b, _d in self.device.can_sent}, {"can", "ms"})
+        self.assertEqual(self.ecu.proc.wait(5), 0)           # out of the loader: it restarted
+
+    def test_wake(self):
+        self.begin()
+        self.assertEqual(self.c.wake(), ["HS", "MS"])
+        self.assertEqual([d[:2] for b, d in self.device.can_sent if b == "ms"], [b"\xFF\xC8"])
+        self.device.bus_ok = False
+        with self.assertRaisesRegex(WicanError, "ignition"):
+            self.c.wake()
 
     def test_power_saving_is_held_off(self):
         self.begin()
