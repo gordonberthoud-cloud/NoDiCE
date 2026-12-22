@@ -153,7 +153,7 @@ def describe(steps):
 
 def fast_flash(device, ecu_addr, firmware_path, pins=p1.PINS_DEFAULT, allow_boot=False,
                compare_only=False, on_state=None, on_status=None, on_progress=None,
-               should_stop=None, pause_point=None, on_plan=None):
+               should_stop=None, pause_point=None, on_plan=None, on_address=None):
     """Smart flash with NoDiCE's loader. WRITES (unless compare_only) -- the UI confirms first.
 
     Only blocks that differ from the file are touched: a block whose change
@@ -209,12 +209,15 @@ def fast_flash(device, ecu_addr, firmware_path, pins=p1.PINS_DEFAULT, allow_boot
                     on_status("Boot area writes unlocked for this session.")
                 on_state("write")
                 step(f"Writing {len(steps)} block(s), 0x{result['bytes']:X} bytes")
+                from .progress_addr import track_address
+                write_progress = track_address([(a, len(d)) for s in steps for a, d in s.writes],
+                                               on_progress, on_address)
                 for s in steps:
                     if s.action == "erase":
                         on_status(f"Erasing 0x{s.lo:X}...")
                         loader.erase(s.lo)
                     for addr, data in s.writes:
-                        loader.write(addr, data, on_progress, pause_point)
+                        loader.write(addr, data, write_progress, pause_point)
                 result["written"] = True
                 on_state("verify")
                 step("Checking every block against the file")
