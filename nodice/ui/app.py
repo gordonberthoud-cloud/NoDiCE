@@ -3735,6 +3735,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self.dtc.show_module(payload)
                 elif kind == "dtc_module_cleared":
                     self.dtc.module_cleared(payload)
+                elif kind == "dtc_software_result":
+                    self.dtc.show_software(payload)
+                elif kind == "dtc_haldex_live":
+                    self.dtc.show_haldex_live(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "wireless_found":

@@ -17,7 +17,7 @@ from .. import obd, operations
 from ..platforms import registry as platforms
 from . import theme
 from .treeutil import enable_autosize
-from .widgets import SplitPane, heading
+from .widgets import SplitPane, heading, menu_button
 
 # Dropdown label for the engine, which gets the full OBD-II report (codes,
 # readiness, freeze frame) plus its Volvo D2 codes.
@@ -47,6 +47,9 @@ class DtcPage(ctk.CTkFrame):
                       command=self._read).pack(side="left")
         ctk.CTkButton(top, text="Clear codes…", width=120, height=32, fg_color=theme.RED,
                       hover_color=theme.RED_HOVER, command=self._clear).pack(side="right")
+        # Read-only asks of the module picked on the left; filled in by refresh_modules().
+        self._more_btn = menu_button(top, "More reads", [], width=120, height=32)
+        self._more_btn.pack(side="left", padx=8)
         self._mil = ctk.CTkLabel(top, text="", font=ctk.CTkFont(size=15, weight="bold"))
         self._mil.pack(side="left", padx=14)
         self.refresh_modules()
@@ -112,6 +115,11 @@ class DtcPage(ctk.CTkFrame):
         if self._module_var.get() not in labels:
             self._module_var.set(ENGINE_FULL)
         self._module_om.configure(values=labels)
+        more = [("Read software numbers", self._read_software)]
+        # Shown where the platform has a Haldex (DEM, 0x1A) module to ask.
+        if platforms.protocol(plat) == "d2" and any(addr == 0x1A for addr, _l, _b in platforms.dtc_modules(plat)):
+            more.append(("Haldex (AWD) live data", self._read_haldex_live))
+        self._more_btn.menu_entries = more
 
     def _read(self):
         app = self.app
@@ -183,6 +191,40 @@ class DtcPage(ctk.CTkFrame):
             app._post("dtc_cleared", out)
         app._run(work, log="dtc")
 
+    def _read_software(self):
+        """Read the selected module's software / part numbers (B9 F0)."""
+        app = self.app
+        device, pins = app.selected_device(), app.selected_pins()
+        mod = self._module_map.get(self._module_var.get())
+        if mod is None:
+            mod = (0x7A, "Engine (ECM)", "hs")   # the full-report entry is the engine
+        if platforms.protocol(app.selected_platform()) == "ford":
+            app._status("Reading software (D2 B9 F0) is a Volvo feature.")
+            return
+
+        def work():
+            out = {"label": mod[1]}
+            try:
+                out.update(operations.read_module_software(device, pins, mod, app._cb_status()))
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = str(exc)
+            app._post("dtc_software_result", out)
+        app._run(work, log="dtc")
+
+    def _read_haldex_live(self):
+        """Read the Haldex (AWD) live data over D2 (A6 local ids). Read-only."""
+        app = self.app
+        device, pins = app.selected_device(), app.selected_pins()
+
+        def work():
+            out = {}
+            try:
+                out.update(operations.read_haldex_live(device, pins, app._cb_status()))
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = str(exc)
+            app._post("dtc_haldex_live", out)
+        app._run(work, log="dtc")
+
     # -- results ------------------------------------------------------------------
     def log(self, text):
         """Errors from the worker land in the detail box."""
@@ -227,6 +269,43 @@ class DtcPage(ctk.CTkFrame):
                else f"{label}: clear failed: {out.get('error')}")
         self._set(self._detail, msg + "\n\nPress Read codes to check.")
         self.app._status(msg)
+
+    def show_software(self, out):
+        """Show a module's software / part-number read (B9 F0)."""
+        label = out.get("label", "Module")
+        if out.get("error"):
+            self._set(self._detail, f"{label}: couldn't read software: {out['error']}")
+            self.app._status(f"{label}: software read failed.")
+            return
+        raw = " ".join(f"{b:02X}" for b in out.get("raw", b""))
+        parts = out.get("parts") or []
+        text = out.get("text") or ""
+        lines = [f"{label} software (D2 B9 F0):", ""]
+        lines.append("Part numbers: " + (", ".join(parts) if parts else "(none decoded)"))
+        if text:
+            lines.append("Text: " + text)
+        lines += ["", "Raw reply: " + (raw or "(empty)")]
+        self._set(self._detail, "\n".join(lines))
+        self.app._status(f"{label}: software read.")
+
+    def show_haldex_live(self, out):
+        """Show the Haldex (AWD) live-data read (A6 local ids)."""
+        if out.get("error"):
+            self._set(self._detail, f"Haldex live data: {out['error']}")
+            self.app._status("Haldex live read failed.")
+            return
+        readings = out.get("readings") or []
+        errors = out.get("errors") or []
+        lines = ["Haldex (AWD / DEM) live data \u2014 read-only, never tested on a car:", ""]
+        if readings:
+            for label, value, unit in readings:
+                lines.append(f"  {label:<18}{value:g} {unit}".rstrip())
+        else:
+            lines.append("  (no values returned)")
+        if errors:
+            lines += ["", "Reads that didn't answer:"] + [f"  {e}" for e in errors]
+        self._set(self._detail, "\n".join(lines))
+        self.app._status(f"Haldex live: {len(readings)} value(s).")
 
     def show(self, res):
         self.tree.delete(*self.tree.get_children())

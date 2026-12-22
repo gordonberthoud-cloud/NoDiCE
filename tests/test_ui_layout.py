@@ -164,6 +164,50 @@ class Window(unittest.TestCase):
         with open(old, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
+    # -- Haldex -----------------------------------------------------------------------
+    def labels(self, button):
+        return " / ".join(e[0] for e in button.menu_entries if e)
+
+    def test_haldex_is_offered_only_where_there_is_one(self):
+        a = self.app
+        try:
+            for plat, there in (("P1", True), ("P3", False)):
+                a.platform_var.set(plat)
+                a._apply_feature_gating(); a.dtc.refresh_modules()
+                self.assertEqual("Haldex" in self.labels(a._add_btn), there)
+                self.assertEqual("Haldex" in self.labels(a.dtc._more_btn), there)
+        finally:
+            a.platform_var.set("P1"); a._apply_feature_gating(); a.dtc.refresh_modules()
+
+    def test_haldex_channels_survive_a_preset_and_an_edit(self):
+        from nodice.ui.param_dialog import ParamDialog
+        a = self.app
+        a.params = []; a._haldex_add()
+        want = [(p.name, p.addr, p.kind, p.enabled) for p in a.params]
+        self.assertEqual({k for _n, _a, k, _e in want}, {"can"})
+        path = os.path.join(self.dir, "awd" + presets.PRESET_EXT)
+        self.save_as(path)
+        a.params = []; self.load(path)
+        self.assertEqual([(p.name, p.addr, p.kind, p.enabled) for p in a.params], want)
+        dlg = ParamDialog(a, a.params[0])
+        dlg._ok()
+        self.assertEqual(dlg.result.kind, "can")
+
+    def test_haldex_channels_are_refused_over_wireless(self):
+        # The WiCAN's logger would read the frame ids as memory addresses.
+        a = self.app
+        a.params = []; a._haldex_add()
+        a.link_var.set(self.mod.WIRELESS)
+        try:
+            with mock.patch.object(a, "_wireless_logger_check") as go, \
+                    mock.patch.object(self.mod.messagebox, "showinfo") as told:
+                a._toggle_connection()
+                self.assertTrue(told.called and not go.called)
+                a.params = self.rows(); a._toggle_connection()
+                self.assertTrue(go.called)
+        finally:
+            a.link_var.set(self.mod.WIRED); a._apply_link()
+
     # -- columns ------------------------------------------------------------------------
     def test_columns_fit_headings_and_keep_your_width(self):
         import tkinter.font as tkfont

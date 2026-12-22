@@ -777,6 +777,53 @@ def clear_module_dtcs(device, pins, module, on_status=None):
             raise RuntimeError(_no_answer(label, bus)) from None
 
 
+def read_module_software(device, pins, module, on_status=None):
+    """Read one D2 module's software / part numbers (B9 F0). Read-only.
+
+    `module` is (addr, label, bus). Returns {addr, label, raw, parts, text}.
+    Same decode as the engine ECU identification."""
+    from .vehicle import decode_ecu_ident
+    on_status = on_status or (lambda m: None)
+    addr, label, bus = module
+    with D2Connection(device, pins, with_ms=(bus == "ms")) as conn:
+        chan = conn.ms if bus == "ms" else conn.can
+        if chan is None:
+            raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
+        on_status(f"Asking {label} for its software (D2 B9 F0)...")
+        try:
+            raw = d2.request.process(chan, addr, [0xB9, 0xF0], timeout_ms=1500, trim=True)
+        except RuntimeError as exc:
+            if "timeout" not in str(exc):
+                raise
+            raise RuntimeError(_no_answer(label, bus)) from None
+    parts, text = decode_ecu_ident(raw)
+    return {"addr": addr, "label": label, "raw": raw, "parts": parts, "text": text}
+
+
+def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Read the Haldex (DEM, 0x1A) live data over D2 (read-only).
+
+    Sends the known read-data-by-local-identifier requests (A6 00 <id> 01) and
+    parses each reply. The DEM is on the HS bus on P1. A request the module
+    refuses or doesn't answer is skipped and noted, not fatal. Returns
+    {readings: [(label, value, unit)], errors: [str]}. NEVER TESTED on a car."""
+    from .platforms import haldex_live
+    on_status = on_status or (lambda m: None)
+    readings, errors = [], []
+    with D2Connection(device, pins) as conn:
+        for lr in haldex_live.LIVE_READS:
+            on_status(f"Reading Haldex {lr.key.replace('_', ' ')} (A6 00 {lr.local_id:02X})...")
+            request_id, params = haldex_live.live_request(lr.local_id)
+            try:
+                payload = d2.request.process(conn.can, haldex_live.DEM, request_id, params,
+                                             timeout_ms=1000, trim=True)
+            except Exception as exc:  # noqa: BLE001 - report and carry on with the next read
+                errors.append(f"{lr.key}: {exc}")
+                continue
+            readings.extend(lr.parse(payload))
+    return {"readings": readings, "errors": errors}
+
+
 def _no_answer(label, bus):
     if bus == "ms":
         # Proven on the car (2026-12-08 Sleep test): NoDiCE's body-bus messages

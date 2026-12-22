@@ -85,6 +85,11 @@ own `.bin` by matching the surrounding code, with a confidence column. Your setu
 (parameters, plots and axes) saves as a `.nodice` preset; load one and it looks
 every label up again. Always confirm found values on the car.
 
+**Haldex (AWD)**, P1 only and **never tested on a car** — *Add → Haldex channels* in
+the Logger logs what the AWD module broadcasts, by listening only (wired adapter,
+not mixed with other parameters). *DTCs → More reads* asks it for live data and
+any module for its software numbers.
+
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
 text, freeze frame, emissions readiness, plus Volvo's D2 code list as numbers)
 and **Clear codes**. Ignition on, engine off.
