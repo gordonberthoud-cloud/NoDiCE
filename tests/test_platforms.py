@@ -15,9 +15,9 @@ class Platforms(unittest.TestCase):
         self.assertEqual(registry.BUILTIN_A2L, {"P1"})
 
     def test_capabilities_gating(self):
-        # P1 has everything, including the ME9-only checksum tables.
+        # P1 has the D2 features and the ME9-only checksum tables.
         for cap in ("read", "flash", "checksum", "logger", "obd", "d2dtc",
-                    "dimclock", "dimset", "config", "pin"):
+                    "dimclock", "dimset", "config"):
             self.assertTrue(registry.has_cap("P1", cap), cap)
         # Checksum is P1-only; D2 trouble codes are D2-platform-only.
         self.assertFalse(registry.has_cap("P2", "checksum"))
@@ -27,6 +27,21 @@ class Platforms(unittest.TestCase):
         # A UDS platform still has OBD + config, not the D2-only dashboard bits.
         self.assertTrue(registry.has_cap("P3", "obd"))
         self.assertFalse(registry.has_cap("P3", "dimclock"))
+
+    def test_pin_page_only_on_volvo_uds(self):
+        # The PIN page (brute-force the Volvo seed/key PIN) shows ONLY on the
+        # Volvo UDS platforms -- never on D2 cars (no seed/key login) and never
+        # on Ford/Haval UDS or VAG (different, unknown key maths).
+        for p in ("P1_UDS", "P2_UDS", "P3", "SPA"):
+            self.assertTrue(registry.has_cap(p, "pin"), p)
+            self.assertTrue(registry.pin_crackable(p), p)
+        for p in ("P1", "P2", "P2_250", "P80", "Ford_KWP", "Ford_UDS",
+                  "Ford_S197", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912"):
+            self.assertFalse(registry.has_cap(p, "pin"), p)
+            self.assertFalse(registry.pin_crackable(p), p)
+        # has_cap('pin') and pin_crackable() must agree for every platform.
+        for p in registry.PLATFORMS:
+            self.assertEqual(registry.has_cap(p, "pin"), registry.pin_crackable(p), p)
 
     def test_dtc_modules(self):
         mods = registry.dtc_modules("P1")
