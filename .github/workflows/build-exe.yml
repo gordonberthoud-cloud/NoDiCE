@@ -51,7 +51,7 @@ jobs:
 
       - name: Run the tests on Windows (32-bit)
         timeout-minutes: 15          # a popup that freezes must not block the queue
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -rs
 
       - name: Build the installed app (one folder, starts faster)
         run: pyinstaller --noconfirm --clean --distpath dist/folder --workpath build/folder "NoDiCE-folder.spec"

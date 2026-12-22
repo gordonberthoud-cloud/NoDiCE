@@ -85,7 +85,10 @@ if ($busy -gt 0.5) { Fail "NoDiCE is busy doing nothing" }
 
 $null = $app.CloseMainWindow()
 if (-not $app.WaitForExit(15000)) { Picture "closing"; Fail "NoDiCE didn't close" }
-$errors = Get-ChildItem "$env:LOCALAPPDATA/NoDiCE" -Recurse -Include "NoDiCE-errors.log", "NoDiCE-crash.log" `
-    -ErrorAction SilentlyContinue | Where-Object Length -gt 0
+# The crash log always gets one "started" line; anything more is a crash.
+$logs = Get-ChildItem "$env:LOCALAPPDATA/NoDiCE" -Recurse -Include "NoDiCE-errors.log", "NoDiCE-crash.log" `
+    -ErrorAction SilentlyContinue
+if (-not ($logs | Where-Object Name -eq "NoDiCE-crash.log")) { Fail "no log to check" }
+$errors = $logs | Get-Content | Where-Object { $_.Trim() -and $_ -notmatch "^--- NoDiCE v\S+ started .* ---$" }
 if ($errors) { Fail "NoDiCE wrote errors" }
 "NoDiCE updated, started, resized, sat idle and closed without an error."
