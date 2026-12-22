@@ -1080,8 +1080,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                      "that differ from the file. Experimental -- try it on a spare ECU first.",
                      text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
         self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
-                                     "itself, so a dropped connection doesn't matter. Never tried on a real ECU "
-                                     "yet: read first, then compare, then flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
+                                     "itself, so a dropped connection doesn't matter. Read and Compare always use "
+                                     "NoDiCE fast. Never tried on a real ECU yet: read first, then compare, then "
+                                     "flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")
@@ -1186,20 +1187,21 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         return self.loader_var.get() == self.LOADERS[1]
 
     def _on_loader(self):
-        """Show the choices that fit the loader (over Wireless there are none)."""
+        """Show the choices that fit the loader. Over Wireless, reading and
+        comparing always use NoDiCE's own, so there the choice is for flashing."""
         for w in (self._read_loader_row, self._flash_start_row, self._flash_loader_row, self._fast_opts,
                   self._wl_note, self._compare_btn):
             w.pack_forget()
         fast = self._fast_loader()
+        self._flash_loader_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
+        if not fast:
+            self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
         if self.wireless_on:
             self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
         else:
             self._read_loader_row.pack(fill="x", padx=14, pady=3, before=self._read_save_row)
-            self._flash_loader_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
             if fast:
                 self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
-            else:
-                self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
         if fast or self.wireless_on:
             self._compare_btn.pack(side="left", padx=(10, 0))
         if not fast or self.wireless_on:
@@ -1959,10 +1961,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 return
             if choice != PROCEED:
                 self._status("Flash cancelled."); return
-        if self.wireless_on:
-            self._wireless_flash(FLASH); return
+        if self.wireless_on and not self._wireless_ecu_ok():
+            return
         if self._fast_loader():
-            self._fast_flash(d, p, ecu, fw, compare_only=False); return
+            if self.wireless_on:
+                self._wireless_flash(FLASH)
+            else:
+                self._fast_flash(d, p, ecu, fw, compare_only=False)
+            return
         try:
             start = self._flash_start()
         except ValueError as exc:
@@ -1985,6 +1991,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     "Open the Checksum page, check this file and save a corrected copy, "
                     "then flash the corrected copy."))
             self._status("Flash not started -- checksums."); return
+        if self.wireless_on and not plan["me9"]:
+            messagebox.showinfo("Not over Wireless", parent=self, message=(
+                "Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader. Clear the bootloader file "
+                "under Advanced, or pick Wired on the Connection page."))
+            self._status("Flash not started -- see the message."); return
         backup = None
         regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
         warn = ("\n\nThe bootloader ERASES these areas first. If the flash stops part-way, "
@@ -2002,8 +2013,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                    + (f" ({cs['unchecked']} over unread areas not checked; flashing doesn't touch those)"
                       if cs['unchecked'] else "") + "\n" if cs else "")
                 + f"{warn}"
-                "\n\nNot yet tested on your car. Proceed?")):
+                + (self.WIRELESS_FLASH_TEXT if self.wireless_on else "\n\nNot yet tested on your car. Proceed?"))):
             self._status("Flash cancelled."); return
+        if self.wireless_on:
+            self._wireless_stock_flash(plan); return
         def work():
             inc = self._cb_progress(plan["bytes"])
             operations.last_traffic_log = None
@@ -2096,7 +2109,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         from .vbatt_dialog import ZONE_COLORS, fmt
         self._vbatt_btn.configure(text=f"\U0001f50b  {fmt(volts) if volts is not None else '-- V'}",
                                   text_color=ZONE_COLORS[z])
-        if self._vbatt_dialog is not None:
+        # Over Wireless the popup shows the WiCAN's reading; there's no other then.
+        if self._vbatt_dialog is not None and (volts is not None or not self.wireless_on):
             self._vbatt_dialog.update_voltage(volts)
         low = volts is not None and volts < vbatt.LOW
         if (low and self.busy and self._job_kind in ("read", "flash") and not self._vbatt_ignored

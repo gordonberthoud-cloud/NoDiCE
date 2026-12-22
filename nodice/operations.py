@@ -1635,7 +1635,7 @@ def start_choices(ecu_addr, sbl_path=None):
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
     """Check a flash before anything touches the car.
 
-    Returns {"bytes", "regions", "me9", "checksum"} ("checksum" is the
+    Returns {"bytes", "regions", "me9", "checksum", "chunks", "sbl"} ("checksum" is the
     checksums.check() report for a P1 ME9.0 .bin, else None); raises ValueError in plain English
     if the file can't be flashed with this bootloader.
     """
@@ -1646,7 +1646,7 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
         chunks = _me9_plan(firmware_path, base_address, start)
     else:
         chunks = _generic_plan(firmware_path, base_address, start)
-    plan = {"bytes": sum(len(d) for _, d in chunks),
+    plan = {"chunks": chunks, "sbl": sbl, "bytes": sum(len(d) for _, d in chunks),
             "regions": [(a, a + len(d)) for a, d in chunks],
             "me9": me9, "checksum": None, "start": start,
             # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.

@@ -273,7 +273,7 @@ class WirelessMixin:
         fw = self.flash_fw.get().strip()
         if not fw:
             self._status("Choose a firmware file (Flash tab)."); return
-        if not self._wireless_ecu_ok():
+        if mode == COMPARE and not self._wireless_ecu_ok():
             return
         try:
             image = fast_ops.load_full_image(fw)
@@ -282,7 +282,24 @@ class WirelessMixin:
             self._status("Not started -- see the message."); return
         if mode == FLASH and not (self._checksums_ok(image) and self._confirm_wireless_flash(fw)):
             return
+        self._wireless_job(mode, image)
 
+    WIRELESS_FLASH_TEXT = (
+        "\n\nNoDiCE sends the file to the WiCAN's memory card, and the WiCAN does the rest by itself."
+        "\n\nFlashing through a WiCAN has never been tried on a real ECU, so use a SPARE ECU the first time."
+        "\n\nStart?")
+
+    def _wireless_stock_flash(self, plan):
+        """Flash with Volvo's loader. `plan` is operations.flash_plan()'s, checked and confirmed."""
+        try:
+            job = wican.build_stock_job(plan["chunks"], plan["sbl"].chunks,
+                                        plan["start"] or p1.ME9_ERASE_ALL)
+        except ValueError as exc:
+            messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
+            self._status("Not started -- see the message."); return
+        self._wireless_job(FLASH, None, job)
+
+    def _wireless_job(self, mode, image, job=None):
         progress = self._wireless_progress()
 
         def work(client, in_car):
@@ -293,7 +310,7 @@ class WirelessMixin:
                 run, what = st.get("run"), "The WiCAN's job"
             else:
                 what = "Flash" if mode == FLASH else "Compare"
-                if not client.send_job(image, say, progress, stop) or stop():
+                if not client.send_job(image, say, progress, stop, job) or stop():
                     say("Stopped. Nothing was started."); return
                 say("Starting the WiCAN's script")
                 run = client.start(mode, in_car)

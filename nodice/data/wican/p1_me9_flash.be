@@ -2,7 +2,8 @@
 #
 # Runs on the WiCAN Pro (firmware 6.0.0-beta.17 or newer), started as an async
 # run. The job file comes from nodice/wican.py, which also documents its
-# layout; the ECU side is NoDiCE's fast loader (firmware/fastloader).
+# layout. The ECU side is NoDiCE's fast loader (firmware/fastloader), or
+# Volvo's own when the job brings that one: see "Volvo's loader" below.
 #
 # Parameters:
 #   job     the job file without its part number, "/sd/....": the WiCAN takes
@@ -18,7 +19,7 @@
 #   gap_us  least time between frames (default 0)
 #
 # If a flash fails or the WiCAN restarts, leave the ECU powered and start the
-# same job again: blocks that are already right are skipped. The markers that
+# same job again. With the fast loader, blocks that are already right are skipped. The markers that
 # tell the ECU its software is complete are erased first and written last, so
 # until then an ECU that loses power waits in its own bootloader.
 #
@@ -92,6 +93,9 @@ def read_file(off, n)
   return out
 end
 
+# Does the job bring Volvo's loader?
+def stock(man) return man.find('stock') == true end
+
 def load_job()
   var first = job != nil ? flash_file_size(job + '.0') : nil
   if first == nil fail('there is no job file') end
@@ -138,6 +142,13 @@ def load_job()
     end
     for w: blk[3]
       if w[0] < lo || w[0] + w[1] > hi fail('this script does not know that job file') end
+    end
+  end
+  if stock(man)
+    for w: man['writes']
+      if w[0] < 0x20000 || w[0] + w[1] > FLASH_END || (w[0] < 0xA0000 && w[0] + w[1] > 0x90000)
+        fail(f"the job wants to write the boot area ({hex(w[0])}): refused")
+      end
     end
   end
   data_at = 20 + mlen
@@ -357,10 +368,24 @@ def enter(man)
     while d != nil && d[1] != 0xC6 && !(d[1] == R_ERROR && (d[3] == E_STATE || d[3] == E_UNKNOWN))
       d = answer(3000)
     end
-    if d != nil
+    if d != nil && d[1] != 0xC6 && stock(man)
+      # NoDiCE's loader from an earlier try. Only a restart gets it out of the
+      # way: the wake-up message does that.
+      flash_log('another loader is still running: restarting the ECU')
+      tx(bytes('FFC8000000000000'))
+      sleep_ms(1000)
+      for n: 1..200
+        tx(bytes('FF86000000000000'))
+        sleep_ms(5)
+      end
+    elif d != nil
       if d[1] == 0xC6
         flash_phase('send the loader')
         upload(man['loader'])
+        if stock(man)
+          ecu_id = heard
+          return
+        end
       else
         flash_log('the loader is still running from an earlier try')
       end
@@ -559,6 +584,118 @@ def flash(man, rest, markers)
   flash_log(f"done: every block matches the file ({resends} pieces sent again)")
 end
 
+# ---- Volvo's loader --------------------------------------------------------
+
+# The same steps as the wired tool (nodice/protocols/d2/bootloader.py), which
+# come from the loader's own code. It erases everything first, gives no answer
+# to what it writes, and never says that erasing or writing went wrong: the
+# sums at the end are the only proof. When its buffer (32 frames) is nearly
+# full it says A9 01, and A9 00 when we may go on.
+
+def stock_erase(addr)
+  set_address(addr)
+  tx(command(0xF8))
+  var begin = millis(), heard_at = begin
+  while millis() - heard_at < 60000 && millis() - begin < 600000
+    var d = answer(1000)
+    if d == nil || d[1] != 0xF9 continue end
+    if d[2] == 0x02 fail(f"the bootloader refused to erase at {hex(addr)}. Nothing was erased or written") end
+    if d[2] == 0x00 return end
+    heard_at = millis()             # F9 01: still erasing
+  end
+  fail('erasing did not finish. Keep the ECU powered and flash again')
+end
+
+# Sending drops what was received before it, so this looks before every frame.
+def stock_wait()
+  var f = next_frame(0), busy = 0
+  while true
+    if f == nil
+      if busy == 0 || millis() - busy >= 5000 return end
+    else
+      var d = f[1]
+      if size(d) >= 3 && d[0] == 0x7A && d[1] == 0xA9
+        if d[2] == 0x02 fail('the bootloader refused to write: the flash is not erased. Flash again') end
+        if d[2] == 0x01 busy = millis() end
+        if d[2] == 0x00 return end
+      end
+    end
+    f = next_frame(busy == 0 ? 0 : 1000)
+  end
+end
+
+# `data` to `addr`. If a frame doesn't go out, nothing after it does either, so
+# the same bytes can simply be sent once more from the start.
+def stock_piece(addr, data, set_first)
+  var n = size(data), f = bytes('7AAE000000000000')
+  for attempt: 1..3
+    try
+      if set_first || attempt > 1 set_address(addr) end
+      var i = 0
+      while i < n
+        var k = n - i
+        if k >= 6
+          f.setbytes(2, data, i, 6)
+          k = 6
+        else
+          f = bytes('7A')
+          f.add(0xA8 + k, 1)
+          f .. data[i .. n - 1]
+          f.resize(8)
+        end
+        stock_wait()
+        tx(f)
+        i += k
+      end
+      return
+    except 'flash_error' as e, m
+      flash_log(f"sending failed: {m}")
+      resends += 1
+      sleep_ms(200)
+    end
+  end
+  fail('the ECU does not take the data any more. Keep it powered and flash again')
+end
+
+def flash_stock(man)
+  for w: man['writes'] total_bytes += w[1] end
+  flash_commit('NoDiCE P1 ME9.0')
+  committed = true
+  flash_state('loader')
+  flash_phase('erase')
+  stock_erase(man['erase'])
+  flash_phase('write')
+  for w: man['writes']
+    var at = 0
+    while at < w[1]
+      check_stop()
+      var n = w[1] - at > 4092 ? 4092 : w[1] - at        # whole frames and whole flash words
+      stock_piece(w[0] + at, read_file(data_at + w[2] + at, n), at == 0)
+      at += n
+      done_bytes += n
+      flash_progress(done_bytes, total_bytes)
+      gc.collect()
+    end
+    stock_wait()
+  end
+  flash_phase('verify')
+  for v: man['verify']
+    var d = nil
+    for i: 1..2
+      set_address(v[0])
+      tx(command(0xB4, v[1]))
+      d = answer(20000)
+      while d != nil && d[1] != 0xB1 d = answer(20000) end
+      if d != nil break end
+    end
+    if d == nil || d[2] != v[2]
+      fail(f"{hex(v[0])}-{hex(v[1] - 1)} does not match the file. Keep the ECU powered and flash again")
+    end
+  end
+  flash_state('untouched')      # the closest word for "has its own software"
+  flash_log('done: written and verified')
+end
+
 # ---- reading ---------------------------------------------------------------
 
 # Leave the loader's read mode. It says so once it has sent everything it had.
@@ -656,6 +793,12 @@ def main()
       asleep = false
       flash_log(f"the ECU has been read ({resends} pieces asked for again)")
       flash_phase('done')
+      return
+    end
+    if stock(man)
+      if mode != 'flash' fail('this job can only flash') end
+      flash_stock(man)
+      flash_phase('written')
       return
     end
     var p = plan(man)

@@ -6,8 +6,8 @@ all the thinking beforehand: this module turns a 2 MB image into one job file
 that holds every CAN frame ready to send, and data/wican/p1_me9_flash.be (the
 script) sends them, checks the ECU's answers and resends what got lost.
 
-The ECU side is NoDiCE's own fast loader (see fastloader.py); its 4 KB blocks
-with a CRC and an answer each are what makes this workable.
+The ECU side is NoDiCE's own fast loader (see fastloader.py) or Volvo's, as
+picked on the Flasher page.
 
 Never put in a job: the boot area (0x000000-0x01FFFF) and the 0x090000 block.
 Before a flash the script stops when it finds itself in a car, unless it was
@@ -32,6 +32,13 @@ Manifest:
     bytes          data bytes if every block had to be written
 Offsets count from the first frame.
 
+With Volvo's own loader (build_stock_job) there are no blocks and no
+loader_version, but:
+    stock          true
+    erase          the address to erase at
+    writes         [[addr, length, offset], ...] what has to be written, as plain data
+    verify         [[lo, hi, checksum8], ...] every 64 KB that was erased
+
 The WiCAN takes files of 2 MB at most and a full job can be a little more, so
 the job goes onto the card in parts (see job_parts). Small parts also mean
 that a connection that drops only costs the part it was sending.
@@ -45,7 +52,7 @@ import array
 
 from . import fastloader as fl
 from .fast_ops import candidate_blocks
-from .protocols.d2.bootloader import checksum8
+from .protocols.d2.bootloader import ME9_VERIFY_STEP, checksum8, nonblank_segments
 
 MAGIC = b"NWJ1"
 HEADER = 20
@@ -114,20 +121,44 @@ def build_job(image, loader=None):
     return _pack(loader, frames, blocks, total)
 
 
+def build_stock_job(chunks, loader, erase_at):
+    """The job file that flashes with Volvo's loader, the way the wired tool does.
+
+    `chunks` is operations.flash_plan()'s [(address, data)], `loader` the
+    loader's [(address, data)]; everything has been checked by then."""
+    if len(loader) != 1:
+        raise ValueError("Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader.")
+    (at, code), = loader
+    data = bytearray(_loader_frames(code))
+    writes, verify = [], []
+    for lo, new in chunks:
+        for a, b in nonblank_segments(lo, new):
+            writes.append([lo + a, b - a, len(data)])
+            data += new[a:b] + bytes(-(b - a) % 4)
+        for pos in range(0, len(new), ME9_VERIFY_STEP):
+            piece = new[pos:pos + ME9_VERIFY_STEP]
+            verify.append([lo + pos, lo + pos + len(piece), checksum8(piece)])
+    if not writes:
+        raise ValueError("That file is blank (all 0xFF) everywhere NoDiCE writes.")
+    return _pack(code, data, [], sum(w[1] for w in writes),
+                 at=at, stock=True, erase=erase_at, writes=writes, verify=verify)
+
+
 def build_read_job(loader=None):
     """The job file for reading: it only brings the loader."""
     loader = fl.load_image() if loader is None else bytes(loader)
     return _pack(loader, _loader_frames(loader), [], 0)
 
 
-def _pack(loader, frames, blocks, total):
+def _pack(loader, frames, blocks, total, at=fl.LOADER_ADDRESS, **more):
     manifest = json.dumps({
         "v": 1,
-        "loader": [fl.LOADER_ADDRESS, fl.LOADER_ADDRESS + len(loader), checksum8(loader),
+        "loader": [at, at + len(loader), checksum8(loader),
                    (len(loader) + 5) // 6, 0],
         "loader_version": LOADER_VERSION,
         "blocks": blocks,
         "bytes": total,
+        **more,
     }, separators=(",", ":")).encode("ascii")
     manifest += b" " * (-len(manifest) % 4)
     body = manifest + bytes(frames)
