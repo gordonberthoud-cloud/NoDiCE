@@ -16,7 +16,7 @@ import os
 from . import logging_params
 from .logging_params import A2L_FIELDS, LogParameter
 
-PRESET_EXT = ".logsetup"             # the file ending: change it here only
+PRESET_EXT = ".nodice"                # the file ending: change it here only
 PRESET_LABEL = "NoDiCE log setup"    # what the file dialogs call it
 FORMAT = "nodice-log-setup"
 VERSION = 1

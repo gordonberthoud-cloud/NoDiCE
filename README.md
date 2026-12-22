@@ -82,7 +82,7 @@ with rolling min/max, CSV recording (Start/Stop/Save), a search bar, and up to
 4 scrolling **Graphs** with Y1/Y2 axes. **Add from A2L…** imports labels from a
 built-in A2L (Ford Focus RS ME9.0C, 13,101 labels) and finds each one in your
 own `.bin` by matching the surrounding code, with a confidence column. Your setup
-(parameters, plots and axes) saves as a `.logsetup` preset; load one and it looks
+(parameters, plots and axes) saves as a `.nodice` preset; load one and it looks
 every label up again. Always confirm found values on the car.
 
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
