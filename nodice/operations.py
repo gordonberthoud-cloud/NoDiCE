@@ -1757,6 +1757,21 @@ def start_choices(ecu_addr, sbl_path=None):
     return [("From the file (each block's own start)", None)]
 
 
+def me9_read_loader(ecu_addr, regions, sbl_path=None):
+    """Volvo's P1 ME9.0 loader as [(address, data)], for a read over Wireless.
+    ValueError in plain English when it can't read these regions."""
+    path = resolve_sbl(ecu_addr, sbl_path)
+    sbl = load_firmware(path) if path else None
+    if not _is_me9_sbl(sbl):
+        raise ValueError("Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader. Clear the "
+                         "bootloader file under Advanced, or pick Wired on the Connection page.")
+    for lo, hi in regions:
+        problem = p1.me9_sbl_range_problem(lo, hi - lo)
+        if problem:
+            raise ValueError(problem)
+    return sbl.chunks
+
+
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
     """Check a flash before anything touches the car.
 

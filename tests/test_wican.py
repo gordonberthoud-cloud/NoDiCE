@@ -188,6 +188,29 @@ class ScriptTest(unittest.TestCase):
         self.assertTrue(self.flash(w), w.log)
         self.assertEqual(ecu.flash(), changed(0x40010, old=SMALL_OLD))
 
+    def test_boot_area_when_the_user_allows_it(self):
+        new = changed(0x100, 0x90100, 0x40010, old=SMALL_OLD)
+        ecu = self.ecu()
+        car = Car(ecu)
+        w = PretendWican(ecu, wican.build_job(new, allow_boot=True))
+        w.may_unlock = True
+        self.assertTrue(self.flash(w, "car"), w.log)
+        self.assertEqual(ecu.flash(), new)
+        self.assertAwake(car, w)
+        self.assertEqual(sum(d[:2] == b"\x7A\x3B" for d in w.sent), 1)
+
+    def test_boot_area_stays_locked_when_it_is_the_same(self):
+        ecu = self.ecu()
+        w = PretendWican(ecu, wican.build_job(changed(0x40010, old=SMALL_OLD), allow_boot=True))
+        self.assertTrue(self.flash(w), w.log)           # the pretend WiCAN minds an unlock
+        self.assertEqual(ecu.flash(), changed(0x40010, old=SMALL_OLD))
+
+    def test_file_with_a_blank_boot_area(self):
+        blank = b"\xFF" * 0x20000 + SMALL_NEW[0x20000:]
+        ecu = self.ecu()
+        w = PretendWican(ecu, wican.build_job(blank, allow_boot=True))
+        self.refused(w, ecu, "blank in the boot area")
+
     # ---- refusals, before anything is touched --------------------------------
 
     def refused(self, w, ecu, text, **params):
@@ -270,6 +293,58 @@ class ScriptTest(unittest.TestCase):
         self.assertAwake(car, w)
 
     # ---- Volvo's loader ------------------------------------------------------
+
+    def read_stock(self, ecu, regions, **params):
+        self.addCleanup(ecu.close)
+        w = PretendWican(ecu, wican.build_read_job(stock=STOCK.chunks))
+        ok = w.run(**dict({"mode": "read", "regions": regions, "out": "/sd/read"}, **params))
+        said = [line.split()[1:] for line in w.log if line.startswith("#part ")]
+        first = params.get("first", 0)
+        parts = [w.sd[f"/sd/read.{first + i}"] for i in range(len(said))]
+        sums = ["%08X%08X" % wican.word_sums(p + bytes(-len(p) % 4)) for p in parts]
+        self.assertEqual([[str(first + i), s] for i, s in enumerate(sums)], said)
+        return w, ok, parts
+
+    # Every awkward neighbour: 0x00 and 0xFF alone, in runs, first and last.
+    AWKWARD = bytes([0, 0, 0xFF, 0xFF, 0, 1, 0xFF, 0, 0, 0xFE, 1, 0, 0xFF, 1, 0x80, 0x7F, 0, 0, 0xFF])
+
+    def test_read_with_volvos_loader(self):
+        mem = bytearray(TINY_OLD)
+        mem[0x20000:0x20000 + 19] = mem[0x20FED:0x21000] = self.AWKWARD
+        ecu = StockEcu(bytes(mem))
+        car = Car(ecu)
+        w, ok, parts = self.read_stock(ecu, [[0x20000, 0x21203], [0x1FFFFF, 0x200000]])
+        self.assertTrue(ok, w.log)
+        self.assertEqual(parts, [bytes(mem[0x20000:0x21203]), bytes(mem[0x1FFFFF:])])
+        self.assertEqual(w.progress, (0x1204, 0x1204))
+        self.assertIn("(0 pieces", w.log[-1])
+        self.assertFalse(w.committed)
+        self.assertAwake(car, w)
+        self.assertEqual((ecu.flash(), ecu.resets), (bytes(mem), 1))
+        # Not one question for each byte more than it takes: the wired tool's trick works here too.
+        self.assertLess(sum(d[1] == 0xB4 for d in w.sent if d[0] == 0x7A), 1.4 * 0x1204)
+
+    def test_read_with_volvos_loader_and_lost_frames(self):
+        ecu, rnd = StockEcu(TINY_OLD), random.Random(5)
+        self.addCleanup(ecu.close)
+        w = PretendWican(ecu, wican.build_read_job(stock=STOCK.chunks))
+        w.on_reply = lambda d: "lose" if d[1] == 0xB1 and w.phases[-1] == "read" and rnd.random() < 1e-4 else None
+        w.on_send = lambda d: "lose" if d[1] == 0x9C and w.phases[-1] == "read" and rnd.random() < 2e-3 else None
+        ok = w.run(mode="read", regions=[[0x20000, 0x23000]], out="/sd/read")
+        self.assertTrue(ok, w.log)
+        self.assertEqual(w.sd["/sd/read.0"], TINY_OLD[0x20000:0x23000])
+        self.assertNotIn("(0 pieces", w.log[-1])
+
+    def test_read_that_takes_too_long_for_one_run(self):
+        regions = [[0x20000, 0x20100], [0x40000, 0x40100]]
+        w, ok, parts = self.read_stock(StockEcu(TINY_OLD), regions, max_ms=0)
+        self.assertTrue(ok, w.log)
+        self.assertEqual(len(parts), 1)
+        self.assertIn("#more", w.log)
+        w, ok, parts = self.read_stock(StockEcu(TINY_OLD), regions[1:], first=1, max_ms=0)
+        self.assertTrue(ok, w.log)
+        self.assertEqual(parts, [TINY_OLD[0x40000:0x40100]])
+        self.assertNotIn("#more", w.log)
 
     def stock(self, start=0x20000, new=TINY_NEW, old=TINY_OLD):
         ecu = StockEcu(old)

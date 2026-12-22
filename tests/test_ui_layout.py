@@ -360,6 +360,27 @@ class Window(unittest.TestCase):
         self.assertIn("will be corrected", self.wireless_flash(bytes(d), self.mod.FLASH)[1])
         self.assertIsNone(self.wireless_flash(b"\xFF" * checksums.IMAGE_SIZE, self.mod.FLASH)[0])
 
+    def test_wireless_boot_area_is_for_one_flash_and_corrected_too(self):
+        from nodice import wican
+        d = bytearray(make_image()); d[0x1D5766] ^= 0x40
+        fixed = checksums.correct(bytes(d))
+        a, jobs = self.app, []
+        a.loader_var.set(a.LOADERS[1]); a.link_var.set(self.mod.WIRELESS); a._apply_link()
+        try:
+            self.assertTrue(a._boot_box.winfo_manager() and a._compare_btn.winfo_manager())
+            with mock.patch.object(a, "_wireless_job", lambda _mode, image, job=None, _f=(): jobs.append((image, job))):
+                a.allow_boot_var.set(True)
+                _sent, question = self.wireless_flash(bytes(d), self.mod.FLASH)
+                self.assertIn("ALLOWED", question)
+                self.assertFalse(a.allow_boot_var.get())
+                _sent, question = self.wireless_flash(bytes(d), self.mod.FLASH)
+                self.assertIn("never touched", question)
+            self.assertEqual(jobs, [(fixed, wican.build_job(fixed, allow_boot=True)), (fixed, None)])
+            a.loader_var.set(a.LOADERS[0]); a._on_loader()
+            self.assertFalse(a._boot_box.winfo_manager() or a._compare_btn.winfo_manager())
+        finally:
+            a.loader_var.set(a.LOADERS[0]); a.link_var.set(self.mod.WIRED); a._apply_link()
+
     def test_wireless_stock_flash_sends_the_corrected_copy(self):
         from nodice import operations, wican
         a, mod = self.app, self.mod
