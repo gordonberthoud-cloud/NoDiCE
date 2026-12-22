@@ -22,7 +22,7 @@ the app but are **not tested on a real car** — see [Platforms](#platforms) and
 
 **To update:** click **Check for Updates** in the app (Settings page). It
 downloads the newer installer, which replaces NoDiCE and restarts it. Your
-logs, CSVs and `.ecu` files are never touched.
+logs, CSVs and presets are never touched.
 
 The exe is **32-bit on purpose** — J2534 adapter drivers (including the
 MongoosePro's) are 32-bit, and a 64-bit program can't load them.
@@ -57,35 +57,40 @@ follows the platform.
 
 ## Features
 
-**Connection** — adapter (or WiCAN), CAN pins, target ECU, platform, baud rate.
-**Detect Adapter** confirms the adapter; **Identify** reads the VIN, model,
+**Connection** — the adapter (or WiCAN) and the car: platform and target ECU.
+CAN pins, baud rate and the adapter timing test are under Advanced.
+**Detect adapter** and **Test connection** check the link; **Identify car** reads the VIN, model,
 engine, ECU part numbers and platform (read-only, with optional
 auto-select-platform).
 
 **Flasher** — Read and Flash side by side:
 - **Read (backup):** whole flash (2 MB), maps only, or a custom range. Safe.
-- **Flash:** pick a 2 MB `.bin`; its checksums are shown and a P1 ME9.0 file
-  with wrong checksums is refused. Start address `0x020000` (whole program) or
+- **Flash:** pick a 2 MB `.bin`; a P1 ME9.0 file with wrong checksums is
+  corrected on the way to the car (your file is never changed), and a file that
+  can't be corrected is refused. Start address `0x020000` (whole program) or
   `0x1E0000` (that 64 KB block). Writes, respects the bootloader's busy signal,
   verifies by checksum, and always wakes the buses afterward. The loading bar
   shows the address being written as it goes.
 - **Loaders:** the stock Volvo bootloader, or NoDiCE's own **fast loader**
   (reads all 2 MB, then rewrites only the blocks that differ). Fast **read** is
   proven on a real ME9; fast **write** is experimental — try it on a spare ECU.
-
-**Checksum** — open a 2 MB P1 ME9.0 `.bin`, verify the code and calibration
-checksum tables, and save a corrected copy. File only; nothing is sent to the car.
+- **Advanced → Checksums:** see which blocks of a 2 MB P1 ME9.0 `.bin` are wrong
+  and save a corrected copy. File only; nothing is sent to the car.
 
 **Logger** — the full logger: a parameters table (every column), live values
 with rolling min/max, CSV recording (Start/Stop/Save), a search bar, and up to
 4 scrolling **Graphs** with Y1/Y2 axes. **Add from A2L…** imports labels from a
 built-in A2L (Ford Focus RS ME9.0C, 13,101 labels) and finds each one in your
-own `.bin` by matching the surrounding code, with a confidence column. Load a
-`.ecu` and it looks every label up again. Always confirm found values on the car.
+own `.bin` by matching the surrounding code, with a confidence column. Your setup
+(parameters, plots and axes) saves as a `.logsetup` preset; load one and it looks
+every label up again. Always confirm found values on the car.
 
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
 text, freeze frame, emissions readiness, plus Volvo's D2 code list as numbers)
 and **Clear codes**. Ignition on, engine off.
+
+**Dash and buses** — set the clock to PC time, wake the buses, find and listen to
+the body bus.
 
 **CAN bus** — watch every frame (running list or one row per ID with count and
 period), filter, pause, save to CSV, and build and send frames.
@@ -104,10 +109,10 @@ and CAN traffic logs. Your adapter, pins and ECU are remembered between sessions
 
 ## Safety
 
-- Reading, logging, identifying, waking, testing and the Checksum/Convert pages
+- Reading, logging, identifying, waking, testing, the checksum check and the Convert page
   are **read-only / listen-only** on the car side — they can't harm an ECU.
 - **Flash** is the only action that writes. It checks the file, asks before
-  doing anything, and refuses a P1 ME9.0 file whose checksums are wrong. If a
+  doing anything, and never writes a P1 ME9.0 file whose checksums it can't put right. If a
   flash stops part-way the boot area is untouched, so you can simply try again.
 - The battery voltage the adapter sees is shown at the bottom of the sidebar;
   starting a read/flash below 11.2 V prompts you to connect a charger, and a

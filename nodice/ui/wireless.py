@@ -10,7 +10,7 @@ import threading
 
 import customtkinter as ctk
 
-from .. import checksums, fast_ops, operations, wican, wican_link
+from .. import checksums, fast_ops, wican, wican_link
 from ..platforms import registry as platforms
 from . import dialogs as messagebox
 
@@ -57,11 +57,11 @@ class WirelessMixin:
     def _apply_link(self):
         """Show what fits the picked connection, on both pages."""
         on = self.wireless_on
-        self._dev_label.configure(text="Wireless adapter:" if on else "J2534 adapter:")
+        self._dev_label.configure(text="WiCAN" if on else "Adapter")
         for show, widgets in ((not on, [self._dev_om] + self._wired_rows), (on, [self._wl_om])):
             for w in widgets:
                 w.grid() if show else w.grid_remove()
-        self._refresh_btn.configure(text="\U0001f50e Search" if on else "\U0001f504 Refresh",
+        self._refresh_btn.configure(text="Search" if on else "Refresh",
                                     command=self._find_wireless if on else self._refresh_devices)
         self._show_wireless_list()
         for b in self._wired_btns:
@@ -118,7 +118,7 @@ class WirelessMixin:
         If it wants its password or other settings, ask, then run it again."""
         adapter = self.selected_wireless()
         if adapter is None:
-            self._status("No wireless adapter selected (Connection tab → Search)."); return
+            self._status("No wireless adapter selected (Connection page → Search)."); return
         password = password or self._wl_passwords.get(adapter)
 
         def again(**kw):
@@ -197,7 +197,7 @@ class WirelessMixin:
         """Flash the file, or just compare, through the WiCAN."""
         fw = self.flash_fw.get().strip()
         if not fw:
-            self._status("Choose a firmware file (Flash tab)."); return
+            self._status("Choose a firmware file (Flasher page)."); return
         if self.selected_platform() != platforms.DEFAULT or self.selected_ecu() != wican.ECU_ADDR:
             messagebox.showinfo("Not over Wireless", parent=self, message=(
                 f"Over Wireless, NoDiCE only works with the engine ECU (0x{wican.ECU_ADDR:02X}) of the "
@@ -208,8 +208,20 @@ class WirelessMixin:
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
             self._status("Not started -- see the message."); return
-        if mode == FLASH and not (self._checksums_ok(image) and self._confirm_wireless_flash(fw)):
-            return
+        fixed = []
+        if mode == FLASH:
+            got = self._fix_checksums(image, fast_ops.NORMAL_AREA)
+            if got is None:
+                return
+            image, fixed = got
+            if not self._confirm_wireless_flash(fw, fixed):
+                return
+        else:
+            # Compare with what a flash would write: the corrected version, if it can be made.
+            try:
+                image, fixed = checksums.correct_for_flash(image, fast_ops.NORMAL_AREA)
+            except ValueError:
+                pass
 
         def progress(done, total):
             self._post("progress_max", total)
@@ -223,6 +235,10 @@ class WirelessMixin:
                 run, what = st.get("run"), "The WiCAN's job"
             else:
                 what = "Flash" if mode == FLASH else "Compare"
+                if mode == FLASH:
+                    self._post_fixed(fixed)
+                elif fixed:
+                    say(f"{len(fixed)} checksum block(s) in this file are wrong: comparing with the corrected version")
                 if not client.send_job(image, say, progress, stop) or stop():
                     say("Stopped. Nothing was started."); return
                 say("Starting the WiCAN's script")
@@ -233,20 +249,10 @@ class WirelessMixin:
             say(f"{what} finished.")
         self._wireless_run(work, "flasher")
 
-    def _checksums_ok(self, image):
-        cs = checksums.check(image)
-        if cs["ok"]:
-            return True
-        messagebox.showwarning("Checksums", parent=self, message=(
-            (cs["problem"] or "Some checksum blocks in this file are wrong, so the car would not start.")
-            + "\n\nOpen the Checksum page, check this file and save a corrected copy, then flash that."))
-        self._status("Flash not started -- checksums.")
-        return False
-
-    def _confirm_wireless_flash(self, fw):
+    def _confirm_wireless_flash(self, fw, fixed=()):
         if messagebox.askyesno("Is this ECU on the bench?", parent=self, icon="warning", default="no", message=(
                 f"This WRITES to ECU 0x{wican.ECU_ADDR:02X} through {self.wireless_var.get()}.\n\n"
-                f"File: {os.path.basename(fw)}\n\n"
+                f"File: {os.path.basename(fw)}\n" + self._fixed_text(fixed) + "\n"
                 "NoDiCE sends the file to the WiCAN's memory card. The WiCAN then compares every flash block and "
                 "rewrites the ones that differ, by itself. The boot area is never touched.\n\n"
                 "If it stops part-way, keep the ECU powered and flash again.\n\n"

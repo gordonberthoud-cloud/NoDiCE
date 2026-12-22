@@ -18,6 +18,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from . import placement, theme
 from .theme import PLOT_COLORS, TREE_BG
+from .treeutil import fit_column
 
 
 class _DebouncedCanvas(FigureCanvasTkAgg):
@@ -74,6 +75,7 @@ class LivePlotSlot(ctk.CTkFrame):
                                     ("value", "Value", 70, "e")):
             self._list.heading(col, text=hdr)
             self._list.column(col, width=w, minwidth=30, stretch=(col == "name"), anchor=anchor)
+        fit_column(self._list, "axis", least=38)       # its heading was cut off
         sb = ttk.Scrollbar(box, orient="vertical", command=self._list.yview,
                            style="Volvo.Vertical.TScrollbar")
         self._list.configure(yscrollcommand=sb.set)
@@ -233,7 +235,7 @@ class LivePlotSlot(ctk.CTkFrame):
         self._ylim[which] = rng
         self.redraw()
 
-    # -- save / restore (for the .ecu sidecar) --------------------------------
+    # -- save / restore (in a preset) --------------------------------
     def get_config(self):
         """The plot's saved state: which parameters are on which axis, and any
         manual Y1/Y2 ranges. Off parameters are left out."""
@@ -247,6 +249,8 @@ class LivePlotSlot(ctk.CTkFrame):
         axis choices survive the list rebuild (sync keeps them for parameters
         that are still enabled)."""
         cfg = cfg or {}
+        self.axis_map.clear()            # nothing left over from the last preset
+        self._color_of.clear()
         for name, axis in (cfg.get("axes") or {}).items():
             if axis in ("Y1", "Y2"):
                 self.axis_map[name] = axis

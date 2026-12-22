@@ -6,6 +6,8 @@ import customtkinter as ctk
 
 from .. import units
 from ..calc import CalcError, evaluate, fmt
+from . import theme
+from .widgets import heading
 
 _NOTES = {
     "Lambda / AFR": f"AFR is for petrol: lambda 1 = {units.STOICH_PETROL} AFR.",
@@ -24,10 +26,8 @@ class ConvertPage(ctk.CTkFrame):
         self.app = app
         self._ans = 0.0
 
-        ctk.CTkLabel(self, text="Convert", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(self, text="Change units and do quick sums. To show a Logger value in another unit, "
-                                "right-click it on the Logger (or use Units ▾ there).",
-                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=18)
+        heading(self, "Convert", "Change units and do quick sums. To show a Logger value in another unit, "
+                                 "right-click it on the Logger (or use Units ▾ there).")
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=12, pady=10)
@@ -38,17 +38,17 @@ class ConvertPage(ctk.CTkFrame):
 
     # -- unit converter ---------------------------------------------------------
     def _build_converter(self, parent):
-        card = ctk.CTkFrame(parent, corner_radius=10)
+        card = ctk.CTkFrame(parent, corner_radius=10, fg_color=theme.CARD)
         ctk.CTkLabel(card, text="Units", font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(12, 6))
 
         row = ctk.CTkFrame(card, fg_color="transparent"); row.pack(fill="x", padx=14)
-        ctk.CTkLabel(row, text="What:", width=60, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="What", width=60, anchor="w").pack(side="left")
         self._group = tk.StringVar(value="Time")
         ctk.CTkOptionMenu(row, variable=self._group, values=list(units.GROUPS),
                           width=200, command=lambda _v: self._group_changed()).pack(side="left")
 
         row = ctk.CTkFrame(card, fg_color="transparent"); row.pack(fill="x", padx=14, pady=(8, 0))
-        ctk.CTkLabel(row, text="Value:", width=60, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="Value", width=60, anchor="w").pack(side="left")
         self._value = tk.StringVar(value="1")
         ent = ctk.CTkEntry(row, textvariable=self._value, width=140)
         ent.pack(side="left")
@@ -91,13 +91,12 @@ class ConvertPage(ctk.CTkFrame):
             ctk.CTkLabel(line, text=text, anchor="e", width=170,
                          font=ctk.CTkFont(size=15, weight="bold" if u == frm else "normal")).pack(side="left", padx=(6, 8))
             ctk.CTkLabel(line, text=u, anchor="w", width=70).pack(side="left")
-            ctk.CTkButton(line, text="Copy", width=52, height=24, fg_color=("gray60", "gray35"),
-                          hover_color=("gray50", "gray45"),
+            ctk.CTkButton(line, text="Copy", width=52, height=24, **theme.SECOND,
                           command=lambda t=text: self._copy(t)).pack(side="right", padx=4)
 
     # -- calculator -----------------------------------------------------------------
     def _build_calculator(self, parent):
-        card = ctk.CTkFrame(parent, corner_radius=10)
+        card = ctk.CTkFrame(parent, corner_radius=10, fg_color=theme.CARD)
         ctk.CTkLabel(card, text="Calculator", font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(12, 6))
         self._expr = tk.StringVar()
         ent = ctk.CTkEntry(card, textvariable=self._expr, height=34, font=ctk.CTkFont(size=15),
@@ -119,12 +118,12 @@ class ConvertPage(ctk.CTkFrame):
                                    font=("Consolas", 11))
         self._history.pack(fill="both", expand=True, padx=14, pady=(2, 12))
         self._history.bind("<<ListboxSelect>>", self._reuse)
-        self._style_history()
+        theme.follow(self._style_history)
         return card
 
     def _style_history(self):
-        dark = ctk.get_appearance_mode() == "Dark"
-        self._history.configure(bg="#2b2b2b" if dark else "#f2f2f2", fg="#e6e6e6" if dark else "#1a1a1a",
+        dark = theme.mode() == "dark"
+        self._history.configure(bg="#1d1e1e" if dark else "#f9f9fa", fg="#e6e6e6" if dark else "#1a1a1a",
                                 selectbackground="#1f6aa5", selectforeground="white")
 
     def _calc(self):
@@ -139,7 +138,6 @@ class ConvertPage(ctk.CTkFrame):
         self._result.configure(text=f"= {fmt(out)}", text_color=("gray10", "gray90"),
                                font=ctk.CTkFont(size=22, weight="bold"))
         self._history.insert(0, f"{text.strip()}  =  {fmt(out)}")
-        self._style_history()
 
     def _reuse(self, _event=None):
         sel = self._history.curselection()

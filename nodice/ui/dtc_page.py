@@ -17,6 +17,7 @@ from .. import obd, operations
 from ..platforms import registry as platforms
 from . import theme
 from .treeutil import enable_autosize
+from .widgets import SplitPane, heading
 
 # Dropdown label for the engine, which gets the full OBD-II report (codes,
 # readiness, freeze frame) plus its Volvo D2 codes.
@@ -32,31 +33,30 @@ class DtcPage(ctk.CTkFrame):
         super().__init__(master, corner_radius=12)
         self.app = app
         self._rows = {}        # iid -> (code, kind)
-        ctk.CTkLabel(self, text="Trouble Codes (DTCs)", font=ctk.CTkFont(size=19, weight="bold")).pack(
-            anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(self, text="Reads the engine ECU's fault codes, the freeze frame (the snapshot saved when a "
-                                "code set) and the emissions readiness monitors. Ignition ON; reading changes nothing.",
-                     text_color=("gray38", "gray60"), wraplength=950, justify="left").pack(anchor="w", padx=18)
+        row, _sub = heading(self, "Trouble codes (DTCs)", "Turn the ignition on, then read. Reading changes nothing.")
+        app.car_chip(row)
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=18, pady=(10, 4))
-        ctk.CTkLabel(top, text="Module:").pack(side="left")
+        ctk.CTkLabel(top, text="Module").pack(side="left")
         self._module_var = tk.StringVar(value=ENGINE_FULL)
         self._module_map = {}   # dropdown label -> (addr, label, bus); engine-full is absent
         self._module_om = ctk.CTkOptionMenu(top, variable=self._module_var, values=[ENGINE_FULL], width=230)
         self._module_om.pack(side="left", padx=(6, 12))
-        ctk.CTkButton(top, text="\U0001f50d  Read codes", width=140, height=36,
+        ctk.CTkButton(top, text="Read codes", width=120, height=32,
                       command=self._read).pack(side="left")
-        ctk.CTkButton(top, text="\U0001f9f9  Clear codes…", width=140, height=36, fg_color=theme.RED,
-                      hover_color=theme.RED_HOVER, command=self._clear).pack(side="left", padx=10)
+        ctk.CTkButton(top, text="Clear codes…", width=120, height=32, fg_color=theme.RED,
+                      hover_color=theme.RED_HOVER, command=self._clear).pack(side="right")
         self._mil = ctk.CTkLabel(top, text="", font=ctk.CTkFont(size=15, weight="bold"))
         self._mil.pack(side="left", padx=14)
         self.refresh_modules()
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=14, pady=4)
-        left = ctk.CTkFrame(body, corner_radius=8)
-        left.pack(side="left", fill="both", expand=True)
+        left_pane = SplitPane(body, app.settings, "dtc_detail", default=190)
+        left_pane.pack(side="left", fill="both", expand=True)
+        left = ctk.CTkFrame(left_pane.top, corner_radius=8)
+        left.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(left, columns=COLS, show="headings", selectmode="browse",
                                  style="Volvo.Treeview", height=10)
         for col, hdr, w in zip(COLS, HDRS, WIDTHS):
@@ -65,18 +65,21 @@ class DtcPage(ctk.CTkFrame):
         self.tree.pack(fill="both", expand=True, padx=4, pady=4)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._show_detail())
         enable_autosize(self.tree)
-        self._detail = ctk.CTkTextbox(left, height=150, wrap="word", font=ctk.CTkFont(size=13))
-        self._detail.pack(fill="x", padx=4, pady=(0, 4))
+        self._detail = ctk.CTkTextbox(left_pane.bottom, height=40, wrap="word", font=ctk.CTkFont(size=13))
+        self._detail.pack(fill="both", expand=True)
 
-        right = ctk.CTkFrame(body, corner_radius=8, width=360)
-        right.pack(side="left", fill="y", padx=(8, 0))
+        right_pane = SplitPane(body, app.settings, "dtc_freeze", default=260)
+        right_pane.configure(width=360)
+        right_pane.pack(side="left", fill="y", padx=(8, 0))
+        right = right_pane.top
         ctk.CTkLabel(right, text="Emissions readiness", font=ctk.CTkFont(size=14, weight="bold")).pack(
             anchor="w", padx=10, pady=(8, 2))
-        self._ready = ctk.CTkTextbox(right, width=340, height=230, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
-        self._ready.pack(fill="x", padx=8)
+        self._ready = ctk.CTkTextbox(right, width=340, height=40, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
+        self._ready.pack(fill="both", expand=True, padx=8)
+        right = right_pane.bottom
         ctk.CTkLabel(right, text="Freeze frame", font=ctk.CTkFont(size=14, weight="bold")).pack(
-            anchor="w", padx=10, pady=(10, 2))
-        self._freeze = ctk.CTkTextbox(right, width=340, height=260, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
+            anchor="w", padx=10, pady=(0, 2))
+        self._freeze = ctk.CTkTextbox(right, width=340, height=40, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
         self._freeze.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self._set(self._detail, "Press Read codes. Click a code to see what it means and what usually causes it.")
 

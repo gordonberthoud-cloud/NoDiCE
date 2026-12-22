@@ -24,7 +24,10 @@ from other P1 / Ford ME9.0C software). This is an independent implementation
 from that description.
 """
 
+import os
+import shutil
 import struct
+import tempfile
 
 IMAGE_SIZE = 0x200000
 CODE_TABLE = (0x0A0000, 0x0A0360)
@@ -172,7 +175,7 @@ def summary(res):
     bad = sum(1 for b in found if not b.unknown and not b.ok)
     unchecked = sum(1 for b in found if b.unknown)
     text = f"{code} code + {cal} calibration blocks: "
-    text += f"{bad} WRONG -- save a corrected copy before flashing" if bad else "ALL OK"
+    text += f"{bad} WRONG" if bad else "ALL OK"
     if unchecked:
         text += (f" ({unchecked} not checked: they cover areas the file doesn't have, "
                  "which flashing doesn't touch -- leave them as they are)")
@@ -213,3 +216,74 @@ def correct(data):
             [(b.where, b.start, b.end) for b in blocks(data)]:
         raise ValueError("The checksum tables changed shape while correcting, so nothing was saved.")
     return bytes(out) + tail
+
+
+def correct_for_flash(data, regions):
+    """(image, fixed blocks) for flashing ``data``, with wrong checksums corrected.
+
+    ``regions`` are the [start, end) areas this flash writes. ``data`` itself is
+    never changed; when nothing is wrong it comes back as it is with no blocks.
+
+    Raises ValueError, in plain English, when the result couldn't be trusted:
+    the file isn't recognised, the sums can't be corrected, or a corrected block
+    isn't completely inside what this flash writes. In that last case the ECU
+    would keep its own bytes (or its own old sum) for part of the block, so the
+    corrected sum could still be wrong in the car.
+    """
+    before = check(data)
+    if before["problem"]:
+        raise ValueError(before["problem"])
+    if before["ok"]:
+        return bytes(data), []
+    fixed = correct(data)
+    after = check(fixed)
+    if not after["ok"]:
+        raise ValueError("The checksums are still wrong after correcting them.")
+    changed = [b for b in after["blocks"]
+               if fixed[b.where + 8:b.where + 16] != data[b.where + 8:b.where + 16]]
+
+    outside = [b for b in changed
+               if not (_all_written(b.where + 8, b.where + 16, regions)
+                       and _all_written(b.start, b.end + 1, regions))]
+    if outside:
+        raise ValueError(
+            "These checksum blocks are wrong, and this flash doesn't write all of what they cover, so "
+            "correcting them here wouldn't make them right in the ECU:\n\n"
+            + "\n".join(f"  0x{b.start:06X}-0x{b.end:06X}" for b in outside))
+    return fixed, changed
+
+
+def _all_written(lo, hi, regions):
+    """True if [lo, hi) is covered by the written regions together."""
+    for a, b in sorted(regions):
+        if a <= lo < b:
+            lo = b
+        if lo >= hi:
+            return True
+    return lo >= hi
+
+
+class CorrectedCopy:
+    """The corrected image as a temporary file, so flashing uses exactly the
+    same path as any other file. `remove()` deletes it afterwards."""
+
+    def __init__(self, image, original_path):
+        self.folder = tempfile.mkdtemp(prefix="NoDiCE-flash-")
+        self.path = os.path.join(self.folder, os.path.basename(original_path))
+        try:
+            with open(self.path, "wb") as fh:
+                fh.write(image)
+            with open(self.path, "rb") as fh:
+                if fh.read() != image:
+                    raise OSError("The corrected copy didn't save properly, so nothing was flashed.")
+        except BaseException:
+            self.remove()
+            raise
+
+    def remove(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def describe_fixed(blocks_):
+    """One line per corrected block, for the log and the confirm question."""
+    return [f"0x{b.start:06X}-0x{b.end:06X} ({b.table})  now {b.stored:08X}" for b in blocks_]

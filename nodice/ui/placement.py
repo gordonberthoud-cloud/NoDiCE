@@ -153,7 +153,14 @@ def _keep_in_front(top, parent):
             if top.state() in ("withdrawn", "iconic"):
                 top.deiconify()
             top.lift()
-            top.focus_force()
+            # Leave the cursor alone if it's already in one of this popup's
+            # boxes; otherwise put it in the box the popup wants (`first_focus`).
+            now = top.focus_get()
+            if now is None or now is top or now.winfo_toplevel() is not top:
+                top.focus_force()
+                first = getattr(top, "first_focus", None)
+                if first is not None:
+                    first.focus_set()
         except Exception:
             pass
 

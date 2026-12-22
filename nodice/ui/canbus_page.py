@@ -14,6 +14,7 @@ import customtkinter as ctk
 from .. import operations
 from . import theme
 from .treeutil import enable_autosize
+from .widgets import heading, second_button
 
 MAX_ROWS = 3000          # rows kept on screen in "Every frame" mode (all are kept for Save)
 MAX_KEEP = 2_000_000     # frames kept in memory for Save
@@ -36,35 +37,31 @@ class CanBusPage(ctk.CTkFrame):
         self._repeat_n = 0
         self.connected = False
 
-        ctk.CTkLabel(self, text="CAN Bus", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(self, text="Watch every frame on the bus and send your own. Uses the adapter and pins "
-                                "from the Connection page. Sending can make modules react, so only send what you understand.",
-                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=18)
+        row, _sub = heading(self, "CAN bus", "Watch every frame on the bus, or send your own.")
+        app.car_chip(row)
 
         # -- watch controls
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=18, pady=(10, 4))
-        self._conn_btn = ctk.CTkButton(top, text="\U0001f50c  Connect", width=120, command=self._toggle)
+        self._conn_btn = ctk.CTkButton(top, text="Connect", width=110, command=self._toggle)
         self._conn_btn.pack(side="left")
         self._ms_var = tk.BooleanVar(value=True)
         ctk.CTkCheckBox(top, text="MS bus too", variable=self._ms_var, width=100).pack(side="left", padx=(10, 4))
-        self._pause_btn = ctk.CTkButton(top, text="⏸  Pause", width=90, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                                        command=self._toggle_pause)
+        self._pause_btn = second_button(top, "Pause", self._toggle_pause, width=80)
         self._pause_btn.pack(side="left", padx=4)
-        ctk.CTkButton(top, text="Clear", width=70, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=self._clear).pack(side="left", padx=4)
-        ctk.CTkButton(top, text="\U0001f4be  Save…", width=90, command=self._save).pack(side="left", padx=4)
-        ctk.CTkButton(top, text="⏱  Timing test", width=120, fg_color="gray35", hover_color="gray45",
-                      command=self._timing_test).pack(side="left", padx=4)
-        ctk.CTkLabel(top, text="Filter ID:").pack(side="left", padx=(14, 4))
+        second_button(top, "Clear", self._clear, width=70).pack(side="left", padx=4)
+        second_button(top, "Save…", self._save, width=80).pack(side="left", padx=4)
+        self._count_lbl = ctk.CTkLabel(top, text="", text_color=theme.MUTED)
+        self._count_lbl.pack(side="right")
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", padx=18, pady=(0, 4))
+        ctk.CTkLabel(top, text="Filter ID", text_color=theme.MUTED).pack(side="left", padx=(0, 6))
         self._filter = tk.StringVar()
         ctk.CTkEntry(top, textvariable=self._filter, width=110, placeholder_text="e.g. FFFFE").pack(side="left")
         self._filter.trace_add("write", lambda *_a: self._redraw())
         self._mode = tk.StringVar(value="Every frame")
         ctk.CTkSegmentedButton(top, values=["Every frame", "One row per ID"], variable=self._mode,
                                command=lambda _v: self._redraw()).pack(side="left", padx=(14, 0))
-        self._count_lbl = ctk.CTkLabel(top, text="", text_color=("gray38", "gray60"))
-        self._count_lbl.pack(side="right")
 
         # -- frame list
         box = ctk.CTkFrame(self, corner_radius=8)
@@ -100,19 +97,22 @@ class CanBusPage(ctk.CTkFrame):
         ctk.CTkCheckBox(send, text="29-bit", variable=self._ext, width=70).grid(row=1, column=2, padx=4)
         ctk.CTkLabel(send, text="Data (hex bytes)").grid(row=1, column=3, sticky="w", padx=(10, 4))
         self._data = tk.StringVar()
-        ctk.CTkEntry(send, textvariable=self._data, width=240, placeholder_text="e.g. 7A 9C 00 02 00 00").grid(row=1, column=4, padx=4)
+        ctk.CTkEntry(send, textvariable=self._data, width=140, placeholder_text="e.g. 7A 9C 00 02 00 00").grid(
+            row=1, column=4, padx=4, sticky="ew")
+        send.grid_columnconfigure(4, weight=1)
         self._bus = tk.StringVar(value="HS")
         ctk.CTkSegmentedButton(send, values=["HS", "MS"], variable=self._bus, width=90).grid(row=1, column=5, padx=8)
-        ctk.CTkButton(send, text="➤  Send", width=90, command=self._send_once).grid(row=1, column=6, padx=4)
+        ctk.CTkButton(send, text="Send", width=90, command=self._send_once).grid(row=1, column=6, padx=(4, 10))
         self._every = tk.StringVar(value="100")
         rep = ctk.CTkFrame(send, fg_color="transparent")
         rep.grid(row=2, column=0, columnspan=8, sticky="w", padx=10, pady=(6, 10))
         ctk.CTkLabel(rep, text="Repeat every").pack(side="left")
         ctk.CTkEntry(rep, textvariable=self._every, width=60).pack(side="left", padx=4)
         ctk.CTkLabel(rep, text="ms").pack(side="left")
-        ctk.CTkButton(rep, text="↻  Start repeating", width=140, command=self._send_repeat).pack(side="left", padx=8)
-        ctk.CTkButton(rep, text="■  Stop all repeats", width=140, fg_color="#a33", hover_color="#c44",
-                      command=self._stop_repeats).pack(side="left", padx=4)
+        second_button(rep, "Start repeating", self._send_repeat, width=130).pack(side="left", padx=8)
+        second_button(rep, "Stop all repeats", self._stop_repeats, width=130).pack(side="left", padx=4)
+        ctk.CTkLabel(send, text="Sending can make modules react, so only send what you understand.",
+                     text_color=theme.MUTED).grid(row=0, column=2, columnspan=5, sticky="e", padx=10, pady=(8, 2))
         self._send_msg = ctk.CTkLabel(rep, text="Double-click a frame above to copy it here.", text_color=("gray38", "gray60"))
         self._send_msg.pack(side="left", padx=12)
 
@@ -132,12 +132,12 @@ class CanBusPage(ctk.CTkFrame):
             return
         device = app.selected_device()
         if device is None:
-            app._status("No adapter selected (Connection tab → Refresh).")
+            app._status("No adapter selected (Connection page → Refresh).")
             return
         self._session = operations.BusSession(device, app.selected_pins(), with_ms=bool(self._ms_var.get()))
         self._stop.clear()
         self.connected = True
-        self._conn_btn.configure(text="⏏  Disconnect", fg_color="#a33", hover_color="#c44")
+        self._conn_btn.configure(text="Disconnect", fg_color="#a33", hover_color="#c44")
         session = self._session
 
         def work():
@@ -154,7 +154,7 @@ class CanBusPage(ctk.CTkFrame):
     def _ended(self):
         self.connected = False
         self._session = None
-        self._conn_btn.configure(state="normal", text="\U0001f50c  Connect",
+        self._conn_btn.configure(state="normal", text="Connect",
                                  fg_color=ctk.ThemeManager.theme["CTkButton"]["fg_color"],
                                  hover_color=ctk.ThemeManager.theme["CTkButton"]["hover_color"])
 
@@ -251,7 +251,7 @@ class CanBusPage(ctk.CTkFrame):
 
     def _toggle_pause(self):
         self._paused = not self._paused
-        self._pause_btn.configure(text="▶  Resume" if self._paused else "⏸  Pause")
+        self._pause_btn.configure(text="Resume" if self._paused else "Pause")
         if not self._paused:
             self._redraw()
 
@@ -332,12 +332,12 @@ class CanBusPage(ctk.CTkFrame):
         self._bus.set(vals[1])
 
     # -- adapter timing-quality probe (safe, listen only) --------------------------
-    def _timing_test(self):
+    def timing_test(self):
         """Measure the adapter's RX-timestamp quality -- the first go/no-go for a
         Mongoose-only CEM crack. Passive: nothing is sent, nothing touches the CEM."""
         app = self.app
         if self.connected:
-            messagebox.showinfo("Stop the live watch first", parent=self,
+            messagebox.showinfo("Stop the live watch first", parent=self.app,
                                 message="The timing test needs the adapter to itself.\n\n"
                                         "Disconnect the live watch, then run it again.")
             return
@@ -348,7 +348,7 @@ class CanBusPage(ctk.CTkFrame):
                 on_status=app._cb_status(), should_stop=app.stop_flag.is_set)
             self.after(0, lambda: self._show_timing(res))
 
-        app._run(work, log="live", car=True)
+        app._run(work, log="conn", car=True)
 
     def _timing_report(self, res):
         heads = {"promising": "Looks promising", "marginal": "Borderline",
@@ -366,7 +366,7 @@ class CanBusPage(ctk.CTkFrame):
         return "\n".join(lines)
 
     def _show_timing(self, res):
-        messagebox.showinfo("Adapter timing test", parent=self, message=self._timing_report(res))
+        messagebox.showinfo("Adapter timing test", parent=self.app, message=self._timing_report(res))
         self.app._status("Timing test done.")
 
     def shutdown(self):
