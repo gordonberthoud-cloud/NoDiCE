@@ -123,6 +123,7 @@ class ParamDialog(ctk.CTkToplevel):
             source_addr=self._param.source_addr if self._param else None,
             match=self._param.match if self._param else "",
             display_unit=self._picked_unit(),
+            kind=self._param.kind if self._param else "mem",    # a Haldex channel stays one
         )
         if self._param:
             # Remember which A2L-defined properties you changed: the A2L check

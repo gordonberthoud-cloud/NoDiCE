@@ -756,7 +756,7 @@ def read_module_dtcs(device, pins, module, on_status=None):
         except RuntimeError as exc:
             if "timeout" not in str(exc):
                 raise
-            raise RuntimeError(_no_answer(label, bus)) from None
+            raise RuntimeError(_no_answer(label, bus, device)) from None
     return {"addr": addr, "label": label, "raw": raw, "codes": parse_volvo_dtcs(raw, prefix)}
 
 
@@ -774,10 +774,60 @@ def clear_module_dtcs(device, pins, module, on_status=None):
         except RuntimeError as exc:
             if "timeout" not in str(exc):
                 raise
-            raise RuntimeError(_no_answer(label, bus)) from None
+            raise RuntimeError(_no_answer(label, bus, device)) from None
 
 
-def _no_answer(label, bus):
+def read_module_software(device, pins, module, on_status=None):
+    """Read one D2 module's software / part numbers (B9 F0). Read-only.
+
+    `module` is (addr, label, bus). Returns {addr, label, raw, parts, text}.
+    Same decode as the engine ECU identification."""
+    from .vehicle import decode_ecu_ident
+    on_status = on_status or (lambda m: None)
+    addr, label, bus = module
+    with D2Connection(device, pins, with_ms=(bus == "ms")) as conn:
+        chan = conn.ms if bus == "ms" else conn.can
+        if chan is None:
+            raise RuntimeError(f"Couldn't open the body (MS) bus for {label}: " + _no_ms_reason(conn))
+        on_status(f"Asking {label} for its software (D2 B9 F0)...")
+        try:
+            raw = d2.request.process(chan, addr, [0xB9, 0xF0], timeout_ms=1500, trim=True)
+        except RuntimeError as exc:
+            if "timeout" not in str(exc):
+                raise
+            raise RuntimeError(_no_answer(label, bus, device)) from None
+    parts, text = decode_ecu_ident(raw)
+    return {"addr": addr, "label": label, "raw": raw, "parts": parts, "text": text}
+
+
+def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Read the Haldex (DEM, 0x1A) live data over D2 (read-only).
+
+    Sends the known read-data-by-local-identifier requests (A6 00 <id> 01) and
+    parses each reply. The DEM is on the HS bus on P1. A request the module
+    refuses or doesn't answer is skipped and noted, not fatal. Returns
+    {readings: [(label, value, unit)], errors: [str]}. NEVER TESTED on a car."""
+    from .platforms import haldex_live
+    on_status = on_status or (lambda m: None)
+    readings, errors = [], []
+    with D2Connection(device, pins) as conn:
+        for lr in haldex_live.LIVE_READS:
+            on_status(f"Reading Haldex {lr.key.replace('_', ' ')} (A6 00 {lr.local_id:02X})...")
+            request_id, params = haldex_live.live_request(lr.local_id)
+            try:
+                payload = d2.request.process(conn.can, haldex_live.DEM, request_id, params,
+                                             timeout_ms=1000, trim=True)
+            except Exception as exc:  # noqa: BLE001 - report and carry on with the next read
+                errors.append(f"{lr.key}: {exc}")
+                continue
+            readings.extend(lr.parse(payload))
+    return {"readings": readings, "errors": errors}
+
+
+def _no_answer(label, bus, device=None):
+    if bus == "ms" and getattr(device, "hears_body_bus", False):
+        return (f"No response from {label} on the body (MS, 125k) bus. It may not be fitted on this car, "
+                "or it's asleep: ignition ON (position II) and try again.")
     if bus == "ms":
         # Proven on the car (2026-12-08 Sleep test): NoDiCE's body-bus messages
         # DO reach the car, but nothing it receives there gets through yet. So a
@@ -865,7 +915,7 @@ class BusSession:
         """on_frames([(t, bus, 'RX'|'TX', can_id, data, extended)]) is called in batches."""
         import queue as _queue
         on_status = on_status or (lambda m: None)
-        with D2Connection(self.device, self.pins, pass_all=True, with_ms=self.with_ms) as conn:
+        with D2Connection(self.device, self.pins, pass_all=True, with_ms=self.with_ms, ms_pass_all=True) as conn:
             self.ms_error = conn.ms_error
             buses = {"HS": conn.can}
             if conn.ms is not None:
@@ -1124,7 +1174,7 @@ class LoggerSession:
                             on_status("Connected. Reading live values.")
                         errors = 0
                         self.polls += 1
-                        t = time.monotonic() - start
+                        t = self._when(time.monotonic() - start)
                         params = self.parameters
                         values = {}
                         for i, param in enumerate(params):
@@ -1160,8 +1210,14 @@ class LoggerSession:
             )
 
     def _poll(self, can):
-        data = d2.request.process(can, d2.messages.ECU.ECM_ME, [0xA6, 0xF0, 0x00], [0x01])
-        # Split the concatenated big-endian values per parameter size.
+        return self._split(d2.request.process(can, d2.messages.ECU.ECM_ME, [0xA6, 0xF0, 0x00], [0x01]))
+
+    def _when(self, elapsed):
+        """The time of the sample just polled, in seconds since the start."""
+        return elapsed
+
+    def _split(self, data):
+        """The concatenated big-endian values, one raw number per parameter."""
         result = []
         idx = 0
         offset = 0
@@ -1344,8 +1400,86 @@ class Edc17LoggerSession(LoggerSession):
         return values
 
 
+class _ListenLink:
+    """What LoggerSession.run needs from a connection: a `.can` with
+    clear_rx()/clear_tx(). Wraps the listen-only D2 channel so the Haldex
+    passive logger can drain broadcast frames through the same poll loop."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.can = conn.can
+
+
+class _HaldexListenConnection:
+    """Context manager: opens the HS bus in pass-all (listen) mode. Sends
+    NOTHING to the car -- it only receives broadcast frames."""
+
+    def __init__(self, device, pins=p1.PINS_DEFAULT):
+        self._d2 = D2Connection(device, pins, pass_all=True, with_ms=False)
+
+    def __enter__(self):
+        return _ListenLink(self._d2.__enter__())
+
+    def __exit__(self, *exc):
+        return self._d2.__exit__(*exc)
+
+
+class HaldexLoggerSession(LoggerSession):
+    """Passive P1 Haldex (AWD / DEM) logging: listen to the HS CAN bus and
+    decode the DEM's own 20 ms status broadcast (clutch pressure + status) plus
+    the engine / brake / wheel context frames it reads. See
+    nodice/platforms/haldex_p1.py for the channel catalogue.
+
+    Purely passive: it sends nothing, so it can't disturb the AWD and is safe
+    with the ignition on. NEVER TESTED on a car. Each channel keeps its last
+    decoded value until a fresh frame for that CAN id arrives, so a slow frame
+    doesn't flash to zero between polls."""
+
+    POLL_PERIOD_S = 0.050
+
+    def __init__(self, device, parameters, pins=p1.PINS_DEFAULT, on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._latest = {}     # can_id -> most recent frame data
+        self._last_raw = {}   # parameter name -> last decoded raw int
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _HaldexListenConnection(self.device, self.pins)
+
+    def _register(self, can):
+        # Nothing to register with the car: we only listen.
+        self._say("Listening to the HS bus (nothing is sent to the car).")
+
+    def _poll(self, can):
+        from .platforms import haldex_p1
+        for frame in can.receive(max_frames=128, timeout_ms=10):
+            self._latest[frame.can_id] = frame.data
+        values = []
+        for param in self.parameters:
+            sig = haldex_p1.BY_NAME.get(param.name)
+            raw = None
+            if sig is not None:
+                data = self._latest.get(sig.can_id)
+                if data is not None:
+                    raw = sig.extract(bytes(data))
+            if raw is None:
+                raw = self._last_raw.get(param.name, 0)
+            else:
+                self._last_raw[param.name] = raw
+            values.append(raw)
+        return values
+
+
+def _is_haldex_params(parameters):
+    """True when every enabled parameter is a passive-CAN (Haldex) channel."""
+    enabled = [p for p in parameters if p.enabled]
+    return bool(enabled) and all(getattr(p, "kind", "mem") == "can" for p in enabled)
+
+
 def logger_session(device, parameters, pins, platform=None, on_status=None):
     """The right Logger session for the selected platform."""
+    if _is_haldex_params(parameters):
+        return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
@@ -1626,10 +1760,25 @@ def start_choices(ecu_addr, sbl_path=None):
     return [("From the file (each block's own start)", None)]
 
 
+def me9_read_loader(ecu_addr, regions, sbl_path=None):
+    """Volvo's P1 ME9.0 loader as [(address, data)], for a read over Wireless.
+    ValueError in plain English when it can't read these regions."""
+    path = resolve_sbl(ecu_addr, sbl_path)
+    sbl = load_firmware(path) if path else None
+    if not _is_me9_sbl(sbl):
+        raise ValueError("Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader. Clear the "
+                         "bootloader file under Advanced, or pick Wired on the Connection page.")
+    for lo, hi in regions:
+        problem = p1.me9_sbl_range_problem(lo, hi - lo)
+        if problem:
+            raise ValueError(problem)
+    return sbl.chunks
+
+
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
     """Check a flash before anything touches the car.
 
-    Returns {"bytes", "regions", "me9", "checksum"} ("checksum" is the
+    Returns {"bytes", "regions", "me9", "checksum", "chunks", "sbl"} ("checksum" is the
     checksums.check() report for a P1 ME9.0 .bin, else None); raises ValueError in plain English
     if the file can't be flashed with this bootloader.
     """
@@ -1640,7 +1789,7 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
         chunks = _me9_plan(firmware_path, base_address, start)
     else:
         chunks = _generic_plan(firmware_path, base_address, start)
-    plan = {"bytes": sum(len(d) for _, d in chunks),
+    plan = {"chunks": chunks, "sbl": sbl, "bytes": sum(len(d) for _, d in chunks),
             "regions": [(a, a + len(d)) for a, d in chunks],
             "me9": me9, "checksum": None, "start": start,
             # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.

@@ -56,8 +56,10 @@ class Edc17Picker(ctk.CTkToplevel):
         row.pack(fill="x", padx=14, pady=(2, 4))
         ctk.CTkLabel(row, text="Search:").pack(side="left")
         self._q = tk.StringVar()
-        ctk.CTkEntry(row, textvariable=self._q, width=320,
-                     placeholder_text="name or unit, e.g. Epm_nEng  or  rpm").pack(side="left", padx=8)
+        entry = ctk.CTkEntry(row, textvariable=self._q, width=320,
+                             placeholder_text="name or unit, e.g. Epm_nEng  or  rpm")
+        entry.pack(side="left", padx=8)
+        self.first_focus = entry         # start typing straight away
         self._q.trace_add("write", lambda *_a: self._schedule_search())
         # confidence filters
         self._show = {t: tk.BooleanVar(value=(t != "tentative")) for t in edc17.CHANNEL_TIERS}

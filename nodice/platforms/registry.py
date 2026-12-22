@@ -120,7 +120,7 @@ _UDS_CAPS = {"read", "flash", "logger", "obd", "config"}
 _VOLVO_UDS_CAPS = _UDS_CAPS | {"pin"}
 
 CAPS = {
-    "P1":        _D2_CAPS | {"checksum"},   # petrol ME9: checksum tables too
+    "P1":        _D2_CAPS | {"checksum", "haldex"},   # petrol ME9: checksum tables too; passive Haldex log
     "P2":        _D2_CAPS,
     "P2_250":    _D2_CAPS,
     "P80":       {"read", "flash", "d2dtc", "config"},   # oldest; no legislated OBD

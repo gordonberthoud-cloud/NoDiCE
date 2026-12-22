@@ -5,13 +5,17 @@
 """
 
 import json
+import os
 import re
 import struct
+import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from nodice import ble_http as bh
+from nodice.can.frame import CanFrame
+from nodice.wican_link import RULE, TIMER, WAKE_SCRIPT
 from tests.wican_host import PretendWican
 
 DEVICE_ID = "14c19f44e349"
@@ -28,21 +32,28 @@ class PretendDevice:
         self.applied = {
             "script_engine": {"enabled": False, "allow_reflash": False, "max_runtime_ms": 10000,
                               "exclusive": True, "cli": True},
-            "can_manager": {"enabled": False, "baud": "500", "silent": False, "cli": True}}
+            "can_manager": {"enabled": False, "baud": "500", "silent": False, "cli": True},
+            "event_manager": {"enabled": True, "timers": [{"name": "beat", "period_s": 15}],
+                              "rules": [{"name": "mine", "on": "timer.tick", "do": "log.note"}]}}
+        self.applied["j2534_server"] = {"enabled": False, "port": 6809, "allow_lan": False, "exclusive": True}
         self.stored = json.loads(json.dumps(self.applied))
         self.wican = None
         self.run, self.running, self.thread, self.result = 0, False, None, None
         self.lock_at_boot = "idle"
+        self.volts, self.awake_s = 13.6, 0
+        self.can_sent, self.bus_ok = [], True
 
     def set_up(self):
         for page in (self.stored, self.applied):
-            page["script_engine"].update(enabled=True, allow_reflash=True, max_runtime_ms=300000)
+            page["script_engine"].update(enabled=True, allow_reflash=True, max_runtime_ms=3600000)
             page["can_manager"].update(enabled=True)
+            page["event_manager"].update(timers=[TIMER], rules=[RULE])
+            page["j2534_server"].update(enabled=True, allow_lan=True)
 
     def restart(self):
         self.applied = json.loads(json.dumps(self.stored))
         self.boots += 1
-        self.lock_at_boot = self.wican.lock if self.wican else "idle"
+        self.lock_at_boot = "idle" if self.lock() == "idle" else "recovery"
         self.wican, self.run, self.running, self.result = None, 0, False, None
 
     def handle(self, method, target, body=b"", cookie=""):
@@ -90,11 +101,39 @@ class PretendDevice:
         if path == "/api/fs/download":
             f = self.files.get(query["path"])
             return (404, {"error": "not found"}) if f is None else (200, f)
+        if path == "/api/can/send":
+            assert not self.running, "the script has the bus"
+            if self.lock() != "idle":
+                return 409, {"error": "an ECU flash holds the bus"}
+            frames = json.loads(body)["frames"]
+            for f in frames:
+                assert f["id"] == "000FFFFE" and f["ext"] is True
+                self.can_sent.append((json.loads(body)["bus"], bytes.fromhex(f["data"])))
+                car = getattr(self.ecu, "car", None)
+                if json.loads(body)["bus"] == "ms" and car is not None:
+                    car.body(bytes.fromhex(f["data"]))
+                if json.loads(body)["bus"] == "can" and self.ecu is not None:
+                    self.ecu.send(CanFrame(0xFFFFE, bytes.fromhex(f["data"]), extended=True))
+            return 200, {"ok": self.bus_ok, "sent": len(frames)}
+        if path == "/api/sleep":
+            return 200, {"enabled": True, "voltage": self.volts, "keep_awake_s": self.awake_s}
+        if path == "/api/sleep/keep_awake" and method == "POST":
+            assert 1 <= json.loads(body)["seconds"] <= 86400
+            self.awake_s = json.loads(body)["seconds"]
+            return 200, {"keep_awake_s": self.awake_s}
         if path == "/api/scripts/run":
             return self._start(json.loads(body))
         if path == "/api/scripts/stop":
             if self.running:
                 self.wican.stop()
+            return 200, {"ok": True}
+        if path == "/api/scripts/release":
+            assert json.loads(body)["ack"] is True
+            if self.running or self.lock() == "idle":
+                return 409, {"error": "nothing to release"}
+            self.lock_at_boot = "idle"
+            if self.wican:
+                self.wican.lock = "idle"
             return 200, {"ok": True}
         if path == "/api/scripts/status":
             return 200, self._status(int(query.get("since", 0)))
@@ -103,8 +142,15 @@ class PretendDevice:
     def _start(self, doc):
         if self.running or not self.applied["script_engine"]["enabled"]:
             return 409, {"error": "busy or script_engine disabled"}
-        assert doc["async"] is True and doc["path"] in self.files
-        lock = self.wican.lock if self.wican else self.lock_at_boot
+        assert doc["async"] is True
+        if "src" in doc:
+            assert len(json.dumps(doc)) <= 8192, "the WiCAN takes no more"
+            source = doc["src"].encode()
+        else:
+            source = self.files[doc["path"]]
+        with tempfile.NamedTemporaryFile(suffix=".be", delete=False) as fh:
+            fh.write(source)
+        lock = self.lock()
         self.wican = w = PretendWican(self.ecu, b"")
         w.lock, w.sd = lock, self.files
         w.committed, w.log, w.phases, w.progress = False, [], [], (0, 0)
@@ -113,14 +159,31 @@ class PretendDevice:
         self.running, self.result = True, None
 
         def work():
-            ok = w.run(**doc["params"])
+            ok = w.run(fh.name, **doc["params"])
+            os.unlink(fh.name)
             if self.wican is w:             # else: it restarted meanwhile
                 self.result = {"run": self.run, "ok": ok,
-                               "error": "" if ok else "job_error: " + w.error.strip()[-150:]}
+                               "error": "" if ok else ("killed: " if w.killed else "job_error: ") + w.error.strip()[-150:]}
                 self.running = False
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
         return 202, {"ok": True, "async": True, "run": self.run}
+
+    def lock(self):
+        return self.wican.lock if self.wican else self.lock_at_boot
+
+    def tick(self):
+        """Ten seconds have passed: what the WiCAN's rule does."""
+        if self.running or RULE not in self.applied["event_manager"]["rules"]:
+            return False
+        w = self.wican or PretendWican(self.ecu, b"")
+        w.lock, w.sd = self.lock(), self.files
+        with tempfile.NamedTemporaryFile(suffix=".be", delete=False) as fh:
+            fh.write(self.files[WAKE_SCRIPT])
+        try:
+            return w.tick(fh.name)
+        finally:
+            os.unlink(fh.name)
 
     def hook(self, w):
         """A test may change the pretend WiCAN before a run."""
@@ -128,10 +191,10 @@ class PretendDevice:
     def _status(self, since):
         w = self.wican
         log = list(w.log) if w else []
-        out = {"lock": w.lock if w else self.lock_at_boot, "running": self.running, "run": self.run,
+        out = {"lock": self.lock(), "running": self.running, "async": self.running, "run": self.run,
                "phase": w.phases[-1] if w and w.phases else "", "abort_requested": bool(w and w.abort),
                "progress": {"done": w.progress[0], "total": w.progress[1]} if w else {"done": 0, "total": 0},
-               "log": [{"n": n, "ms": 0, "msg": t} for n, t in enumerate(log, 1) if n > since],
+               "log": [{"n": n, "ms": 0, "msg": t} for n, t in enumerate(log, 1) if n > since][-96:],
                "next": len(log) + 1}
         if self.result:
             out["result"] = self.result
@@ -148,6 +211,8 @@ class Server:
 
         class Handler(BaseHTTPRequestHandler):
             def _do(self):
+                if self.path == "/ws/obd":
+                    outer.web_socket(self); return
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 cut = outer.cut(self.command, self.path)
                 if cut is True:
@@ -168,9 +233,13 @@ class Server:
 
             def log_message(self, *a):
                 pass
-        self._srv = HTTPServer(("127.0.0.1", 0), Handler)
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self._srv.server_port}"
         threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+
+    def web_socket(self, handler):
+        """tests/wican_adapter_host.py puts the second CAN chip here."""
+        handler.send_error(404)
 
     def close(self):
         self._srv.shutdown()

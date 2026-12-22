@@ -40,7 +40,7 @@ from .. import power
 from .. import vbatt
 from ..j2534 import J2534Error
 from ..j2534.dllinfo import process_bits
-from ..logging_params import load_plot_layout, save_parameters
+from .. import presets
 from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
@@ -48,10 +48,14 @@ from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
 from ..logging_params import a2l_corrections, clash, clash_text, duplicates
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
+from .widgets import (Grip, MessageBox, SplitButton, SplitPane, card, columns, heading, menu_button, quiet_scrollbar, saved_height,
+                      save_height, second_button, wrap_to_width)
 from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTART, DURING as VB_DURING
 
-from .treeutil import autohide as enable_autohide, enable_autosize
+from .treeutil import autohide as enable_autohide, enable_autosize, fit_all, remember_widths
+from ..wican_link import WirelessAdapter
 from .wireless import COMPARE, FLASH, WIRED, WIRELESS, WirelessMixin
+from .icons import icon
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
 
@@ -127,6 +131,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         ctk.set_appearance_mode(Settings().get("appearance") or theme.APPEARANCE)
         ctk.AppearanceModeTracker.add(theme.changed)   # re-color tables and plots on a switch
         ctk.set_default_color_theme(theme.COLOR_THEME)
+        theme.widget_colors()
         self.title(f"NoDiCE  v{__version__}")
         self.geometry(theme.WINDOW_SIZE)
         self.minsize(*theme.WINDOW_MIN)
@@ -189,10 +194,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.sort_var = tk.StringVar(value="Most used" if self.settings.get("sort") == SORT_USED else "A–Z")
         self.baud_var = tk.StringVar(value=self.settings.get("baud") or "")
 
+        self._chips = []                 # the "adapter, car    Change" buttons
         # Wired (J2534) or Wireless (WiCAN Pro), see wireless.py.
         self.link_var = tk.StringVar(value=WIRELESS if self.settings.get("link") == WIRELESS else WIRED)
         self.wireless_var = tk.StringVar()
-        self._wl_passwords = {}          # adapter -> admin password, for this session only
+        self._record_when_connected = False
         self._load_wireless()
 
         self._build()
@@ -201,10 +207,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         for var, key in ((self.device_var, "device"), (self.pins_var, "pins"), (self.ecu_var, "ecu"),
                          (self.platform_var, "platform"), (self.wireless_var, "wireless")):
             var.trace_add("write", lambda *_a, v=var, k=key: self._remember(k, v.get()))
+        for var in (self.device_var, self.wireless_var, self.link_var, self.ecu_var, self.platform_var,
+                    self.pins_var, self.baud_var):
+            var.trace_add("write", lambda *_a: (self._refresh_chips(), self._refresh_conn_summary()))
+        self._refresh_chips()
+        self._refresh_conn_summary()
         self.baud_var.trace_add("write", lambda *_a: self._on_baud_change())
         self._on_baud_change()
         self.device_var.trace_add("write", lambda *_a: self._on_device_for_vbatt())
-        self.vbatt = vbatt.VoltageMonitor(lambda: self._vbatt_dll, lambda v: self._post("vbatt", v))
+        # Nothing opens a wireless adapter just for its voltage: that takes seconds.
+        self.vbatt = vbatt.VoltageMonitor(
+            lambda: self._vbatt_dll, lambda v: self._post("vbatt", v),
+            reader=lambda dll: vbatt.read_once(dll, open_if_idle=not isinstance(dll, WirelessAdapter)))
         self._on_device_for_vbatt()
         self.vbatt.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -220,9 +234,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     # -- selection helpers ----------------------------------------------------
     def selected_device(self):
-        """The wired adapter to use (None while Wireless is picked)."""
+        """The adapter to use: the driver's device, or the WiCAN while Wireless is picked."""
         if self.wireless_on:
-            return None
+            return self.selected_wireless()
         label = self.device_var.get()
         for i, d in enumerate(self.devices):
             if d.label == label:
@@ -246,27 +260,24 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         sb = ctk.CTkFrame(self, width=theme.SIDEBAR_WIDTH, corner_radius=0)
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
-        ctk.CTkLabel(sb, text="\U0001f527 NoDiCE",
-                     font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(22, 2))
-        ctk.CTkLabel(sb, text=f"v{__version__}", font=ctk.CTkFont(size=11),
-                     text_color=("gray40", "gray55")).pack()
-        ctk.CTkLabel(sb, text="").pack(pady=6)
+        ctk.CTkLabel(sb, text="NoDiCE", height=26, font=ctk.CTkFont(size=18, weight="bold")).pack(
+            anchor="w", padx=20, pady=(18, 0))
+        ctk.CTkLabel(sb, text=f"v{__version__}", height=18, font=ctk.CTkFont(size=12),
+                     text_color=theme.MUTED).pack(anchor="w", padx=20, pady=(0, 12))
 
-        self._nav = {}
-        self._nav["connection"] = self._nav_btn(sb, "\U0001f50c  Connection", lambda: self._show("connection"))
-        self._nav["flasher"] = self._nav_btn(sb, "⚡  Flasher", lambda: self._show("flasher"))
-        self._nav["logger"] = self._nav_btn(sb, "\U0001f4ca  Logger", lambda: self._show("logger"))
-        self._nav["dtc"] = self._nav_btn(sb, "\U0001f6a8  DTCs", lambda: self._show("dtc"))
-        self._nav["checksum"] = self._nav_btn(sb, "\u2714  Checksum", lambda: self._show("checksum"))
-        self._nav["pin"] = self._nav_btn(sb, "\U0001f510  PIN", lambda: self._show("pin"))
-        self._nav["canbus"] = self._nav_btn(sb, "\U0001f4e1  CAN", lambda: self._show("canbus"))
-        self._nav["convert"] = self._nav_btn(sb, "\U0001f9ee  Convert", lambda: self._show("convert"))
+        self._nav, self._nav_heads = {}, {}
+        for group, pages in self._NAV_GROUPS:
+            if group:
+                self._nav_heads[group] = ctk.CTkLabel(sb, text=group, height=20, text_color=theme.MUTED,
+                                                      font=ctk.CTkFont(size=12, weight="bold"))
+            for key, text in pages:
+                self._nav[key] = self._nav_btn(sb, key, text)
         # Settings (updates, error log) sits apart at the bottom of the sidebar.
-        self._nav["settings"] = self._nav_btn(sb, "⚙  Settings", lambda: self._show("settings"))
-        self._nav["settings"].pack_configure(side="bottom", pady=(2, 16))
+        self._nav["settings"] = self._nav_btn(sb, "settings", "Settings")
+        self._nav["settings"].pack(side="bottom", fill="x", padx=10, pady=(2, 16))
         # Battery voltage, visible on every page; click for the meter.
-        self._vbatt_btn = ctk.CTkButton(sb, text="\U0001f50b  -- V", anchor="w", height=36,
-                                        fg_color="transparent", hover_color=("gray70", "gray30"),
+        self._vbatt_btn = ctk.CTkButton(sb, text="-- V", image=icon("battery"), anchor="w", height=36,
+                                        fg_color="transparent", hover_color=("gray75", "gray28"),
                                         text_color=("gray40", "gray55"), font=ctk.CTkFont(size=15, weight="bold"),
                                         command=self._show_vbatt)
         self._vbatt_btn.pack(side="bottom", fill="x", padx=10, pady=(2, 6))
@@ -278,7 +289,6 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._build_connection()
         self._build_flasher()
         self._build_logger()
-        self._build_checksum()
         self._build_pin()
         from .canbus_page import CanBusPage
         self.canbus = CanBusPage(self._view, self)
@@ -286,6 +296,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         from .dtc_page import DtcPage
         self.dtc = DtcPage(self._view, self)
         self.frames["dtc"] = self.dtc
+        from .dash_page import DashPage
+        self.dash = DashPage(self._view, self)
+        self.frames["dash"] = self.dash
         from .convert_page import ConvertPage
         self.convert = ConvertPage(self._view, self)
         self.frames["convert"] = self.convert
@@ -345,18 +358,21 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._frozen = False
             self._view.pack(side="right", fill="both", expand=True)
 
-    def _nav_btn(self, parent, label, cmd):
-        b = ctk.CTkButton(parent, text=label, anchor="w", height=42,
-                          fg_color="transparent", hover_color=("gray70", "gray30"),
-                          text_color=("gray10", "gray90"), command=cmd,
-                          font=ctk.CTkFont(size=14))
-        b.pack(fill="x", padx=10, pady=2)
-        return b
+    def _nav_btn(self, parent, key, label):
+        return ctk.CTkButton(parent, text=label, image=icon(key), anchor="w", height=40,
+                             fg_color="transparent", hover_color=("gray75", "gray28"),
+                             text_color=("gray10", "gray90"), command=lambda: self._show(key),
+                             font=ctk.CTkFont(size=14))
 
-    # Which capability each sidebar page needs to be visible (None = always).
-    _NAV_ORDER = ["connection", "flasher", "logger", "dtc", "checksum", "pin", "canbus", "convert"]
-    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"),
-                "checksum": ("checksum",), "pin": ("pin",)}
+    # The sidebar: pages for the car, then tools that work on any car or none.
+    _NAV_GROUPS = (
+        (None, (("connection", "Connection"),)),
+        ("Car", (("flasher", "Flasher"), ("logger", "Logger"), ("dtc", "DTCs"),
+                 ("dash", "Dash and buses"), ("pin", "PIN"))),
+        ("Tools", (("canbus", "CAN bus"), ("convert", "Convert"))),
+    )
+    # Which capability a page needs to be visible (not listed = always).
+    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"), "pin": ("pin",)}
 
     def _nav_visible(self, key, plat):
         caps = self._NAV_CAP.get(key)
@@ -365,35 +381,45 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _apply_feature_gating(self):
         """Show only the sidebar pages that apply to the selected platform
         (Gordon: pick P1 and the P2/P3-only things shouldn't appear). Connection,
-        Flasher, CAN and Settings are always available."""
+        Flasher, Dash and buses, CAN and Settings are always available."""
         if not getattr(self, "_nav", None):
             return
         plat = self.selected_platform()
-        for key in self._NAV_ORDER:          # repack in order so nothing jumps
-            self._nav[key].pack_forget()
-        for key in self._NAV_ORDER:
-            if self._nav_visible(key, plat):
-                self._nav[key].pack(fill="x", padx=10, pady=2)
+        for w in list(self._nav_heads.values()) + [b for k, b in self._nav.items() if k != "settings"]:
+            w.pack_forget()                  # repack in order so nothing jumps
+        for group, pages in self._NAV_GROUPS:
+            if group:
+                self._nav_heads[group].pack(anchor="w", padx=20, pady=(12, 2))
+            for key, _text in pages:
+                if self._nav_visible(key, plat):
+                    self._nav[key].pack(fill="x", padx=10, pady=1)
         if self._page in self._NAV_CAP and not self._nav_visible(self._page, plat):
             self._show("connection")         # current page was hidden
-        # Experimental dashboard controls only where the platform has a DIM.
-        dim_row = getattr(self, "_dim_row", None)
-        if dim_row is not None:
-            if platforms.has_cap(plat, "dimset"):
-                dim_row.pack(fill="x", pady=(0, 4))
+        if hasattr(self, "dash"):
+            self.dash.refresh_platform(plat)
+        # Checksum tools only where NoDiCE knows the tables.
+        cs_box = getattr(self, "_cs_box", None)
+        if cs_box is not None:
+            if platforms.has_cap(plat, "checksum"):
+                cs_box.pack(fill="x", padx=14, pady=(0, 10))
             else:
-                dim_row.pack_forget()
+                cs_box.pack_forget()
         ford_row = getattr(self, "_ford_row", None)
         if ford_row is not None:
             if platforms.protocol(plat) == "ford":
                 ford_row.pack(fill="x", pady=(0, 6), after=self._ford_row_anchor)
             else:
                 ford_row.pack_forget()
+        add = [("New parameter…", self._add_param), ("From A2L…", self._add_from_a2l)]
+        if platforms.has_cap(plat, "haldex"):
+            add += [None, ("Haldex (AWD) channels, listen only", self._haldex_add)]
+        if hasattr(self, "_add_btn"):
+            self._add_btn.menu_entries = add
         # Security-access inputs only for the non-D2 platforms that need them.
         sec_row = getattr(self, "_sec_row", None)
         if sec_row is not None:
             if platforms.protocol(plat) not in ("d2", "ford"):
-                sec_row.pack(fill="x", pady=(0, 4))
+                sec_row.pack(fill="x", pady=(0, 4), after=self._sec_row_anchor)
             else:
                 sec_row.pack_forget()
 
@@ -405,71 +431,135 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             btn.configure(fg_color=("gray75", "gray28") if key == name else "transparent")
         self.frames[name].pack(fill="both", expand=True, padx=16, pady=16)
 
+    # ---- which adapter / car (shown on the car pages) -------------------------
+    def car_chip(self, parent, height=32):
+        """A small button saying which adapter and car are picked; click to change."""
+        chip = ctk.CTkButton(parent, text="", height=height, fg_color="transparent", border_width=1,
+                             border_color=theme.GRIP, hover_color=("gray80", "gray28"),
+                             text_color=("gray10", "gray90"), command=lambda: self._show("connection"))
+        placed = parent.pack_slaves()     # first in line, so a long subtitle can't squash it
+        chip.pack(side="right", padx=(12, 0), **({"before": placed[0]} if placed else {}))
+        self._chips.append(chip)
+        self._refresh_chips()
+        return chip
+
+    def _refresh_chips(self):
+        d = self.selected_device()
+        adapter = d.name if d is not None else "No WiCAN picked" if self.wireless_on else "No adapter"
+        if len(adapter) > 26:
+            adapter = adapter[:25] + "…"
+        plat = platforms.label(self.selected_platform()).split(" (")[0]
+        for chip in self._chips:
+            chip.configure(text=f"{adapter}  •  {plat}  •  0x{self.selected_ecu():02X}    Change")
+
     # ---- Connection ---------------------------------------------------------
     def _build_connection(self):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["connection"] = f
-        ctk.CTkLabel(f, text="Connection Settings",
-                     font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Adapter, car platform, CAN pins (dual-CAN) and target ECU used by Flasher and Logger.",
-                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
+        heading(f, "Connection", "The adapter you plug in, and the car on the other end.")
+        pane = SplitPane(f, self.settings, "conn", scroll=True)
+        pane.pack(fill="both", expand=True, padx=14, pady=(8, 12))
+        cols = columns(pane.top, padx=0, pady=0)
 
-        grid = ctk.CTkFrame(f, fg_color="transparent")
-        grid.pack(fill="x", padx=18, pady=10)
-        self._row_label(grid, 0, "Connection:")
-        ctk.CTkSegmentedButton(grid, values=[WIRED, WIRELESS], variable=self.link_var,
-                               command=self._on_link_change).grid(row=0, column=1, sticky="w", padx=4, pady=6)
-        # One adapter row: the list and its button follow the choice above.
-        self._dev_label = self._row_label(grid, 1, "J2534 adapter:")
-        self._dev_om = self._option(grid, 1, self.device_var, [])
-        self._wl_om = self._option(grid, 1, self.wireless_var, [])
-        self._refresh_btn = ctk.CTkButton(grid, text="\U0001f504 Refresh", width=95, command=self._refresh_devices)
-        self._refresh_btn.grid(row=1, column=2, padx=6)
+        def fields(box):
+            grid = ctk.CTkFrame(box, fg_color="transparent")
+            grid.pack(fill="x", padx=10, pady=(4, 0))
+            grid.columnconfigure(1, weight=1)
+            return grid
+
+        # Adapter card. One row: the list and its button follow Wired / Wireless.
+        box, _sub = card(cols, "Adapter")
+        box.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+        ctk.CTkSegmentedButton(box, values=[WIRED, WIRELESS], variable=self.link_var,
+                               command=self._on_link_change).pack(anchor="w", padx=14, pady=(6, 0))
+        grid = fields(box)
+        self._dev_label = self._row_label(grid, 0, "Adapter")
+        self._dev_om = self._option(grid, 0, self.device_var, [])
+        self._wl_om = self._option(grid, 0, self.wireless_var, [])
+        self._refresh_btn = second_button(grid, "Refresh", self._refresh_devices, width=80)
+        self._refresh_btn.grid(row=0, column=2, padx=4)
+        brow = ctk.CTkFrame(box, fg_color="transparent")
+        brow.pack(fill="x", padx=14, pady=(6, 12))
+        ctk.CTkButton(brow, text="Detect adapter", width=130, command=self._on_detect).pack(side="left")
+        test = second_button(brow, "Test connection", self._on_test, width=130)
+        test.pack(side="left", padx=8)
+
+        # Car card.
         from .grouped_menu import GroupedOptionMenu
-        self._row_label(grid, 2, "Car Platform:")
+        box, _sub = card(cols, "Car")
+        box.grid(row=0, column=1, sticky="nsew", padx=4, pady=4)
+        grid = fields(box)
+        self._row_label(grid, 0, "Platform")
         self._plat_om = GroupedOptionMenu(grid, self.platform_var, platforms.GROUPS,
-                                          label=platforms.label, width=320)
-        self._plat_om.grid(row=2, column=1, sticky="we", padx=4, pady=6)
-        self._plat_note = ctk.CTkLabel(grid, text="", text_color=("#9a6700", "#e5a50a"), anchor="w", justify="left", wraplength=360)
-        self._plat_note.grid(row=2, column=2, sticky="w", padx=6)
+                                          label=platforms.label, width=200)
+        self._plat_om.grid(row=0, column=1, sticky="we", padx=4, pady=5)
+        self._row_label(grid, 1, "Target ECU")
+        self._ecu_om = self._option(grid, 1, self.ecu_var, [])
+        self._plat_note = ctk.CTkLabel(box, text="", text_color=theme.AMBER, anchor="w", justify="left", wraplength=400)
         self.platform_var.trace_add("write", lambda *_a: self._on_platform_change())
-        pins_label = self._row_label(grid, 3, "CAN pins:")
-        self._pins_om = self._option(grid, 3, self.pins_var, [])
-        self._row_label(grid, 4, "Target ECU:")
-        self._ecu_om = self._option(grid, 4, self.ecu_var, [])
-        baud_label = self._row_label(grid, 5, "CAN Baud Rate:")
-        self._baud_om = self._option(grid, 5, self.baud_var, [])
-        # A wireless adapter always uses pins 6+14 at 500k: nothing to pick.
-        self._wired_rows = [pins_label, self._pins_om, baud_label, self._baud_om]
-        self._row_label(grid, 6, "Sort lists:")
-        ctk.CTkSegmentedButton(grid, values=["Most used", "A–Z"], variable=self.sort_var,
-                               command=self._on_sort_change).grid(row=6, column=1, sticky="w", padx=4, pady=6)
-        grid.columnconfigure(1, weight=1)
-        self._apply_sort()
-
-        brow = ctk.CTkFrame(f, fg_color="transparent")
-        brow.pack(fill="x", padx=18)
-        ctk.CTkButton(brow, text="Detect Adapter", command=self._on_detect).pack(side="left")
-        identify = ctk.CTkButton(brow, text="\U0001f50d  Identify", command=self._on_identify)
-        identify.pack(side="left", padx=8)
-        self._wired_btns = [identify]    # greyed out while Wireless is picked
+        self._car_btns = brow = ctk.CTkFrame(box, fg_color="transparent")
+        brow.pack(fill="x", padx=14, pady=(6, 12))
+        identify = ctk.CTkButton(brow, text="Identify car", width=120, command=self._on_identify)
+        identify.pack(side="left")
         self.auto_platform_var = tk.BooleanVar(value=self.settings.get("auto_platform") is not False)
         ctk.CTkCheckBox(brow, text="Auto-select platform", variable=self.auto_platform_var,
                         command=lambda: self._remember("auto_platform", bool(self.auto_platform_var.get()))
-                        ).pack(side="left", padx=8)
+                        ).pack(side="left", padx=12)
 
-        self.conn_log = self._log_box(f)
+        # Advanced: closed, but its line always says what's set.
+        box = ctk.CTkFrame(pane.top, corner_radius=10, fg_color=theme.CARD)
+        box.pack(fill="x", padx=4, pady=4)
+        line = ctk.CTkFrame(box, fg_color="transparent")
+        line.pack(fill="x", padx=8, pady=6)
+        self._conn_adv_btn = ctk.CTkButton(line, text="▸  Advanced", width=110, anchor="w", fg_color="transparent",
+                                           hover_color=("gray80", "gray28"), text_color=("gray10", "gray90"),
+                                           font=ctk.CTkFont(size=14, weight="bold"), command=self._toggle_conn_advanced)
+        self._conn_adv_btn.pack(side="left")
+        self._conn_adv_text = ctk.CTkLabel(line, text="")
+        self._conn_adv_text.pack(side="left", padx=6)
+        self._conn_adv = ctk.CTkFrame(box, fg_color="transparent")
+        self._conn_adv_open = False
+        grid = fields(self._conn_adv)
+        grid.columnconfigure(3, weight=1)
+        self._row_label(grid, 0, "CAN pins")
+        self._pins_om = self._option(grid, 0, self.pins_var, [])
+        baud_label = ctk.CTkLabel(grid, text="Baud rate", width=80, anchor="w")
+        baud_label.grid(row=0, column=2, sticky="w", padx=(16, 4), pady=5)
+        self._baud_om = ctk.CTkOptionMenu(grid, variable=self.baud_var, values=[""], width=200)
+        self._baud_om.grid(row=0, column=3, sticky="we", padx=4, pady=5)
+        timing = second_button(self._conn_adv, "Adapter timing test", lambda: self.canbus.timing_test(), width=150)
+        timing.pack(anchor="w", padx=12, pady=(6, 4))
+        self._apply_sort()
+
+        self.conn_log = self._log_box(pane.bottom)
+
+    def _toggle_conn_advanced(self):
+        self._conn_adv_open = not self._conn_adv_open
+        self._conn_adv_btn.configure(text=("▾" if self._conn_adv_open else "▸") + "  Advanced")
+        if self._conn_adv_open:
+            self._conn_adv.pack(fill="x", padx=2, pady=(0, 8))
+        else:
+            self._conn_adv.pack_forget()
+
+    def _refresh_conn_summary(self):
+        """The closed Advanced line says the pins and speed; amber if you changed them."""
+        changed = self.selected_pins() != p1.PINS_DEFAULT or self.baud_var.get().isdigit()
+        pins = self.pins_var.get().split(" (")[0]
+        pins = "CAN pins: adapter decides" if self.selected_pins() == p1.PINS_DEFAULT else pins
+        text = f"{pins}.  Baud rate: {self.selected_baud()}{'' if self.baud_var.get().isdigit() else ' (default)'}."
+        self._conn_adv_text.configure(text=text, text_color=theme.AMBER if changed else theme.MUTED)
 
     @staticmethod
     def _row_label(parent, row, text):
-        lb = ctk.CTkLabel(parent, text=text, width=120, anchor="w")
-        lb.grid(row=row, column=0, sticky="w", padx=4, pady=6)
+        lb = ctk.CTkLabel(parent, text=text, width=84, anchor="w")
+        lb.grid(row=row, column=0, sticky="w", padx=4, pady=5)
         return lb
 
     @staticmethod
     def _option(parent, row, var, values):
-        om = ctk.CTkOptionMenu(parent, variable=var, values=values or [""], width=320)
-        om.grid(row=row, column=1, sticky="we", padx=4, pady=6)
+        om = ctk.CTkOptionMenu(parent, variable=var, values=values or [""], width=200,
+                               dynamic_resizing=False)
+        om.grid(row=row, column=1, sticky="we", padx=4, pady=5)
         return om
 
     # ---- remembered settings + list sorting --------------------------------
@@ -506,10 +596,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self.settings.count_use("wireless", self.wireless_var.get())
         else:
             self.settings.count_use("device", self.device_var.get())
-            self.settings.count_use("pins", self.pins_var.get())
+        self.settings.count_use("pins", self.pins_var.get())
         self.settings.count_use("ecu", self.ecu_var.get())
         self.settings.count_use("platform", self.platform_var.get())
-        if self.baud_var.get().isdigit() and not self.wireless_on:
+        if self.baud_var.get().isdigit():
             self.settings.count_use("baud", self.baud_var.get())
         self.settings.save()
         if self.settings.get("sort") == SORT_USED:
@@ -558,8 +648,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             if not self.baud_var.get().isdigit():
                 self.baud_var.set(self._baud_default_label())
             self._apply_sort()
-        self._plat_note.configure(text="" if platforms.supported(plat) else
-                                  "Not supported yet: car actions only work on P1. The CAN tab works on any car.")
+        if platforms.supported(plat):
+            self._plat_note.pack_forget()
+        else:
+            self._plat_note.configure(text="Never tested on a car: only P1 has been. The CAN bus page works on any car.")
+            self._plat_note.pack(anchor="w", padx=14, before=self._car_btns)
         st = getattr(self, "_a2l_state", None)
         if st is not None and st.platform != plat:
             self._a2l_state = A2LState(plat)      # each platform has its own A2L
@@ -588,9 +681,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _can_tab_connected(self):
         """The CAN tab holds the adapter open; say so instead of failing."""
         if getattr(self, "canbus", None) is not None and self.canbus.connected:
-            messagebox.showinfo("CAN tab is connected", parent=self,
-                                message="The CAN tab is using the adapter right now.\n\n"
-                                        "Disconnect it on the CAN page, then try again.")
+            messagebox.showinfo("The CAN bus page is connected", parent=self,
+                                message="The CAN bus page is using the adapter right now.\n\n"
+                                        "Disconnect it there, then try again.")
             return True
         return False
 
@@ -709,48 +802,60 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.settings.set("platform", self.platform_var.get())
         self.settings.save()
 
-    # ---- Checksum page ------------------------------------------------------
-    def _build_checksum(self):
-        f = ctk.CTkFrame(self._view, corner_radius=12)
-        self.frames["checksum"] = f
-        ctk.CTkLabel(f, text="Checksums", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Check and correct the checksums of a full 2 MB P1 ME9.0 file. "
-                     "Works on the file only; nothing is sent to the car.",
-                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
-        body = ctk.CTkFrame(f, fg_color="transparent")
-        body.pack(fill="x", padx=18, pady=(10, 0))
-        self.cs_file = self._file_row(body, "File (.bin):", types=[("Binary", "*.bin"), ("All files", "*.*")])
-        ctk.CTkLabel(body, text="The ECU checks two tables when it starts: the code table at 0x0A0000 and the "
-                     "calibration table inside the maps. Edited maps need both corrected, or the car "
-                     "won't start. Your original file is never changed: corrections go to a new file.",
-                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(anchor="w", pady=8)
-        ctk.CTkButton(row, text="\U0001f50d  Check", command=self._on_cs_check).pack(side="left")
-        ctk.CTkButton(row, text="\U0001f4be  Save corrected copy…", fg_color=theme.GREEN,
-                      hover_color=theme.GREEN_HOVER, command=self._on_cs_fix).pack(side="left", padx=8)
-        self.cs_log = self._log_box(f)
-
+    # ---- Checksums (Flasher > Advanced, and corrected on every flash) ----------
     def _cs_load(self):
-        path = self.cs_file.get().strip()
+        path = self.flash_fw.get().strip()
         if not path:
-            self._status("Choose a .bin file (Checksum page)."); return None, None
+            self._status("Pick a .bin file on the Flash card first."); return None, None
         try:
             with open(path, "rb") as fh:
                 return path, fh.read()
         except OSError as exc:
-            self._log(self.cs_log, f"Couldn't open the file: {exc}"); return None, None
+            self._log(self.flasher_log, f"Couldn't open the file: {exc}"); return None, None
+
+    def _flash_regions(self):
+        """The [start, end) areas a flash writes with the choices on the page now."""
+        if self._fast_loader():
+            return (fast_ops.FULL,) if self.allow_boot_var.get() else fast_ops.NORMAL_AREA
+        return p1.me9_regions_for(self._flash_start() or 0x020000)
+
+    def _fix_checksums(self, image, regions):
+        """(image to flash, corrected blocks), or None after saying why this
+        file can't be flashed. The file on disk is never changed."""
+        try:
+            return checksums.correct_for_flash(image, regions)
+        except ValueError as exc:
+            messagebox.showwarning("Checksums can't be corrected", parent=self, message=(
+                f"{exc}\n\nThe car may not start with wrong checksums, so NoDiCE won't flash this file. "
+                "Nothing was sent to the car."))
+            self._status("Flash not started -- checksums.")
+            return None
+
+    @staticmethod
+    def _fixed_text(fixed):
+        """For the confirm question: what gets corrected."""
+        if not fixed:
+            return "Checksums: OK\n"
+        return (f"Checksums: {len(fixed)} wrong block(s) will be corrected as it flashes "
+                "(your file stays as it is)\n")
+
+    def _post_fixed(self, fixed):
+        if fixed:
+            self._post("log", ("flasher", f"  Correcting {len(fixed)} checksum block(s) for this flash "
+                                          "(your file isn't changed):"))
+            for line in checksums.describe_fixed(fixed):
+                self._post("log", ("flasher", "    " + line))
 
     def _cs_report(self, path, data):
         res = checksums.check(data)
-        self._log(self.cs_log, f"\n{os.path.basename(path)}  ({len(data):,} bytes)")
+        self._log(self.flasher_log, f"\n{os.path.basename(path)}  ({len(data):,} bytes)")
         if res["problem"]:
-            self._log(self.cs_log, "  " + res["problem"])
+            self._log(self.flasher_log, "  " + res["problem"])
             self._status("Checksums not checked."); return res
         for b in res["blocks"]:
-            self._log(self.cs_log, "  " + b.describe())
+            self._log(self.flasher_log, "  " + b.describe())
         summary = checksums.summary(res)
-        self._log(self.cs_log, "  " + summary)
+        self._log(self.flasher_log, "  " + summary)
         self._status(summary)
         return res
 
@@ -767,12 +872,12 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if res["problem"]:
             return
         if res["ok"]:
-            self._log(self.cs_log, "  Nothing to correct.")
+            self._log(self.flasher_log, "  Nothing to correct.")
             return
         try:
             fixed = checksums.correct(data)
         except ValueError as exc:
-            self._log(self.cs_log, f"  {exc}"); self._status("Nothing saved."); return
+            self._log(self.flasher_log, f"  {exc}"); self._status("Nothing saved."); return
         stem, ext = os.path.splitext(os.path.basename(path))
         out = self._ask_save("checksum:save", title="Save the corrected copy",
                                            initialfile=f"{stem}_checksum{ext or '.bin'}",
@@ -787,20 +892,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             with open(out, "wb") as fh:
                 fh.write(fixed)
         except OSError as exc:
-            self._log(self.cs_log, f"  Couldn't save: {exc}"); return
+            self._log(self.flasher_log, f"  Couldn't save: {exc}"); return
         again = checksums.check(fixed)
-        self._log(self.cs_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
+        self._log(self.flasher_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
         self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
-
-    @staticmethod
-    def _slim_ctk(frame):
-        """Slim the CustomTkinter scrollable-frame scrollbar to match the ttk
-        ones (thin, subtle). Best-effort -- its scrollbar is a private attr."""
-        try:
-            frame._scrollbar.configure(width=8)
-        except Exception:  # noqa: BLE001 - CTk internals changed; keep the default
-            pass
-        return frame
 
     def _build_pin(self):
         # The PIN page only appears on the Volvo UDS platforms (registry CAPS),
@@ -809,17 +904,19 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["pin"] = f
 
-        ctk.CTkLabel(f, text="PIN / Security", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Recover a module's 5-byte security PIN by trying each one against its seed/key login.",
-                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
+        row, _sub = heading(f, "PIN", "Recover a module's 5-byte security PIN by trying each one against its "
+                                      "seed/key login.")
+        self.car_chip(row)
 
         ctk.CTkButton(f, text="\u26a0  Never tested on a car -- only use with a backup ECU or a recovery plan",
                       height=40, corner_radius=8, fg_color="#b3261e", hover_color="#8c1d18",
                       text_color="white", font=ctk.CTkFont(size=14, weight="bold"),
                       command=self._explain_untested).pack(fill="x", padx=18, pady=(12, 0))
 
-        box = ctk.CTkFrame(f, corner_radius=10)
-        box.pack(fill="x", padx=18, pady=(14, 0))
+        pane = SplitPane(f, self.settings, "pin", scroll=True)
+        pane.pack(fill="both", expand=True, padx=14, pady=(10, 12))
+        box, _sub = card(pane.top, "Find PIN")
+        box.pack(fill="x", padx=4)
         grid = ctk.CTkFrame(box, fg_color="transparent")
         grid.pack(fill="x", padx=14, pady=12)
 
@@ -844,17 +941,15 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
         btns = ctk.CTkFrame(box, fg_color="transparent")
         btns.pack(anchor="w", padx=14, pady=(0, 12))
-        self._pin_start_btn = ctk.CTkButton(btns, text="\U0001f513  Find PIN", height=36,
-                                            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER,
+        self._pin_start_btn = ctk.CTkButton(btns, text="Find PIN", height=36,
                                             command=self._crack_pin)
         self._pin_start_btn.pack(side="left")
-        ctk.CTkButton(btns, text="\u25a0  Stop", height=36, fg_color=("gray52", "gray35"),
-                      hover_color=("gray45", "gray45"), command=self._on_stop).pack(side="left", padx=8)
+        second_button(btns, "Stop", self._on_stop, height=36, width=80).pack(side="left", padx=8)
 
-        self.pin_result = ctk.CTkLabel(f, text="", font=ctk.CTkFont(size=14, weight="bold"))
+        self.pin_result = ctk.CTkLabel(pane.top, text="", font=ctk.CTkFont(size=14, weight="bold"))
         self.pin_result.pack(anchor="w", padx=18, pady=(10, 0))
 
-        self.pin_log = self._log_box(f)
+        self.pin_log = self._log_box(pane.bottom)
 
     def _crack_pin(self):
         """Brute-force the selected Volvo UDS module's security PIN."""
@@ -890,7 +985,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         """Show the outcome of a PIN search on the main thread."""
         if res.get("found") is not None:
             pin = res["found"]
-            self.pin_result.configure(text=f"PIN found: 0x{pin:010X}", text_color=theme.GREEN)
+            self.pin_result.configure(text=f"PIN found: 0x{pin:010X}", text_color=theme.OK_TEXT)
             if hasattr(self, "sec_pin"):
                 self.sec_pin.delete(0, "end")
                 self.sec_pin.insert(0, f"0x{pin:010X}")
@@ -913,63 +1008,59 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
         f = ctk.CTkScrollableFrame(self._view, corner_radius=12,   # grows as sections are added
-                                   scrollbar_button_color=("gray72", "gray45"),
-                                   scrollbar_button_hover_color=("gray60", "gray60"))
-        self._slim_ctk(f)
+                                   scrollbar_button_color=theme.GRIP)
+        quiet_scrollbar(f)
         self.frames["settings"] = f
-        ctk.CTkLabel(f, text="Settings", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(f, text="Updates, the error log, and where NoDiCE keeps its files.",
-                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
+        heading(f, "Settings", "Appearance, updates, logs and reminders.")
+        cols = columns(f)
+        place = {"n": 0}
 
-        def section(title, note):
-            box = ctk.CTkFrame(f, corner_radius=10)
-            box.pack(fill="x", padx=18, pady=(14, 0))
-            ctk.CTkLabel(box, text=title, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
-            ctk.CTkLabel(box, text=note, text_color=("gray38", "gray60"), justify="left").pack(anchor="w", padx=14)
+        def section(title, note=""):
+            """The next card, left then right; returns the row for its controls."""
+            box, _sub = card(cols, title, note)
+            box.grid(row=place["n"] // 2, column=place["n"] % 2, sticky="nsew", padx=4, pady=4)
+            place["n"] += 1
             row = ctk.CTkFrame(box, fg_color="transparent")
-            row.pack(anchor="w", padx=14, pady=10)
+            row.pack(fill="x", padx=14, pady=(8, 12))
             return row
 
-        row = section("Appearance", "Light, Dark, or System (follows Windows' light / dark setting).")
+        row = section("Appearance", "System follows Windows' light / dark setting.")
         self.appearance_var = tk.StringVar(value=self.settings.get("appearance") or theme.APPEARANCE)
         ctk.CTkSegmentedButton(row, values=list(theme.APPEARANCE_CHOICES), variable=self.appearance_var,
                                command=self._on_appearance).pack(side="left")
 
         row = section("Updates", f"You have NoDiCE v{__version__}.")
-        self._update_btn = ctk.CTkButton(
-            row, text="⭳  Check for Updates", height=36,
-            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER, command=self._on_check_updates)
+        self._update_btn = ctk.CTkButton(row, text="Check for Updates", height=32, command=self._on_check_updates)
         self._update_btn.pack(side="left")
 
-        row = section("Error log", f"Details of anything that went wrong are saved to:\n{error_log_path()}")
-        ctk.CTkButton(row, text="\U0001f4c4  View Error Log", command=self._on_error_log).pack(side="left")
-        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=lambda: open_in_explorer(log_dir())).pack(side="left", padx=8)
+        row = section("Lists", "The order of the adapter, platform, ECU, pins and baud rate lists.")
+        ctk.CTkSegmentedButton(row, values=["Most used", "A–Z"], variable=self.sort_var,
+                               command=self._on_sort_change).pack(side="left")
 
-        row = section("CAN traffic logs (Read and Flash)",
-                      "Every CAN frame sent and received during each Read and Flash, with the step it\n"
-                      f"belongs to. The newest {traffic.KEEP} are kept (a whole-flash read can be a few hundred MB):\n"
-                      + can_log_dir())
-        ctk.CTkButton(row, text="\U0001f4c4  View CAN Logs", command=self._on_can_logs).pack(side="left")
-        ctk.CTkButton(row, text="\U0001f4c2  Open log folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=lambda: open_in_explorer(can_log_dir())).pack(side="left", padx=8)
-        self.record_traffic_var = tk.BooleanVar(value=bool(self.settings.get("record_traffic")))
-        operations.RECORD_TRAFFIC = bool(self.record_traffic_var.get())
-        ctk.CTkSwitch(row, text="Record", variable=self.record_traffic_var,
-                      command=self._on_record_traffic).pack(side="left", padx=8)
-
-        row = section("Flash warning",
-                      "The \"Flashing failures can happen\" reminder shown when you click Flash.")
+        row = section("Flash warning", "The \"Flashing failures can happen\" reminder shown when you click Flash.")
         self.flash_warning_var = tk.BooleanVar(value=bool(self.settings.get("flash_warning")))
         ctk.CTkSwitch(row, text="Show the warning before every flash", variable=self.flash_warning_var,
                       command=lambda: self._remember("flash_warning", bool(self.flash_warning_var.get()))
                       ).pack(side="left")
 
+        row = section("Error log", f"Details of anything that went wrong are saved to:\n{error_log_path()}")
+        second_button(row, "View Error Log", self._on_error_log).pack(side="left")
+        second_button(row, "Open folder", lambda: open_in_explorer(log_dir()), width=110).pack(side="left", padx=8)
+
+        row = section("CAN traffic logs",
+                      "Every CAN frame sent and received during each Read and Flash, with the step it belongs to. "
+                      f"The newest {traffic.KEEP} are kept (a whole-flash read can be a few hundred MB):\n" + can_log_dir())
+        second_button(row, "View CAN Logs", self._on_can_logs).pack(side="left")
+        second_button(row, "Open folder", lambda: open_in_explorer(can_log_dir()), width=110).pack(side="left", padx=8)
+        self.record_traffic_var = tk.BooleanVar(value=bool(self.settings.get("record_traffic")))
+        operations.RECORD_TRAFFIC = bool(self.record_traffic_var.get())
+        ctk.CTkSwitch(row, text="Record", variable=self.record_traffic_var,
+                      command=self._on_record_traffic).pack(side="left", padx=8)
+
         row = section("Remembered settings",
-                      "Your adapter, CAN pins, target ECU and list order are remembered here:\n"
+                      "Your adapter, CAN pins, target ECU, list order and window layout are remembered here:\n"
                       + self.settings.path)
-        ctk.CTkButton(row, text="\U0001f4c2  Open folder", fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=lambda: open_in_explorer(self.settings.path)).pack(side="left")
+        second_button(row, "Open folder", lambda: open_in_explorer(self.settings.path), width=110).pack(side="left")
 
     def _on_appearance(self, choice):
         ctk.set_appearance_mode(choice)
@@ -993,32 +1084,39 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             f, text="", height=46, corner_radius=8, fg_color="#b3261e", hover_color="#8c1d18",
             text_color="white", font=ctk.CTkFont(size=18, weight="bold"),
             command=self._explain_untested)
-        self._flasher_title = ctk.CTkLabel(f, text="ECU Flasher", font=ctk.CTkFont(size=19, weight="bold"))
-        self._flasher_title.pack(anchor="w", padx=18, pady=(14, 2))
-        self._flasher_sub = ctk.CTkLabel(f, text="", text_color=("gray38", "gray60"))
-        self._flasher_sub.pack(anchor="w", padx=18)
+        self._flasher_title, self._flasher_sub = heading(f, "Flasher")
+        self.car_chip(self._flasher_title)
+        pane = SplitPane(f, self.settings, "flasher", scroll=True)
+        pane.pack(fill="both", expand=True, padx=14, pady=(6, 12))
 
-        cols = ctk.CTkFrame(f, fg_color="transparent")
-        cols.pack(fill="x", padx=14, pady=8)
-        cols.grid_columnconfigure((0, 1), weight=1, uniform="c")
+        # One loader choice for both Read and Flash (not over Wireless).
+        self.loader_var = tk.StringVar(value=self.LOADERS[0])
+        self._loader_row = ctk.CTkFrame(pane.top, fg_color="transparent")
+        self._loader_row.pack(fill="x", padx=4, pady=(4, 2))
+        ctk.CTkLabel(self._loader_row, text="Loader", text_color=theme.MUTED).pack(side="left", padx=(0, 10))
+        ctk.CTkSegmentedButton(self._loader_row, values=list(self.LOADERS), variable=self.loader_var,
+                               command=lambda _v: self._on_loader()).pack(side="left")
+        self._fast_note = ctk.CTkLabel(pane.top, text="NoDiCE fast reads all 2 MB; flashing only rewrites the blocks "
+                                       "that differ from the file. Experimental -- try it on a spare ECU first.",
+                                       text_color=theme.AMBER, justify="left")
 
-        def card(col, title, sub):
-            c = ctk.CTkFrame(cols, corner_radius=10)
-            c.grid(row=0, column=col, sticky="nsew", padx=4)
-            ctk.CTkLabel(c, text=title, font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=14, pady=(10, 0))
-            sl = ctk.CTkLabel(c, text=sub, text_color=("gray38", "gray60"))
-            sl.pack(anchor="w", padx=14)
-            return c, sl
+        cols = columns(pane.top, padx=0, pady=0)
+        self._flasher_cols = cols
+
+        def flash_card(col, title, sub):
+            box, label = card(cols, title, sub)
+            box.grid(row=0, column=col, sticky="nsew", padx=4, pady=4)
+            return box, label
 
         def row(c, label):
             r = ctk.CTkFrame(c, fg_color="transparent")
             r.pack(fill="x", padx=14, pady=3)
-            ctk.CTkLabel(r, text=label, width=70, anchor="w").pack(side="left")
+            ctk.CTkLabel(r, text=label, width=64, anchor="w").pack(side="left")
             return r
 
         def file_entry(r, save, types, on_pick=None):
             e = ctk.CTkEntry(r)
-            e.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            e.pack(side="left", fill="x", expand=True, padx=(0, 6))
             key = f"flasher:{'save' if save else 'open'}:{types[0][0]}"
             def browse():
                 path = (self._ask_save(key, filetypes=types, defaultextension=".bin") if save
@@ -1027,95 +1125,71 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     e.delete(0, "end"); e.insert(0, path)
                     if on_pick:
                         on_pick()
-            ctk.CTkButton(r, text="Browse…", width=80, command=browse).pack(side="left")
+            second_button(r, "Browse", browse, width=80).pack(side="left")
             return e
 
         # Read card
-        rd, self._read_sub = card(0, "\U0001f4d6  Read (backup)", "Safe: nothing is written to the car.")
-        r = row(rd, "Area:")
+        rd, _sub = flash_card(0, "Read (backup)", "Safe: nothing is written to the car.")
+        r = row(rd, "Area")
         self.read_area_var = tk.StringVar(value=self.READ_AREAS[0][0])
         self.read_area_om = ctk.CTkOptionMenu(r, variable=self.read_area_var, values=[t for t, _ in self.READ_AREAS],
                                               command=lambda _v: self._on_read_area())
         self.read_area_om.pack(side="left", fill="x", expand=True)
         self._read_custom = ctk.CTkFrame(rd, fg_color="transparent")
         cr = ctk.CTkFrame(self._read_custom, fg_color="transparent"); cr.pack(fill="x", padx=14, pady=3)
-        ctk.CTkLabel(cr, text="Start:", width=70, anchor="w").pack(side="left")
+        ctk.CTkLabel(cr, text="Start", width=64, anchor="w").pack(side="left")
         self.read_addr = ctk.CTkEntry(cr, width=110); self.read_addr.insert(0, "0x20000"); self.read_addr.pack(side="left")
-        ctk.CTkLabel(cr, text="Size:", width=40, anchor="e").pack(side="left", padx=(8, 4))
+        ctk.CTkLabel(cr, text="Size", width=40, anchor="e").pack(side="left", padx=(8, 4))
         self.read_size = ctk.CTkEntry(cr, width=110); self.read_size.insert(0, "0x1000"); self.read_size.pack(side="left")
-        self._read_loader_row = lr = row(rd, "Loader:")
-        self.loader_var = tk.StringVar(value=self.LOADERS[0])
-        ctk.CTkOptionMenu(lr, variable=self.loader_var, values=list(self.LOADERS),
-                          command=lambda _v: self._on_loader()).pack(side="left", fill="x", expand=True)
-        self._read_save_row = row(rd, "Save to:")
+        self._read_save_row = row(rd, "Save to")
         self.read_out = file_entry(self._read_save_row, True, [("Binary", "*.bin")])
-        self._read_btn = ctk.CTkButton(rd, text="\U0001f4d6  Read ECU", width=160, command=self._on_read)
+        self._read_btn = ctk.CTkButton(rd, text="Read ECU", width=120, command=self._on_read)
         self._read_btn.pack(anchor="w", padx=14, pady=(8, 12))
-        self._wired_btns.append(self._read_btn)
 
         # Flash card
-        fl, _sub = card(1, "⚡  Flash", "Writes to the car. Checks the file first.")
-        r = row(fl, "File:")
+        fl, _sub = flash_card(1, "Flash", "Writes to the car. Checks the file first.")
+        r = row(fl, "File")
         self.flash_fw = file_entry(r, False, [("Firmware", "*.bin *.vbf"), ("All files", "*.*")],
                                    on_pick=self._update_flash_file_info)
         self.flash_fw.bind("<FocusOut>", lambda _e: self._update_flash_file_info(), add="+")
-        srow = row(fl, "Start:")
+        srow = row(fl, "Start")
         self.flash_start_var = tk.StringVar()
         self._flash_start_om = ctk.CTkOptionMenu(srow, variable=self.flash_start_var, values=[""],
-                                                 command=lambda _v: self._on_start_choice())
+                                                 command=lambda _v: (self._on_start_choice(),
+                                                                    self._update_flash_file_info()))
         self._flash_start_om.pack(side="left", fill="x", expand=True)
         self.flash_custom = ctk.CTkEntry(srow, width=110, placeholder_text="0x1C0000")
         self._flash_start_row = srow
-        lr = row(fl, "Loader:")
-        self._flash_loader_row = lr
-        ctk.CTkOptionMenu(lr, variable=self.loader_var, values=list(self.LOADERS),
-                          command=lambda _v: self._on_loader()).pack(side="left", fill="x", expand=True)
-        self._fast_opts = ctk.CTkFrame(fl, fg_color="transparent")
         self.allow_boot_var = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(self._fast_opts, text="Allow boot area writes (0x0-0x1FFFF, 0x90000-0x9FFFF)",
-                        variable=self.allow_boot_var, text_color=theme.RED,
-                        command=self._on_allow_boot).pack(anchor="w", padx=14, pady=(2, 0))
-        ctk.CTkLabel(self._fast_opts, text="NoDiCE fast: reads all 2 MB; flashing only rewrites the blocks "
-                     "that differ from the file. Experimental -- try it on a spare ECU first.",
-                     text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
+        self._boot_box = ctk.CTkCheckBox(fl, text="Allow boot area writes (0x0-0x1FFFF, 0x90000-0x9FFFF)",
+                                         variable=self.allow_boot_var, text_color=theme.BAD_TEXT,
+                                         command=self._on_allow_boot)
         self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
-                                     "itself, so a dropped connection doesn't matter. For a spare ECU on the bench "
-                                     "only.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
-        self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
+                                     "itself, so a dropped connection doesn't matter. Never tried on a real ECU "
+                                     "yet: read first, then flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
+        self._flash_info = ctk.CTkLabel(fl, text="", height=16, anchor="w", justify="left", wraplength=420)
+        wrap_to_width(self._wl_note, fl, 32)
+        wrap_to_width(self._flash_info, fl, 32)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")
         brow.pack(anchor="w", padx=14, pady=(8, 12))
         self._flash_btns = brow
-        ctk.CTkButton(brow, text="⚡  Flash ECU (writes)", width=160,
+        ctk.CTkButton(brow, text="Flash ECU (writes)", width=150,
                       fg_color=theme.RED, hover_color=theme.RED_HOVER,
                       command=self._on_flash).pack(side="left")
-        self._compare_btn = ctk.CTkButton(brow, text="⇄  Compare ECU to file", width=170,
-                                          fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                                          command=self._on_compare)
+        self._compare_btn = second_button(brow, "Compare ECU to file", self._on_compare, width=160)
 
         # Tools row + Advanced
-        tools = ctk.CTkFrame(f, fg_color="transparent")
-        tools.pack(fill="x", padx=18, pady=(2, 0))
-        ctk.CTkButton(tools, text="⏹  Stop", width=90, fg_color=theme.GREY, command=self._on_stop).pack(side="left")
-        ctk.CTkButton(tools, text="▶  Wake buses", width=120, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=self._on_wakeup).pack(side="left", padx=(14, 6))
-        ctk.CTkButton(tools, text="\U0001f552  Set clock", width=110, fg_color=("gray52", "gray35"),
-                      hover_color=("gray45", "gray45"), command=self._on_set_clock).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(tools, text="\U0001f50e  Find body bus", width=130, fg_color=("gray52", "gray35"),
-                      hover_color=("gray45", "gray45"), command=self._on_find_body_bus).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(tools, text="\U0001f442  Listen to body bus", width=150, fg_color=("gray52", "gray35"),
-                      hover_color=("gray45", "gray45"), command=self._on_listen_body_bus).pack(side="left", padx=(0, 6))
-        # Sleep test button REMOVED (v0.5.11): it proved the body bus transmit
-        # works, but sleeping only one bus left the airbag (SRS) light on.
-        ctk.CTkButton(tools, text="✓  Test connection", width=140, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=self._on_test).pack(side="left")
-        self._wired_btns += [b for b in tools.winfo_children() if b.cget("command") != self._on_stop]
-        self._adv_btn = ctk.CTkButton(tools, text="⚙  Advanced ▸", width=130, fg_color="transparent",
-                                      border_width=1, command=self._toggle_advanced)
+        tools = ctk.CTkFrame(pane.top, fg_color="transparent")
+        tools.pack(fill="x", padx=4, pady=(4, 2))
+        second_button(tools, "Stop", self._on_stop, width=80).pack(side="left")
+        second_button(tools, "Wake buses", self._on_wakeup, width=110).pack(side="left", padx=8)
+        self._adv_btn = second_button(tools, "Advanced  ▸", self._toggle_advanced, width=120)
         self._adv_btn.pack(side="right")
 
-        self._adv = ctk.CTkFrame(f, corner_radius=10)
-        a1 = ctk.CTkFrame(self._adv, fg_color="transparent"); a1.pack(fill="x", padx=14, pady=(10, 3))
+        self._adv, _sub = card(pane.top, "Advanced", "Leave these empty / 0x0 for the engine ECU: NoDiCE uses its "
+                                                     "built-in P1 ME9.0 bootloader.")
+        a1 = ctk.CTkFrame(self._adv, fg_color="transparent"); a1.pack(fill="x", padx=14, pady=(6, 3))
         ctk.CTkLabel(a1, text="Own bootloader (SBL .vbf):", width=190, anchor="w").pack(side="left")
         self.flash_sbl = file_entry(a1, False, [("VBF", "*.vbf"), ("All files", "*.*")],
                                     on_pick=self._refresh_start_choices)
@@ -1123,25 +1197,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         a2 = ctk.CTkFrame(self._adv, fg_color="transparent"); a2.pack(fill="x", padx=14, pady=3)
         ctk.CTkLabel(a2, text="Base address (for .bin):", width=190, anchor="w").pack(side="left")
         self.flash_base = ctk.CTkEntry(a2, width=110); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
-        ctk.CTkLabel(self._adv, text="Leave these empty / 0x0 for the engine ECU: NoDiCE uses its built-in P1 ME9.0 "
-                     "bootloader. No PIN is needed to read, log or flash the engine ECU on a P1 -- see the PIN "
-                     "page for why, and where a PIN does matter.",
-                     text_color=("gray38", "gray60"), wraplength=900, justify="left").pack(anchor="w", padx=14, pady=(4, 10))
-
-        # Experimental dashboard (DIM) controls -- writes to the cluster on the
-        # body bus. Command bytes come from a VIDA capture, not yet car-proven.
-        self._dim_row = ctk.CTkFrame(self._adv, fg_color="transparent")
-        ctk.CTkLabel(self._dim_row, text="Dashboard (experimental, not yet car-proven):",
-                     anchor="w").pack(anchor="w", padx=14)
-        dbtns = ctk.CTkFrame(self._dim_row, fg_color="transparent")
-        dbtns.pack(anchor="w", padx=14, pady=(2, 10))
-        for text, action in (("°C", "temp_c"), ("°F", "temp_f"), ("12h", "clock_12"),
-                             ("24h", "clock_24"), ("Gauge sweep", "sweep"), ("Lamp test", "lamps")):
-            ctk.CTkButton(dbtns, text=text, width=70, fg_color=("gray52", "gray35"),
-                          hover_color=("gray45", "gray45"),
-                          command=lambda a=action: self._on_dim(a)).pack(side="left", padx=(0, 6))
-        self._dim_row.pack(fill="x", pady=(0, 4))
-
+        self._sec_row_anchor = a2
         # Security access for the non-P1 platforms (NEVER TESTED). Volvo UDS
         # needs the car's 5-digit PIN; VAG needs the ECU's SA2 bytecode file.
         self._sec_row = ctk.CTkFrame(self._adv, fg_color="transparent")
@@ -1159,10 +1215,19 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                       command=lambda: self._browse_into(self.sec_sa2, "sa2",
                                                         [("SA2 bytecode", "*.bin *.sa2 *.txt"), ("All files", "*.*")])
                       ).pack(side="left")
-        self._sec_row.pack(fill="x", pady=(0, 4))
+        # What's in the file picked on the Flash card, and what a flash corrects.
+        self._cs_box = ctk.CTkFrame(self._adv, fg_color="transparent")
+        ctk.CTkLabel(self._cs_box, text="Checksums", font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w")
+        ctk.CTkLabel(self._cs_box, text="Wrong checksums are corrected by themselves on every flash. Here you can see "
+                     "every block of the file picked above, or save the corrected version as a new file.",
+                     text_color=theme.MUTED, justify="left").pack(anchor="w")
+        crow = ctk.CTkFrame(self._cs_box, fg_color="transparent")
+        crow.pack(anchor="w", pady=(4, 0))
+        second_button(crow, "Show checksum blocks", self._on_cs_check, width=170).pack(side="left")
+        second_button(crow, "Save corrected copy…", self._on_cs_fix, width=170).pack(side="left", padx=8)
         self._adv_open = False
 
-        self.flasher_log = self._log_box(f)
+        self.flasher_log = self._log_box(pane.bottom)
         self._flash_start_choices = []
         self.flash_sbl.bind("<FocusOut>", lambda _e: self._refresh_start_choices(), add="+")
         self.ecu_var.trace_add("write", lambda *_a: self._refresh_start_choices())
@@ -1173,37 +1238,36 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _toggle_advanced(self):
         self._adv_open = not self._adv_open
         if self._adv_open:
-            self._adv.pack(fill="x", padx=18, pady=(8, 0), before=self.flasher_log)
-            self._adv_btn.configure(text="⚙  Advanced ▾")
+            self._adv.pack(fill="x", padx=4, pady=4)
+            self._adv_btn.configure(text="Advanced  ▾")
         else:
             self._adv.pack_forget()
-            self._adv_btn.configure(text="⚙  Advanced ▸")
+            self._adv_btn.configure(text="Advanced  ▸")
 
     def _fast_loader(self):
         """True when the Flasher page's Loader is NoDiCE's own fast loader."""
         return self.loader_var.get() == self.LOADERS[1]
 
     def _on_loader(self):
-        """Show the choices that fit the loader (over Wireless there are none)."""
-        for w in (self._read_loader_row, self._flash_start_row, self._flash_loader_row, self._fast_opts,
-                  self._wl_note, self._compare_btn):
+        """Show the choices that fit the loader, the same ones Wired and Wireless."""
+        for w in (self._fast_note, self._flash_start_row, self._boot_box, self._wl_note, self._compare_btn):
             w.pack_forget()
-        fast = self._fast_loader()
+        if self._fast_loader():
+            self._fast_note.pack(anchor="w", padx=4, before=self._flasher_cols)
+            self._boot_box.pack(anchor="w", padx=14, pady=(4, 0), before=self._flash_info)
+            self._compare_btn.pack(side="left", padx=(10, 0))
+        else:
+            self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
+            self.allow_boot_var.set(False)
         if self.wireless_on:
             self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
-        else:
-            self._read_loader_row.pack(fill="x", padx=14, pady=3, before=self._read_save_row)
-            self._flash_loader_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
-            if fast:
-                self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
-            else:
-                self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
-        if fast or self.wireless_on:
-            self._compare_btn.pack(side="left", padx=(10, 0))
-        if not fast or self.wireless_on:
-            self.allow_boot_var.set(False)
+        self._update_flash_file_info()
 
     def _on_allow_boot(self):
+        self._ask_allow_boot()
+        self._update_flash_file_info()       # which checksums can be corrected depends on it
+
+    def _ask_allow_boot(self):
         if not self.allow_boot_var.get():
             return
         ok = messagebox.askyesno("Allow boot area writes?", parent=self, icon="warning", message=(
@@ -1243,7 +1307,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             with open(path, "rb") as fh:
                 data = fh.read()
         except OSError:
-            self._flash_info.configure(text="Can't open that file.", text_color=theme.RED); return
+            self._flash_info.configure(text="Can't open that file.", text_color=theme.BAD_TEXT); return
         if not path.lower().endswith(".bin") or len(data) != checksums.IMAGE_SIZE:
             self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for 2 MB P1 ME9.0 .bin files.)",
                                        text_color=("gray38", "gray60")); return
@@ -1252,11 +1316,21 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._flash_info.configure(text="⚠  " + res["problem"], text_color=("#9a6700", "#e5a50a"))
         elif res["ok"]:
             n = len(res["blocks"]) - res["unchecked"]
-            self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  checksums OK ({n} blocks)", text_color=theme.GREEN)
+            self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  checksums OK ({n} blocks)", text_color=theme.OK_TEXT)
         else:
-            bad = sum(1 for b in res["blocks"] if not b.ok and not b.unknown)
-            self._flash_info.configure(text=f"✖  {bad} checksum block(s) wrong: fix them on the Checksum page",
-                                       text_color=theme.RED)
+            self._show_fix_info(data)
+
+    def _show_fix_info(self, data):
+        """The file's checksums are wrong: will a flash correct them?"""
+        try:
+            _image, fixed = checksums.correct_for_flash(data, self._flash_regions())
+        except ValueError as exc:
+            self._flash_info.configure(text="✖  Wrong checksums that this flash can't correct: "
+                                            + str(exc).split("\n")[0], text_color=theme.BAD_TEXT)
+        else:
+            self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  {len(fixed)} wrong checksum block(s), "
+                                            "corrected as it flashes. Your file isn't changed.",
+                                       text_color=theme.OK_TEXT)
 
     # ---- Logger -------------------------------------------------------------
     def _build_logger(self):
@@ -1273,13 +1347,16 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
         tabs = ctk.CTkTabview(f, anchor="nw", command=lambda: self._refresh_live_ui())
         self._logger_tabs = tabs
-        tabs.pack(fill="both", expand=True, padx=14, pady=(8, 4))
+        tabs.pack(fill="both", expand=True, padx=14, pady=(14, 4))
+        chip_row = ctk.CTkFrame(f, fg_color="transparent")       # above the tabs' box, on the right
+        chip_row.place(relx=1.0, x=-20, y=3, anchor="ne")
+        self.car_chip(chip_row, height=26)
         tabs.add("Parameters"); tabs.add("Graphs")
         self._build_params_tab(tabs.tab("Parameters"))
         self._build_plot_tab(tabs.tab("Graphs"))
 
         bottom = ctk.CTkFrame(f, fg_color="transparent")
-        bottom.pack(fill="x", padx=18, pady=(0, 10))
+        bottom.pack(fill="x", padx=18, pady=(0, 10), side="bottom", before=tabs)
         # Messages (was the Live Log tab): closed until you want it, and it
         # opens by itself when something goes wrong.
         self._msg_btn = ctk.CTkButton(bottom, text="▸  Messages", width=120, height=24, anchor="w",
@@ -1287,14 +1364,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                                       text_color=("gray30", "gray70"), command=self._toggle_messages)
         self._msg_btn.pack(anchor="w")
         self._msg_frame = ctk.CTkFrame(bottom, fg_color="transparent")
-        self.live_log = ctk.CTkTextbox(self._msg_frame, height=110, font=ctk.CTkFont(family="Consolas", size=12))
+        self._msg_grip = Grip(self._msg_frame, lambda: self.live_log.winfo_height(), self._set_msg_height,
+                              lambda: self._set_msg_height(None, True))
+        self._msg_grip.pack(fill="x")
+        self.live_log = ctk.CTkTextbox(self._msg_frame, height=saved_height(self.settings, "logger") or self.MSG_HEIGHT,
+                                       font=ctk.CTkFont(family="Consolas", size=12))
         self.live_log.pack(fill="x")
         self._msg_open = False
         ctrl = ctk.CTkFrame(bottom, fg_color="transparent"); ctrl.pack(fill="x", pady=(4, 0))
         self._msg_anchor = ctrl
         # Connect, Start/Stop and Save Log side by side (Space toggles logging,
         # for logging on the road).
-        self._connect_btn = ctk.CTkButton(ctrl, text="\U0001f50c  Connect ECU", width=170, height=46,
+        self._connect_btn = ctk.CTkButton(ctrl, text="Connect ECU", width=170, height=46,
                                            font=ctk.CTkFont(size=15),
                                            fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
                                            command=self._toggle_connection)
@@ -1306,13 +1387,16 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._log_btn.pack(side="left")
         from .tooltip import Tooltip
         Tooltip(self._log_btn, "Space starts / stops logging (when you're not typing in a box)")
-        self._save_log_btn = ctk.CTkButton(ctrl, text="\U0001f4be  Save Log…", width=120, height=46,
-                                           command=self._save_log)
+        self._save_log_btn = SplitButton(ctrl, "Save Log…", self._save_log,
+                                         [("Save Log…", self._save_log), ("Discard log…", self._discard_log)],
+                                         width=110, height=46, above=True)
         self._save_log_btn.pack(side="left", padx=10)
         self._saving_log = False
-        info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6)
-        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color=("gray40", "gray55"), anchor="e")
+        info = ctk.CTkFrame(ctrl, fg_color="transparent"); info.pack(side="right", padx=6, fill="x", expand=True)
+        self._log_status = ctk.CTkLabel(info, text="Disconnected • No log started", text_color=("gray40", "gray55"),
+                                        anchor="e", justify="right")
         self._log_status.pack(anchor="e")
+        wrap_to_width(self._log_status, info, 4)
         self._poll_info = ctk.CTkLabel(info, text="", text_color=("gray40", "gray55"), anchor="e")
         self._poll_info.pack(anchor="e")
         self._update_log_button()
@@ -1320,24 +1404,21 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _search_box(self, parent):
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        ctk.CTkLabel(row, text="\U0001f50e").pack(side="left")
-        ctk.CTkEntry(row, textvariable=self._param_q, width=300,
-                     placeholder_text="Search parameters (name, description, unit)").pack(side="left", padx=6)
-        ctk.CTkButton(row, text="✕", width=28, height=26, fg_color=("gray52", "gray35"), hover_color=("gray45", "gray45"),
-                      command=lambda: self._param_q.set("")).pack(side="left")
+        ctk.CTkLabel(row, text="Search", text_color=theme.MUTED).pack(side="left", padx=(2, 6))
+        ctk.CTkEntry(row, textvariable=self._param_q, width=260).pack(side="left")
+        second_button(row, "✕", lambda: self._param_q.set(""), width=28).pack(side="left", padx=4)
         return row
 
     def _build_params_tab(self, tab):
-        # One row: search on the left, then the file buttons, then the file name.
+        # Row 1: search and file name on the left, Load and Save on the right.
         top = self._search_box(tab)
         top.pack(fill="x", pady=(4, 6))
-        ctk.CTkButton(top, text="\U0001f4c2  Load .ecu/.csv", width=130, command=self._load_params).pack(side="left", padx=(18, 0))
-        ctk.CTkButton(top, text="\U0001f4be  Save", width=80, command=self._save_params).pack(side="left", padx=6)
-        ctk.CTkButton(top, text="Save As…", width=90, command=self._save_params_as).pack(side="left")
-        ctk.CTkButton(top, text="\U0001f5d1  Clear All", width=100, fg_color=("gray55", "gray40"),
-                      command=self._clear_params).pack(side="left", padx=6)
-        self._params_status = ctk.CTkLabel(top, text="No file loaded", text_color=("gray40", "gray55"))
-        self._params_status.pack(side="left", padx=6)
+        self._params_status = ctk.CTkLabel(top, text="No preset loaded", text_color=theme.MUTED)
+        self._params_status.pack(side="left", padx=8)
+        SplitButton(top, "Save", self._save_params, [("Save", self._save_params), ("Save As…", self._save_params_as)],
+                    fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER, width=70,
+                    outside=self._logger_tabs.cget("fg_color")).pack(side="right")
+        ctk.CTkButton(top, text="Load", width=76, height=30, command=self._load_params).pack(side="right", padx=8)
 
         # Mustang (Ford_S197) only: built-in OBD-II set + Ford mode 22 scan.
         self._ford_row = ctk.CTkFrame(tab, fg_color="transparent")
@@ -1351,7 +1432,24 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                      ).pack(side="left", padx=8)
         self._ford_row_anchor = top
 
-        tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 6))
+        # Row 2: what you do with the parameters. Rarely used ones are in More.
+        act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 6))
+        self._add_btn = menu_button(act, "Add", [], width=80)       # filled in by _apply_feature_gating()
+        self._add_btn.pack(side="left")
+        second_button(act, "Edit", self._edit_param, width=70).pack(side="left", padx=6)
+        self._units_btn = second_button(act, "Units ▾", self._units_menu_btn, width=80)
+        self._units_btn.pack(side="left")
+        second_button(act, "Remove", self._remove_param, width=80, text_color=theme.BAD_TEXT).pack(side="left", padx=6)
+        menu_button(act, "More", [
+            ("Match to A2L…", self._match_to_a2l), None,
+            ("Enable all", lambda: self._set_all(True)), ("Disable all", lambda: self._set_all(False)), None,
+            ("Clear the whole list", self._clear_params)], width=80).pack(side="right")
+        second_button(act, "Reset Min/Max", self._reset_minmax, width=120).pack(side="right", padx=6)
+
+        ctk.CTkLabel(tab, height=18, text_color=theme.MUTED, font=ctk.CTkFont(size=12),
+                     text="Double-click a row to edit it, right-click for units. Drag a column's edge to resize it, "
+                          "double-click the edge to fit it.").pack(side="bottom", anchor="w", padx=4)
+        tree_frame = ctk.CTkFrame(tab, corner_radius=8); tree_frame.pack(fill="both", expand=True, pady=(0, 4))
         theme.follow(self._style_tree)
         # The On column is the tree column (#0) so it can show a toggle switch
         # image: a plain ☑/☐ character was tiny and hard to hit.
@@ -1380,45 +1478,35 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
         self.tree.bind("<Button-3>", self._on_tree_right_click)
         enable_autosize(self.tree)
+        remember_widths(self.tree, self.settings, "logger")
+        self._fit_columns()
         self.tree.bind("<B1-Motion>", self._on_tree_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._on_tree_drop, add="+")
 
-        act = ctk.CTkFrame(tab, fg_color="transparent"); act.pack(fill="x", pady=(0, 4))
-        ctk.CTkButton(act, text="＋  Add", width=90, command=self._add_param).pack(side="left")
-        ctk.CTkButton(act, text="\U0001f50e  Add from A2L…", width=140, command=self._add_from_a2l).pack(side="left", padx=(6, 0))
-        ctk.CTkButton(act, text="\U0001f517  Match to A2L…", width=140, command=self._match_to_a2l).pack(side="left", padx=(6, 0))
-        ctk.CTkButton(act, text="✏  Edit", width=90, command=self._edit_param).pack(side="left", padx=6)
-        self._units_btn = ctk.CTkButton(act, text="\U0001f4d0  Units ▾", width=95, command=self._units_menu_btn)
-        self._units_btn.pack(side="left", padx=(0, 6))
-        ctk.CTkButton(act, text="✕  Remove", width=100, fg_color="#8b0000", hover_color="#600000", command=self._remove_param).pack(side="left")
-        ctk.CTkButton(act, text="Enable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(True)).pack(side="left", padx=(14, 4))
-        ctk.CTkButton(act, text="Disable All", width=90, fg_color=("gray52", "gray35"), command=lambda: self._set_all(False)).pack(side="left")
-        ctk.CTkButton(act, text="↺  Reset Min/Max", width=125, fg_color=("gray52", "gray35"),
-                      hover_color=("gray42", "gray25"), command=self._reset_minmax).pack(side="left", padx=(4, 0))
-        ctk.CTkLabel(act, text="Double-click to edit  •  right-click for units",
-                     text_color=("gray40", "gray55")).pack(side="right", padx=6)
+
+    def _fit_columns(self):
+        """Each column as wide as its heading and contents need (columns you
+        resized yourself keep your width)."""
+        fit_all(self.tree, dict(zip(theme.TREE_COLS, theme.TREE_WIDTHS)), self.settings, "logger",
+                samples={"live": "-12345.678", "minmax": "-1234.56/12345.67"})
 
     def _build_plot_tab(self, tab):
         self._search_box(tab).pack(fill="x", pady=(4, 2))
         toolbar = ctk.CTkFrame(tab, fg_color="transparent"); toolbar.pack(fill="x", pady=(4, 6))
         ctk.CTkLabel(toolbar, text="Plots:", text_color=("gray30", "gray70")).pack(side="left", padx=(2, 6))
-        ctk.CTkButton(toolbar, text="−", width=28, height=26, fg_color=("gray52", "gray35"),
-                      command=lambda: self._set_plot_count(self._plot_count - 1)).pack(side="left")
+        second_button(toolbar, "−", lambda: self._set_plot_count(self._plot_count - 1), width=28, height=26).pack(side="left")
         self._plot_count_lbl = ctk.CTkLabel(toolbar, text="1", width=24, font=ctk.CTkFont(size=13, weight="bold"))
         self._plot_count_lbl.pack(side="left", padx=2)
-        ctk.CTkButton(toolbar, text="+", width=28, height=26, fg_color=("gray52", "gray35"),
-                      command=lambda: self._set_plot_count(self._plot_count + 1)).pack(side="left")
+        second_button(toolbar, "+", lambda: self._set_plot_count(self._plot_count + 1), width=28, height=26).pack(side="left")
         ctk.CTkLabel(toolbar, text="Window:", text_color=("gray30", "gray70")).pack(side="left", padx=(16, 4))
         self._plot_win = ctk.CTkOptionMenu(toolbar, values=theme.WINDOW_CHOICES, width=78, height=26,
                                            command=self._on_window_change)
         self._plot_win.set("30s"); self._plot_win.pack(side="left")
         self._pause_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(toolbar, text="Pause", variable=self._pause_var, width=70).pack(side="left", padx=(16, 4))
-        ctk.CTkButton(toolbar, text="Clear Traces", width=95, height=26, fg_color=("gray52", "gray35"),
-                      command=self._clear_traces).pack(side="left", padx=(8, 0))
+        second_button(toolbar, "Clear Traces", self._clear_traces, width=95, height=26).pack(side="left", padx=(8, 0))
         self._only_plotted_var = tk.BooleanVar(value=False)
-        self._only_btn = ctk.CTkButton(toolbar, text="Hide unselected", width=130, height=26, fg_color=("gray52", "gray35"),
-                                       command=self._toggle_only_plotted)
+        self._only_btn = second_button(toolbar, "Hide unselected", self._toggle_only_plotted, width=130, height=26)
         self._only_btn.pack(side="left", padx=(8, 0))
         ctk.CTkLabel(toolbar, text="Click a name: off → Y1 → Y2  •  double-click an axis to set its range",
                      text_color=("gray40", "gray55")).pack(side="right", padx=6)
@@ -1431,6 +1519,20 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             for i in range(theme.MAX_PLOTS)
         ]
         self._apply_plot_layout()
+
+    MSG_HEIGHT = 110
+
+    def _set_msg_height(self, px, final):
+        """The Messages box was dragged to a new height (None = back to normal)."""
+        s = ctk.ScalingTracker.get_widget_scaling(self)
+        if px is None:
+            height = None
+        else:
+            most = self.frames["logger"].winfo_height() / s - 380      # leave the table some room
+            height = round(max(50, min(px / s, max(most, self.MSG_HEIGHT))))
+        self.live_log.configure(height=height or self.MSG_HEIGHT)
+        if final:
+            save_height(self.settings, "logger", height)
 
     def _toggle_messages(self, show=None):
         show = (not self._msg_open) if show is None else show
@@ -1445,30 +1547,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._msg_btn.configure(text=("▾  Messages" if show else "▸  Messages"))
 
     # -- generic widgets ------------------------------------------------------
-    def _file_row(self, parent, label, save=False, types=None):
-        types = types or [("All files", "*.*")]
-        row = ctk.CTkFrame(parent, fg_color="transparent"); row.pack(fill="x", pady=3)
-        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
-        entry = ctk.CTkEntry(row, width=360); entry.pack(side="left", padx=4, fill="x", expand=True)
-        key = f"row:{label}"
-        def browse():
-            path = (self._ask_save(key, filetypes=types) if save
-                    else self._ask_open(key, filetypes=types))
-            if path:
-                entry.delete(0, "end"); entry.insert(0, path)
-        ctk.CTkButton(row, text="Browse…", width=80, command=browse).pack(side="left")
-        return entry
-
-    def _entry_row(self, parent, label, default=""):
-        row = ctk.CTkFrame(parent, fg_color="transparent"); row.pack(fill="x", pady=3)
-        ctk.CTkLabel(row, text=label, width=210, anchor="w").pack(side="left")
-        entry = ctk.CTkEntry(row, width=160); entry.insert(0, default); entry.pack(side="left", padx=4)
-        return entry
-
     def _log_box(self, parent):
-        box = ctk.CTkTextbox(parent, font=ctk.CTkFont(family="Consolas", size=12))
-        box.pack(fill="both", expand=True, padx=14, pady=8)
-        return box
+        box = MessageBox(parent)
+        box.pack(fill="both", expand=True)
+        return box.text
 
     def _style_tree(self):
         style = ttk.Style()
@@ -1510,6 +1592,13 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             style.map(name, background=[("active", p["sb_thumb_hover"]),
                                         ("!active", p["sb_thumb"])])
 
+    _STEP_LOGS = ("flasher", "dash")      # these list every step of a job, with its time
+
+    def _log_for(self, which):
+        """The Messages box for a job's `log` name."""
+        return {"conn": self.conn_log, "dash": self.dash.log, "live": self.live_log,
+                "pin": self.pin_log}.get(which, self.flasher_log)
+
     def _log(self, box, text):
         box.insert("end", text + "\n"); box.see("end")
 
@@ -1521,23 +1610,24 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.events.put((kind, payload))
 
     def _run(self, fn, log="flasher", car=True, kind=None, wireless=False):
-        """Run `fn` on a worker thread. Errors go to the Output box of the tab
-        that started it (`log` = "conn" | "flasher" | "live"). Returns False if
-        it couldn't start. `wireless` jobs leave the wired adapter alone."""
+        """Run `fn` on a worker thread. Errors go to the Messages of the page
+        that started it (`log` = "conn" | "flasher" | "dash" | "live" | "pin" | "dtc"). Returns False if
+        it couldn't start. While Wireless is picked, the WiCAN is the adapter;
+        `wireless` = this is one of _wireless_run's own jobs."""
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return False
-        if not wireless:
-            if self.needs_wire():
-                return False
-            if self.selected_device() is None:
-                self._status("No adapter selected (Connection tab → Refresh)."); return False
-            if self._can_tab_connected():
-                return False
-            if car and not self._platform_ok():
-                return False
-            if self._connected and not self.release_logger(self):
-                # The Logger holds the adapter open; a second open fails instantly.
-                return False
+        if self.selected_device() is None:
+            self._status(f"No adapter selected (Connection page → {'Search' if self.wireless_on else 'Refresh'}).")
+            return False
+        if self._can_tab_connected():
+            return False
+        if car and not wireless and not self._platform_ok():
+            return False
+        if self.wireless_on and not wireless:
+            return self._through_wican(fn, log, kind)
+        if self._connected and not self.release_logger(self):
+            # The Logger holds the adapter open; a second open fails instantly.
+            return False
         self._count_use()
         self.busy = True
         self._update_awake()             # PC sleep would cut the adapter mid-job
@@ -1617,8 +1707,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.progress.set(0)
         self.progress.pack_forget()      # back to hidden while idle
         took = self._fmt_elapsed(time.time() - self._job_start)
-        if self._job_log == "flasher":
-            self._log(self.flasher_log, f"  (finished after {took})")
+        if self._job_log in self._STEP_LOGS:
+            self._log(self._log_for(self._job_log), f"  (finished after {took})")
         self.status_var.set(f"{self._job_status}   (took {took})")
 
     def _wrap(self, fn, log="flasher"):
@@ -1645,7 +1735,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         first = (str(exc).strip().splitlines() or [""])[0]
         if len(first) > 160:
             first = first[:157] + "..."
-        where = "Messages" if log == "live" else "the Output box"
+        where = "Messages"
         self._post("status", f"{prefix}: {first}  (full text in {where})" if first
                    else f"{prefix} -- see {where}.")
 
@@ -1712,9 +1802,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if device is None:
             self._status("No adapter selected."); return
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
+        platform = self.selected_platform()
         def work():
-            res = operations.read_identity(device, pins, self._cb_status(),
-                                           platform=self.selected_platform())
+            res = operations.read_identity(device, pins, self._cb_status(), platform=platform)
             out = lambda t: self._post("log", ("conn", t))
             if res.get("lines"):          # platforms that format their own report (Ford S197)
                 for line in res["lines"]:
@@ -1788,8 +1878,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     # -- Flasher actions ------------------------------------------------------
     def _on_wakeup(self):
+        if self.wireless_on:
+            self._wireless_wake(); return
         d, p = self.selected_device(), self.selected_pins()
-        self._run(lambda: operations.wakeup(d, p, self._cb_status()))
+        self._run(lambda: operations.wakeup(d, p, self._cb_status()),
+                  log="dash" if self._page == "dash" else "flasher")
 
     def _on_set_clock(self):
         d, p = self.selected_device(), self.selected_pins()
@@ -1799,7 +1892,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 operations.set_clock(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        self._run(work, log="dash")
 
     def _on_find_body_bus(self):
         d, p = self.selected_device(), self.selected_pins()
@@ -1809,7 +1902,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 operations.find_body_bus(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        self._run(work, log="dash")
 
     def _on_listen_body_bus(self):
         if not messagebox.askokcancel(
@@ -1825,7 +1918,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 operations.listen_body_bus(d, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        self._run(work, log="dash")
 
     def _on_sleep_test(self):
         which = messagebox.askchoice(
@@ -1854,19 +1947,19 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 operations.dim_action(d, p, action, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work)
+        self._run(work, log="dash")
 
     def _on_test(self):
         d, p = self.selected_device(), self.selected_pins()
         def work():
             res = operations.test_connection(d, p, self._cb_status())
             if res.get("ok"):
-                self._post("log", ("flasher", "  Test OK. Reply: " + " ".join(f"{b:02X}" for b in res["vin_raw"])))
+                self._post("log", ("conn", "  Test OK. Reply: " + " ".join(f"{b:02X}" for b in res["vin_raw"])))
             else:
-                self._post("log", ("flasher", f"  Test failed: {res.get('error')}"))
-                self._post("log", ("flasher", "  (If nothing replies, try the other CAN pins on Connection.)"))
-        self._run(work)
-
+                self._post("log", ("conn", f"  Test failed: {res.get('error')}"))
+                self._post("log", ("conn", "  (If nothing replies, try the other CAN pins under Advanced.)"))
+        if self._run(work, log="conn"):
+            self._log(self.conn_log, f"Testing the connection via {d.name} ...")
 
     def _not_built_here(self):
         """Platforms whose Read/Flash aren't built yet (Ford S197 step 1) say so
@@ -1907,6 +2000,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._status("With NoDiCE fast, read inside the 2 MB flash in 0x100-byte steps "
                              "(e.g. start 0x20000, size 0x1000)."); return
             total = sum(hi - lo for lo, hi in regions)
+        if self.wican_does_it():
+            stock = None
+            if not fast:
+                try:
+                    stock = operations.me9_read_loader(ecu, regions, sbl)
+                except (ValueError, OSError) as exc:
+                    messagebox.showwarning("Can't read this", parent=self, message=str(exc))
+                    self._status("Read not started -- see the message."); return
+            if not self._read_time_ok(total, fast=fast):
+                self._status("Read not started."); return
+            self._wireless_read(regions, out, stock, p1.ME9_FULL_IMAGE_SIZE if fast else image_size)
+            return
         def work():
             inc = self._cb_progress(total)
             operations.last_traffic_log = None
@@ -1934,7 +2039,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()
         if not fw:
-            self._status("Choose a firmware file (Flash tab)."); return
+            self._status("Choose a firmware file (Flasher page)."); return
         sbl = self.flash_sbl.get().strip() or None
         try:
             base = int(self.flash_base.get(), 0)
@@ -1951,10 +2056,13 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 return
             if choice != PROCEED:
                 self._status("Flash cancelled."); return
-        if self.wireless_on:
-            self._wireless_flash(FLASH); return
+        by_itself = self.wican_does_it()
         if self._fast_loader():
-            self._fast_flash(d, p, ecu, fw, compare_only=False); return
+            if by_itself:
+                self._wireless_flash(FLASH)
+            else:
+                self._fast_flash(d, p, ecu, fw, compare_only=False)
+            return
         try:
             start = self._flash_start()
         except ValueError as exc:
@@ -1965,18 +2073,15 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
             self._status("Flash not started -- see the message."); return
-        cs = plan.get("checksum")
+        cs, fixed, image = plan.get("checksum"), [], None
         if cs is not None and not cs["ok"]:
-            if cs["problem"]:
-                messagebox.showwarning("Checksums not checked", parent=self, message=(
-                    cs["problem"] + "\n\nNoDiCE won't flash a P1 ME9.0 file whose checksums it can't check."))
-            else:
-                bad = sum(1 for b in cs["blocks"] if not b.ok and not b.unknown)
-                messagebox.showwarning("Checksums are wrong", parent=self, message=(
-                    f"{bad} checksum block(s) in this file are wrong, so the car would not start.\n\n"
-                    "Open the Checksum page, check this file and save a corrected copy, "
-                    "then flash the corrected copy."))
-            self._status("Flash not started -- checksums."); return
+            # Wrong checksums: flash a corrected copy, your file stays as it is.
+            with open(fw, "rb") as fh:
+                got = self._fix_checksums(fh.read(), plan["regions"])
+            if got is None:
+                return
+            image, fixed = got
+        by_itself = by_itself and plan["me9"]       # with another bootloader, NoDiCE does it through the WiCAN
         backup = None
         regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
         warn = ("\n\nThe bootloader ERASES these areas first. If the flash stops part-way, "
@@ -1990,17 +2095,35 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 f"This WRITES firmware to ECU 0x{ecu:02X}.\n\n"
                 f"File: {os.path.basename(fw)}\n"
                 f"Writes: {regions} (0x{plan['bytes']:X} bytes)\n"
-                + (f"Checksums: {len(cs['blocks']) - cs['unchecked']} blocks OK"
-                   + (f" ({cs['unchecked']} over unread areas not checked; flashing doesn't touch those)"
-                      if cs['unchecked'] else "") + "\n" if cs else "")
+                + ((self._fixed_text(fixed) if fixed else
+                    f"Checksums: {len(cs['blocks']) - cs['unchecked']} blocks OK"
+                    + (f" ({cs['unchecked']} over unread areas not checked; flashing doesn't touch those)"
+                       if cs['unchecked'] else "") + "\n") if cs else "")
                 + f"{warn}"
-                "\n\nNot yet tested on your car. Proceed?")):
+                + (self.WIRELESS_FLASH_TEXT if by_itself else
+                   (self.STAY_CLOSE_TEXT if self.wireless_on else "") + "\n\nNot yet tested on your car. Proceed?"))):
             self._status("Flash cancelled."); return
+        copy = None
+        if image is not None:
+            copy = self._corrected_copy(image, fw)
+            if copy is None:
+                return
+            again = operations.flash_plan(ecu, copy.path, base, sbl, start)
+            if not (again["checksum"] or {}).get("ok") or again["regions"] != plan["regions"]:
+                copy.remove()
+                self._status("Flash not started: the corrected copy didn't check out."); return
+            plan = again                 # what gets written is the corrected copy
+        if by_itself:
+            if copy:
+                copy.remove()            # the plan already holds its bytes
+            self._wireless_stock_flash(plan, fixed); return
+        source = copy.path if copy else fw
         def work():
             inc = self._cb_progress(plan["bytes"])
             operations.last_traffic_log = None
+            self._post_fixed(fixed)
             try:
-                res = operations.flash_firmware(d, ecu, fw, backup, base_address=base, pins=p, sbl_path=sbl,
+                res = operations.flash_firmware(d, ecu, source, backup, base_address=base, pins=p, sbl_path=sbl,
                                                 start=start, on_status=self._cb_status(),
                                                 on_state=self._cb_state(),
                                                 on_progress=inc, should_stop=self._should_stop_or_pause,
@@ -2011,17 +2134,31 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
+                if copy is not None:
+                    copy.remove()
                 self._note_traffic_log()
-        if not self._battery_ok_to_start("flash"):
-            self._status("Flash not started."); return
-        self._run(work, kind="flash")
+        ready = self._battery_ok_to_start("flash")
+        if not ready:
+            self._status("Flash not started.")
+        if not (ready and self._run(work, kind="flash")) and copy is not None:
+            copy.remove()
+
+    def _corrected_copy(self, image, fw):
+        """The corrected image as a temporary file (caller removes it), or None."""
+        try:
+            return checksums.CorrectedCopy(image, fw)
+        except OSError as exc:
+            messagebox.showwarning("Can't make the corrected copy", parent=self, message=(
+                f"NoDiCE couldn't save the corrected copy to flash from:\n{exc}\n\nNothing was sent to the car."))
+            self._status("Flash not started -- see the message.")
+            return None
 
     def _on_compare(self):
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()
         if not fw:
-            self._status("Choose a firmware file (Flash tab)."); return
-        if self.wireless_on:
+            self._status("Choose a firmware file (Flasher page)."); return
+        if self.wican_does_it():
             self._wireless_flash(COMPARE); return
         self._fast_flash(d, p, ecu, fw, compare_only=True)
 
@@ -2033,30 +2170,47 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
             self._status("Not started -- see the message."); return
         allow_boot = bool(self.allow_boot_var.get()) and not compare_only
-        if not compare_only:
-            cs = checksums.check(image)
-            if not cs["ok"]:
-                messagebox.showwarning("Checksums", parent=self, message=(
-                    (cs["problem"] or "Some checksum blocks in this file are wrong, so the car would not start.")
-                    + "\n\nOpen the Checksum page, check this file and save a corrected copy, then flash that."))
-                self._status("Flash not started -- checksums."); return
+        fixed = []
+        if compare_only:
+            # Compare with what a flash would write: the corrected version, if it can be made.
+            try:
+                image, fixed = checksums.correct_for_flash(image, fast_ops.NORMAL_AREA)
+            except ValueError:
+                pass
+        else:
+            got = self._fix_checksums(image, (fast_ops.FULL,) if allow_boot else fast_ops.NORMAL_AREA)
+            if got is None:
+                return
+            image, fixed = got
             if not messagebox.askyesno("Confirm fast flash", parent=self, message=(
                     f"This WRITES to ECU 0x{ecu:02X} with NoDiCE's own fast loader.\n\n"
-                    f"File: {os.path.basename(fw)}\n\n"
+                    f"File: {os.path.basename(fw)}\n" + self._fixed_text(fixed) + "\n"
                     "NoDiCE first compares every flash block with the file, then erases and rewrites "
                     "only the blocks that differ (and the block holding the 'software valid' marker, last). "
                     + ("Boot area writes are ALLOWED for this flash.\n\n" if allow_boot else
                        "The boot area and the 0x90000 block are never touched.\n\n")
                     + "If the flash stops part-way, the ECU waits in its bootloader: just flash again.\n\n"
+                    + (self.STAY_CLOSE_TEXT.strip() + "\n\n" if self.wireless_on else "") +
                     "The fast loader is experimental and hasn't run on a car yet. Proceed?")):
                 self._status("Flash cancelled."); return
+        copy = None
+        if fixed:
+            copy = self._corrected_copy(image, fw)
+            if copy is None:
+                return
+        source = copy.path if copy else fw
         def work():
+            if compare_only and fixed:
+                self._post("log", ("flasher", f"  {len(fixed)} checksum block(s) in this file are wrong: comparing "
+                                              "with the corrected version, as a flash would write it."))
+            elif fixed:
+                self._post_fixed(fixed)
             bar = {"inc": lambda n: None}
             def planned(total):
                 bar["inc"] = self._cb_progress(total)
             operations.last_traffic_log = None
             try:
-                res = fast_ops.fast_flash(d, ecu, fw, pins=p, allow_boot=allow_boot,
+                res = fast_ops.fast_flash(d, ecu, source, pins=p, allow_boot=allow_boot,
                                           compare_only=compare_only, on_status=self._cb_status(),
                                           on_state=self._cb_state(),
                                           on_progress=lambda n: bar["inc"](n), on_plan=planned,
@@ -2069,12 +2223,19 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self._post("log", ("flasher", f"  Fast flash finished: wrote 0x{res['bytes']:X} bytes "
                                                   f"in {len(res['steps'])} block(s)."))
             finally:
+                if copy is not None:
+                    copy.remove()
                 self._note_traffic_log()
         kind = "read" if compare_only else "flash"
-        if not self._battery_ok_to_start(kind):
-            self._status("Not started."); return
-        if self._run(work, kind=kind) and allow_boot:
+        ready = self._battery_ok_to_start(kind)
+        if not ready:
+            self._status("Not started.")
+        started = ready and self._run(work, kind=kind)
+        if not started and copy is not None:
+            copy.remove()
+        if started and allow_boot:
             self.allow_boot_var.set(False)      # boot writes are allowed for one flash only
+            self._update_flash_file_info()
 
     # -- battery voltage -----------------------------------------------------------
     def _on_device_for_vbatt(self):
@@ -2086,9 +2247,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _on_vbatt(self, volts):
         z = vbatt.zone(volts)
         from .vbatt_dialog import ZONE_COLORS, fmt
-        self._vbatt_btn.configure(text=f"\U0001f50b  {fmt(volts) if volts is not None else '-- V'}",
+        self._vbatt_btn.configure(text=fmt(volts) if volts is not None else "-- V",
                                   text_color=ZONE_COLORS[z])
-        if self._vbatt_dialog is not None:
+        # Over Wireless the popup shows the WiCAN's reading; there's no other then.
+        if self._vbatt_dialog is not None and (volts is not None or not self.wireless_on):
             self._vbatt_dialog.update_voltage(volts)
         low = volts is not None and volts < vbatt.LOW
         if (low and self.busy and self._job_kind in ("read", "flash") and not self._vbatt_ignored
@@ -2128,7 +2290,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         elif mins is not None:
             took = (f"On {plat} this read takes about {mins} minutes"
                     + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
-                       if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
+                       if nbytes < platforms.READ_BYTES.get(plat, 0) else ".")
+                    + (" That's with a wired adapter: it hasn't been timed through a WiCAN yet and may well "
+                       "take longer." if self.wireless_on else ""))
         else:
             took = "Reading an ECU is a long process: expect it to take a long time."
         return messagebox.askokcancel(
@@ -2145,8 +2309,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         volts = self.vbatt.fresh()
         if volts is None and self._vbatt_dll:
             volts = self.vbatt.poll()        # a quick reading right now
-        if volts is None or volts >= vbatt.LOW:
-            return True
+        return volts is None or volts >= vbatt.LOW or self._ask_low_battery(job, volts)
+
+    def _ask_low_battery(self, job, volts):
+        """The voltage popup before a job. True = go on (also with "Ignore")."""
         if self._vbatt_dialog is not None:
             self._vbatt_dialog.destroy(); self._vbatt_dialog = None
         dlg = VoltageDialog(self, mode=VB_PRESTART, job=job, volts=volts)
@@ -2187,7 +2353,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _note_traffic_log(self):
         if operations.last_traffic_log:
-            self._post("log", ("flasher", f"  CAN traffic saved to {operations.last_traffic_log} "
+            self._post("log", (self._job_log, f"  CAN traffic saved to {operations.last_traffic_log} "
                                           "(Settings → CAN traffic logs)"))
 
     # -- Flash start address ----------------------------------------------------
@@ -2239,6 +2405,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._refill_tree()
         self._status(f"Added {len(new)} standard OBD-II parameter(s).")
 
+    def _haldex_add(self):
+        """P1: add the passive Haldex (AWD) channels (listen-only)."""
+        if self._params_locked():
+            return
+        from ..platforms import haldex_p1
+        have = {p.name for p in self.params}
+        new = [p for p in haldex_p1.log_parameters() if p.name not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} Haldex channel(s). Listen only: nothing is sent to the car. Never tested, "
+                     "and the ones switched off are raw or estimated values.")
+
     def _ford_scan(self):
         """Mustang: ask the PCM which Ford mode 22 identifiers it answers."""
         if self._params_locked():
@@ -2271,13 +2449,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _load_params(self):
         if self._params_locked():
             return
-        path = self._ask_open("ecu", filetypes=[("ECU/CSV", "*.ecu *.csv"), ("All files", "*.*")])
+        path = self._ask_open("ecu", filetypes=[(presets.PRESET_LABEL, f"*{presets.PRESET_EXT} *.ecu *.csv"),
+                                                ("All files", "*.*")])
         if not path:
             return
         try:
-            self.params = operations.load_logger_parameters(path)
+            self.params, graphs = presets.load(path)
         except Exception as exc:
-            self._status(f"Could not read parameters: {exc}"); return
+            self._status(f"Could not load {os.path.basename(path)}: {exc}"); return
         self.ecu_path = path
         # No RAM logged twice (Gordon): drop rows listed twice, flag clashes.
         self.params, dropped, clashes = duplicates(self.params)
@@ -2295,7 +2474,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         # Every label the A2L knows is looked up there and found in your .bin;
         # labels you typed in yourself ("manual" / "edited") keep their address.
         self._match_to_a2l(auto=True)
-        self._load_plot_config()     # restore the saved live-plot layout, if any
+        self._apply_graphs(graphs)   # restore the saved Graphs setup, if any
+        self._fit_columns()
         self._mark_logger_saved()
         if changed:
             self._saved_sig = None       # fixed/removed rows: ask to save on close
@@ -2305,7 +2485,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _check_against_a2l(self, notes=()):
         """Make every label follow the A2L's Size / Signed / Factor / Offset /
         Bitmask / Unit, except properties you changed by hand (Edit). Gordon:
-        always use the A2L unless I changed it (an old .ecu had misopl1_w as
+        always use the A2L unless I changed it (an old file had misopl1_w as
         Signed, capping it near 50%). Says what changed, with any `notes`."""
         notes = list(notes)
         diffs = []
@@ -2326,28 +2506,46 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                          + lines)
         if notes:
             messagebox.showinfo("Parameters checked", parent=self,
-                                message="\n\n".join(notes) + "\n\nSave the .ecu to keep these changes.")
+                                message="\n\n".join(notes) + "\n\nSave to keep these changes.")
         return diffs
 
     def _save_params(self):
-        if not self.ecu_path:
+        """Save over the loaded preset. A file of the older type is left as it
+        is: it's saved as a new preset instead."""
+        if not presets.is_preset_name(self.ecu_path):
             return self._save_params_as()
-        save_parameters(self.ecu_path, self.params, self._plot_layout())
-        self._save_plot_config()
-        self._mark_logger_saved()
-        self._status("Saved.")
+        self._write_preset(self.ecu_path)
 
     def _save_params_as(self):
-        path = self._ask_save("ecu", defaultextension=".ecu", filetypes=[("ECU/CSV", "*.ecu *.csv")])
+        path = self._ask_save("ecu", initialfile=presets.new_name_for(self.ecu_path or "Log setup"),
+                              defaultextension=presets.PRESET_EXT,
+                              filetypes=[(presets.PRESET_LABEL, f"*{presets.PRESET_EXT}")])
         if not path:
             return
-        self.ecu_path = path; save_parameters(path, self.params, self._plot_layout())
-        self._save_plot_config()
+        if not presets.is_preset_name(path):         # another ending was typed: don't write over that file
+            path += presets.PRESET_EXT
+            if os.path.exists(path) and not messagebox.askyesno(
+                    "File exists", parent=self,
+                    message=f"“{os.path.basename(path)}” already exists.\nDo you want to save over it?"):
+                return
+        self._write_preset(path)
+
+    def _write_preset(self, path):
+        try:
+            presets.save(path, self.params, self._plot_layout())
+        except OSError as exc:
+            messagebox.showerror("Not saved", parent=self, message=f"Couldn't save the preset:\n{exc}")
+            return
+        self.ecu_path = path
         self._mark_logger_saved()
         self._params_status.configure(text=os.path.basename(path)); self._status("Saved.")
 
     def _clear_params(self):
         if self._params_locked():
+            return
+        if self.params and not messagebox.askyesno(
+                "Clear the whole list?", parent=self, default="no",
+                message=f"This takes all {len(self.params)} parameter(s) off the list. Your saved file isn't changed."):
             return
         self.params = []; self._refill_tree(); self._mark_logger_saved(); self._status("Cleared.")
 
@@ -2410,6 +2608,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self.tree.insert("", "end", iid=iid, values=self._row_values(prm), tags=self._row_tags(prm),
                              image=self._toggle_img[bool(prm.enabled)])
         if push:
+            self._fit_columns()
             self._push_params_live()
 
     def _push_params_live(self):
@@ -2605,7 +2804,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if hist is not None:
             hist.pop(prm.name, None)
         self._refill_tree()
-        self._status(f"{prm.name} now shown in {prm.shown_unit or 'its own unit'}. Save the .ecu to keep it.")
+        self._status(f"{prm.name} now shown in {prm.shown_unit or 'its own unit'}. Save to keep it.")
 
     def _add_param(self):
         if self._params_locked():
@@ -2647,7 +2846,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         """Look up every loaded label by name in the A2L and find it in your .bin.
 
         Labels the A2L doesn't have, and ones you typed yourself ("manual" /
-        "edited"), keep their address. With auto=True (after loading a .ecu)
+        "edited"), keep their address. With auto=True (after loading a preset)
         found addresses are used without asking."""
         if self._params_locked() or self._matching:
             return
@@ -2767,7 +2966,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             text += f"; {len(missing)} not found in your .bin (kept as they were)"
         if manual:
             text += f"; {manual} typed in by you or not in the A2L (kept as they were)"
-        self._status(text + ". Save the .ecu to keep it.")
+        self._status(text + ". Save to keep it.")
 
     def _edit_param(self):
         sel = self.tree.selection()
@@ -2821,9 +3020,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _apply_plot_layout(self):
         for slot in self._plot_slots:
-            slot.pack_forget()
-        for i in range(self._plot_count):
-            self._plot_slots[i].pack(fill="both", expand=True, pady=(0 if i == 0 else 4, 0))
+            slot.grid_forget()
+        box = self._plots_container
+        box.grid_columnconfigure(0, weight=1)
+        for i, slot in enumerate(self._plot_slots):
+            shown = i < self._plot_count
+            box.grid_rowconfigure(i, weight=1 if shown else 0, uniform="plots" if shown else "")   # equal heights
+            if shown:
+                slot.grid(row=i, column=0, sticky="nsew", pady=(0 if i == 0 else 4, 0))
         self._sync_plots()
 
     def _sync_plots(self):
@@ -2841,7 +3045,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     # -- unsaved-changes tracking (params + live-plot layout) -----------------
     def _logger_signature(self):
-        """A stable snapshot of everything a .ecu save would persist: the
+        """A stable snapshot of everything a preset save would persist: the
         parameter list and the live-plot layout. Compared at close time to
         decide whether to offer to save."""
         params = [
@@ -2850,18 +3054,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
              bool(p.enabled), p.source_addr, p.match, p.display_unit)
             for p in self.params
         ]
+        graphs = self._plot_layout()
         try:
-            plots = [slot.get_config() for slot in self._plot_slots]
-            hide = bool(self._only_plotted_var.get())
-            window = self._plot_win.get()
-        except Exception:  # noqa: BLE001 — UI not built yet / torn down
-            plots, hide, window = [], False, ""
-        try:
-            return json.dumps({"params": params, "plots": plots,
-                               "hide": hide, "window": window},
-                              sort_keys=True, default=str)
+            return json.dumps({"params": params, "graphs": graphs}, sort_keys=True, default=str)
         except TypeError:
-            return repr((params, plots, hide, window))
+            return repr((params, graphs))
 
     def _mark_logger_saved(self):
         """Call after load / save / clear: the current state is now the
@@ -2871,19 +3068,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _logger_dirty(self):
         return getattr(self, "_saved_sig", None) != self._logger_signature()
 
-    # -- live-plot settings, saved inside the .ecu ------------------------------
-    @staticmethod
-    def _plot_sidecar(ecu_path):
-        """Where v0.4.8-v0.5.10 kept the plot layout (a second file next to
-        the .ecu). Read once for old files, then removed on the next Save."""
-        return (ecu_path + ".plot.json") if ecu_path else None
-
+    # -- the Graphs setup, saved inside the preset ------------------------------
     def _plot_layout(self):
-        """The Graphs tab setup: which parameters are plotted on which axis
-        (per plot), the manual axis ranges, the window length, and the
-        Hide-unselected state. Saved inside the .ecu (Gordon: one file)."""
+        """The Graphs tab setup: how many plots, which parameters are plotted
+        on which axis (per plot), the manual axis ranges, the window length, and
+        the Hide-unselected state. Saved inside the preset (Gordon: one file)."""
         try:
             return {
+                "count": self._plot_count,
                 "hide_unselected": bool(self._only_plotted_var.get()),
                 "window": self._plot_win.get(),
                 "plots": [slot.get_config() for slot in self._plot_slots],
@@ -2891,25 +3083,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         except Exception:  # noqa: BLE001 - never block saving the parameters
             return None
 
-    def _save_plot_config(self):
-        """The layout now lives in the .ecu itself: remove the old second file."""
-        side = self._plot_sidecar(self.ecu_path)
-        if side and os.path.exists(side):
-            try:
-                os.remove(side)
-            except OSError:
-                pass
-
-    def _load_plot_config(self):
-        """Restore the live-plot layout saved in the .ecu (or its old .plot.json)."""
-        if not self.ecu_path:
-            return
-        cfg = load_plot_layout(self.ecu_path)
+    def _apply_graphs(self, cfg):
+        """Restore the Graphs setup saved in a preset."""
         if not isinstance(cfg, dict):
             return
         plots = cfg.get("plots") or []
         for i, slot in enumerate(self._plot_slots):
             slot.apply_config(plots[i] if i < len(plots) else {})
+        self._set_plot_count(presets.plot_count(cfg, theme.MAX_PLOTS))
         win = cfg.get("window")
         if win:
             try:
@@ -2927,7 +3108,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         on = not self._only_plotted_var.get()
         self._only_plotted_var.set(on)
         self._only_btn.configure(text="Show all" if on else "Hide unselected",
-                                 fg_color=theme.BLUE if on else ("gray52", "gray35"))
+                                 fg_color=theme.BLUE if on else theme.SECOND["fg_color"],
+                                 text_color="white" if on else theme.SECOND["text_color"])
         self._sync_plots()
 
     def _on_window_change(self, val):
@@ -2947,7 +3129,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._connected = False
         self._csv_active = None
         self._recording = False
-        self._connect_btn.configure(text="\U0001f50c  Connect ECU", fg_color=theme.BLUE)
+        self._connect_btn.configure(text="Connect ECU", fg_color=theme.BLUE)
         self._logger_session = None
         self._update_log_status()
         self._update_awake()
@@ -2981,10 +3163,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         return True
 
     def _toggle_connection(self):
+        self._record_when_connected = False
         if self._connected:
             self._logger_disconnected()
-            return
-        if self.needs_wire():
             return
         device = self.selected_device()
         if device is None:
@@ -3003,16 +3184,28 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             return
         if not self._platform_ok():
             return
+        # The WiCAN polls the ECU's memory by itself. Channels that are heard on
+        # the bus (Haldex) and other ECUs go through it like a wired adapter.
+        by_itself = self.wican_does_it() and not any(p.enabled and p.kind == "can" for p in self.params)
+        if self.wireless_on:
+            self._wireless_check(lambda: self._connect_logger(device, by_itself), "live"); return
         self._count_use()
+        self._connect_logger(device)
+
+    def _connect_logger(self, device, by_itself=False):
+        """Start the Logger over this adapter. `by_itself`: with the WiCAN's own script."""
         self._logger_stop.clear()
         self._connected = True
         self._plot_start = time.time()
         self._plot_history = {}
         self._sync_plots()
-        self._connect_btn.configure(text="\U0001f50c  Disconnect ECU", fg_color="#8b0000")
-        session = operations.logger_session(device, self.params, self.selected_pins(),
-                                            platform=self.selected_platform(),
-                                            on_status=lambda m: self._post("loggerstatus", m))
+        self._connect_btn.configure(text="Disconnect ECU", fg_color="#8b0000")
+        if by_itself:
+            session = self._wireless_logger_session(device)
+        else:
+            session = operations.logger_session(device, self.params, self.selected_pins(),
+                                                platform=self.selected_platform(),
+                                                on_status=lambda m: self._post("loggerstatus", m))
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
         def work():
@@ -3032,6 +3225,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._logger_thread.start()
         self._update_log_status()
         self._update_awake()
+        if self._record_when_connected:
+            self._start_logging()
 
     # Works like the v1.5.0 wrapper: Connect shows live values only (min/max in
     # memory). Start Logging records a session to tempLog_NNN.csv (connecting
@@ -3070,6 +3265,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if not self._connected:
             self._toggle_connection()
             if not self._connected:
+                self._record_when_connected = self.wireless_on and self.busy    # it's still connecting
                 return
         try:
             path = self._next_temp_path()
@@ -3116,15 +3312,24 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _update_log_button(self):
         if self._recording:
-            self._log_btn.configure(text="⏹  Stop Logging", fg_color=theme.RED, hover_color=theme.RED_HOVER)
+            self._log_btn.configure(text="Stop Logging", fg_color=theme.RED, hover_color=theme.RED_HOVER)
         else:
-            self._log_btn.configure(text="▶  Start Logging", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
+            self._log_btn.configure(text="Start Logging", fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER)
 
     def _param_problem(self):
         """A plain message if an enabled parameter can't be logged, else None."""
+        enabled = [p for p in self.params if p.enabled]
+        kinds = {getattr(p, "kind", "mem") for p in enabled}
+        if "can" in kinds and len(kinds) > 1:
+            return ("Can't connect: the Haldex (AWD) channels are logged passively on their own. "
+                    "Disable the other parameters, or disable the Haldex channels, and connect again.")
         bad = []
         for p in self.params:
             if not p.enabled:
+                continue
+            if getattr(p, "kind", "mem") == "can":
+                # CAN-decoded channels (Haldex): addr is a 29-bit frame id, not
+                # a RAM address, so the RAM-address limits don't apply.
                 continue
             if p.addr <= 0:
                 bad.append(f"{p.name}: address is 0x0")
@@ -3155,7 +3360,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         # Joining an hour of logging can be tens of MB: do it on a worker
         # thread so the window keeps responding (it froze for a while before).
         self._saving_log = True
-        self._save_log_btn.configure(state="disabled", text="Saving…")
+        self._save_log_btn.set_main(state="disabled", text="Saving…")
         self._log_status.configure(text=f"Saving {os.path.basename(path)}…")
 
         def work():
@@ -3166,19 +3371,54 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._post("log_saved", {"path": path, "error": str(exc)})
         threading.Thread(target=work, daemon=True).start()
 
+    def _discard_log(self):
+        """Throw away what was recorded since the last Save Log (asks first)."""
+        if self._saving_log:
+            self._status("Still saving the last log: one moment."); return
+        if self._recording:
+            messagebox.showwarning("Still recording", parent=self, message="Stop logging before discarding the log.")
+            return
+        sessions = [f for f in self._log_temp_files if os.path.exists(f)]
+        if not sessions:
+            messagebox.showinfo("No data", parent=self, message="There's no unsaved log to discard.")
+            return
+        n = len(sessions)
+        if not messagebox.askyesno("Discard this log?", parent=self, icon="warning", default="no", message=(
+                f"This deletes {'the recording' if n == 1 else f'all {n} recordings'} you haven't saved yet. "
+                "It can't be undone.\n\nLogs you already saved aren't touched.")):
+            return
+        left = self._delete_files(sessions)
+        self._log_temp_files = []
+        if left:
+            # Just stopped: the Logger can hold the file open for a moment longer.
+            self.after(1500, lambda: self._delete_files([f for f in left if f not in self._log_temp_files]))
+        else:
+            self._log_session_n = 0          # names can start over only when they're all free
+        self._update_log_status()
+        self._status("Log discarded.")
+
+    @staticmethod
+    def _delete_files(paths):
+        """Delete files; returns the ones that couldn't be."""
+        left = []
+        for path in paths:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(path)
+        return left
+
     def _log_saved(self, res):
         self._saving_log = False
-        self._save_log_btn.configure(state="normal", text="\U0001f4be  Save Log…")
+        self._save_log_btn.set_main(state="normal", text="Save Log…")
         path = res["path"]
         if "error" in res:
             self._update_log_status()
             messagebox.showerror("Save error", parent=self, message=f"Could not save log:\n{res['error']}")
             return
-        for f in res["sessions"]:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        self._delete_files(res["sessions"])
         self._log_temp_files = [f for f in self._log_temp_files if f not in res["sessions"]]
         self._log_session_n = 0
         self._log_save_counter += 1
@@ -3213,7 +3453,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     # Every Browse button remembers ITS OWN folder, keyed by "key". Buttons do
     # not share: one that has never been used starts in the default folder, not
     # wherever another button last pointed. (Related buttons share a key on
-    # purpose, e.g. Load .ecu and Save As .ecu both use "ecu".)
+    # purpose, e.g. the Logger's Load and Save As both use "ecu".)
     def _dir_for(self, key):
         d = (self.settings.get("browse_dirs") or {}).get(key) if key else None
         if d and os.path.isdir(d):
@@ -3223,7 +3463,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     @staticmethod
     def _free_name(folder, initialfile):
         """If `initialfile` already exists in `folder`, bump a trailing number
-        (foo.csv -> foo_002.csv, bar_001.ecu -> bar_002.ecu) until it's free."""
+        (foo.csv -> foo_002.csv, bar_001.csv -> bar_002.csv) until it's free."""
         if not initialfile or not os.path.isdir(folder):
             return initialfile
         if not os.path.exists(os.path.join(folder, initialfile)):
@@ -3374,7 +3614,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _handle_update_result(self, res):
         status = res.get("status")
         if status == "available" and self.busy:
-            self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+            self._update_btn.configure(state="normal", text="Check for Updates")
             self._status("Update found. It will install when you check again after the current job.")
             return
         if status == "available":
@@ -3385,7 +3625,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                                                "NoDiCE closes, installs it quietly in the background, and "
                                                "reopens by itself in about half a minute. (Windows may ask "
                                                "you to allow the install first.)"):
-                self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+                self._update_btn.configure(state="normal", text="Check for Updates")
                 self._status("Update not installed. Check for Updates again whenever you're ready.")
                 return
             # Install it, then relaunch.
@@ -3400,7 +3640,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             threading.Thread(target=work, daemon=True).start()
             return
 
-        self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+        self._update_btn.configure(state="normal", text="Check for Updates")
         if status == "up_to_date":
             self._status("You're up to date.")
             messagebox.showinfo("NoDiCE", parent=self, message="You're up to date. \U0001f389")
@@ -3433,7 +3673,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             updater.relaunch()
             self.destroy()
         else:
-            self._update_btn.configure(state="normal", text="⭳  Check for Updates")
+            self._update_btn.configure(state="normal", text="Check for Updates")
             self._status("Update failed.")
             messagebox.showwarning("NoDiCE", parent=self, message="Couldn't install the update automatically.\n\n"
                                    + res.get("message", "")
@@ -3450,9 +3690,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 if kind == "status":
                     if self.busy:
                         self._job_status = payload
-                        if self._job_log == "flasher":
+                        if self._job_log in self._STEP_LOGS:
                             t = self._fmt_elapsed(time.time() - self._job_start)
-                            self._log(self.flasher_log, f"  [{t}] {payload}")
+                            self._log(self._log_for(self._job_log), f"  [{t}] {payload}")
                         self.status_var.set(self._job_text())
                     else:
                         self._status(payload)
@@ -3463,10 +3703,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     if which == "dtc":
                         self.dtc.log(text.strip())
                     else:
-                        box = {"conn": self.conn_log, "flasher": self.flasher_log,
-                               "live": self.live_log, "pin": getattr(self, "pin_log", None)}.get(
-                                   which, self.flasher_log) or self.flasher_log
-                        self._log(box, text)
+                        self._log(self._log_for(which), text)
                 elif kind == "show_messages":
                     self._toggle_messages(True)
                 elif kind == "pin_result":
@@ -3500,6 +3737,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self.dtc.show_module(payload)
                 elif kind == "dtc_module_cleared":
                     self.dtc.module_cleared(payload)
+                elif kind == "dtc_software_result":
+                    self.dtc.show_software(payload)
+                elif kind == "dtc_haldex_live":
+                    self.dtc.show_haldex_live(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "wireless_found":
@@ -3583,7 +3824,12 @@ def main():
         rescue.run_repair()
         return
     if "--check-bluetooth" in sys.argv[1:]:     # the build runs this on the finished .exe
+        import faulthandler
+        import tempfile
         from .. import ble_http
+        # If loading it hangs, say where and give up (the build prints this file).
+        trace = open(os.path.join(tempfile.gettempdir(), "nodice-check.txt"), "w", encoding="utf-8")
+        faulthandler.dump_traceback_later(60, exit=True, file=trace)
         sys.exit(0 if ble_http.check_windows_parts() else 1)
     _set_windows_app_id()
     # Crash safety (Gordon 2026-12-14): log every error instead of closing,

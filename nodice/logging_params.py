@@ -33,6 +33,9 @@ class LogParameter:
     match: str = ""              # "manual" (typed in), "as A2L", or how sure the cross-reference is
     edited: frozenset = frozenset()   # properties you changed by hand (Edit): the A2L never overrides these
     display_unit: str = ""       # "Show as": unit the Logger shows/logs this in ("" = its own unit)
+    kind: str = "mem"            # "mem" = read from a RAM address (A6 poll); "can" = decoded from a
+                                 #         broadcast CAN frame (passive listen), e.g. the Haldex channels.
+                                 #         For "can", `addr` holds the CAN identifier, not a memory address.
 
     @property
     def shown_unit(self):
@@ -80,9 +83,16 @@ def clash(new, existing):
     address as long as each reads different bits: same address and size, both
     have a bitmask, and the masks don't overlap.
     """
+    # CAN-decoded channels (Haldex) are not RAM reads: several legitimately
+    # share one broadcast frame id, reading different bytes/bits of it, so the
+    # "no RAM logged twice" rule doesn't apply to them.
+    if getattr(new, "kind", "mem") == "can":
+        return None
     lo, hi = new.addr, new.addr + max(1, new.size)
     for old in existing:
         if old is new:
+            continue
+        if getattr(old, "kind", "mem") == "can":
             continue
         if not (old.addr < hi and lo < old.addr + max(1, old.size)):
             continue
@@ -120,7 +130,7 @@ def _to_float(text, default=0.0):
 
 CSV_COLUMNS = ["Name", "Address", "Size", "DataType", "Bitmask", "Unit",
                "Signed", "I", "Factor", "Offset", "Comment", "SourceAddress", "Match",
-               "Edited", "DisplayUnit", "PlotLayout"]
+               "Edited", "DisplayUnit", "PlotLayout", "Kind"]
 
 # Properties the A2L defines; Edited lists the ones you changed yourself.
 A2L_FIELDS = ("size", "is_signed", "data_type", "bitmask", "factor", "offset", "unit")
@@ -149,6 +159,7 @@ def save_parameters(path, params, plot_layout=None):
                 p.factor, p.offset, p.description,
                 f"0x{p.source_addr:X}" if p.source_addr is not None else "", p.match,
                 ";".join(sorted(p.edited)), p.display_unit, layout,
+                p.kind if p.kind != "mem" else "",
             ])
 
 
@@ -210,6 +221,7 @@ def load_parameters(path):
                     edited=frozenset(f for f in (row.get("Edited") or "").replace(",", ";").split(";")
                                      if f.strip() in A2L_FIELDS),
                     display_unit=(row.get("DisplayUnit") or "").strip(),
+                    kind=(row.get("Kind") or "").strip() or "mem",
                 )
             )
     return params

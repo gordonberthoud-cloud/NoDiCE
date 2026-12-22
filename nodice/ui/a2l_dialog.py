@@ -354,6 +354,7 @@ class A2LPicker(ctk.CTkToplevel):
         self._load_proven()
         self._refresh_labels()
         self._search()
+        self.first_focus = entry         # start typing straight away
         entry.focus_set()
         self.after(150, self._reload_last)
 

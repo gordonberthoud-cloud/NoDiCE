@@ -22,11 +22,20 @@ def acquire(dll_path):
         if entry is not None:
             entry[1] += 1
             return entry[0]
-        lib = J2534Library(dll_path)
+        # A wireless adapter brings its own library (see wican_j2534.py).
+        lib = dll_path.library() if hasattr(dll_path, "library") else J2534Library(dll_path)
         lib.load()
         lib.open()
         _open[dll_path] = [lib, 1]
         return lib
+
+
+def lend(lib):
+    """Hand out this library, which is open already, until its release()."""
+    with _lock:
+        if lib.dll_path in _open:
+            raise RuntimeError("this adapter is open already")
+        _open[lib.dll_path] = [lib, 1]
 
 
 def acquire_if_open(dll_path):

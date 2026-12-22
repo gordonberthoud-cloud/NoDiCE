@@ -34,6 +34,8 @@ DEFAULTS = {
     "browse_dirs": {},       # each Browse button's own folder, by button key
     "auto_platform": True,   # Connection: Auto-select platform after Identify
     "last_dir": "",          # folder of the last file opened or saved (every Browse/Save starts there)   # the "Flashing failures can happen" popup
+    "pane_heights": {},      # the message areas you dragged to another height
+    "column_widths": {},     # table columns you dragged to another width, by table
     "usage": {"device": {}, "wireless": {}, "pins": {}, "ecu": {}, "platform": {}, "baud": {}},
 }
 

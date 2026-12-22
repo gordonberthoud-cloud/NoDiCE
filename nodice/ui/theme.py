@@ -9,18 +9,42 @@ COLOR_THEME = "blue"
 
 WINDOW_SIZE = "1260x840"
 WINDOW_MIN = (980, 660)
-SIDEBAR_WIDTH = 150
+SIDEBAR_WIDTH = 176
 
 # Accent colors used on action buttons (same palette as the old UI).
 BLUE = "#1f6aa5"
 BLUE_HOVER = "#144870"
-GREEN = "#27ae60"
-GREEN_HOVER = "#1e8449"
+GREEN = "#1e8449"
+GREEN_HOVER = "#17693a"
 RED = "#c0392b"
 RED_HOVER = "#922b21"
 PURPLE = "#8e44ad"
 PURPLE_HOVER = "#6c3483"
 GREY = ("gray55", "gray40")
+MUTED = ("gray38", "gray60")          # explanations, less important text
+AMBER = ("#9a6700", "#e5a50a")        # careful
+CARD = ("gray93", "gray21")           # a card on a page
+OK_TEXT = ("#2e7d32", "#4CAF50")
+BAD_TEXT = ("#b3261e", "#ff8a80")
+GRIP = ("gray62", "gray42")           # the bars you drag, scrollbars
+# Grey buttons: only a page's main action is coloured.
+SECOND = dict(fg_color=("gray78", "gray33"), hover_color=("gray70", "gray40"), text_color=("gray10", "gray90"))
+
+
+
+def widget_colors():
+    """Our colours for CustomTkinter's own widgets: grey dropdowns, so the blue
+    buttons stand out, and choices you can read in light mode too.
+    Call after ctk.set_default_color_theme()."""
+    ctk.ThemeManager.theme["CTkButton"].update(fg_color=[BLUE, BLUE], hover_color=[BLUE_HOVER, BLUE_HOVER])
+    ctk.ThemeManager.theme["CTkSegmentedButton"].update(
+        fg_color=["gray45", "gray30"], unselected_color=["gray45", "gray30"],
+        unselected_hover_color=["gray38", "gray40"], selected_color=[BLUE, BLUE],
+        selected_hover_color=[BLUE_HOVER, BLUE_HOVER])
+    ctk.ThemeManager.theme["CTkOptionMenu"].update(
+        fg_color=["gray84", "gray28"], button_color=["gray76", "gray36"],
+        button_hover_color=["gray68", "gray44"], text_color=["gray10", "gray90"])
+
 
 # Background of the frames that hold a table or a plot (custom widgets take
 # a (light, dark) pair and switch by themselves).
@@ -90,6 +114,8 @@ TREE_HDRS = (
     "On", "Name", "Live", "Min/Max", "Unit",
     "Used address", "A2L address", "Match", "Size", "Bitmask", "Signed", "I", "Factor", "Offset", "Comment",
 )
+# The least each column gets; a heading or a value that needs more widens it
+# (treeutil.fit_all). Live and Min/Max are sized for numbers still to come.
 TREE_WIDTHS = (40, 130, 85, 135, 60, 110, 95, 70, 45, 70, 55, 35, 78, 60, 220)
 
 # Live-plot settings.
