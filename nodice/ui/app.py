@@ -3517,6 +3517,9 @@ def main():
     if "--repair" in sys.argv[1:]:      # Start Menu "Repair NoDiCE": no window needed
         rescue.run_repair()
         return
+    if "--check-bluetooth" in sys.argv[1:]:     # the build runs this on the finished .exe
+        from .. import ble_http
+        sys.exit(0 if ble_http.check_windows_parts() else 1)
     _set_windows_app_id()
     # Crash safety (Gordon 2026-12-14): log every error instead of closing,
     # and notice (next start) if NoDiCE was killed outright.

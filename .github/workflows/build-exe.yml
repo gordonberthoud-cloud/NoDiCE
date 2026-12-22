@@ -58,12 +58,12 @@ jobs:
       - name: Check it's 32-bit
         run: python -c "from nodice.j2534.dllinfo import dll_bits; b = dll_bits('dist/folder/NoDiCE/NoDiCE.exe'); print('bits:', b); assert b == 32, b"
 
-      - name: Check that Bluetooth is in it
+      - name: Check that Bluetooth works in the built app
         shell: pwsh
         run: |
-          $n = (Get-ChildItem dist/folder/NoDiCE -Recurse -Filter "_winrt*.pyd").Count
-          "winrt parts: $n"
-          if ($n -lt 5) { exit 1 }
+          $p = Start-Process dist/folder/NoDiCE/NoDiCE.exe -ArgumentList "--check-bluetooth" -Wait -PassThru
+          "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
 
       - name: Build the installer
         shell: pwsh

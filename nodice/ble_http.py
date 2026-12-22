@@ -182,6 +182,16 @@ def available():
     return True
 
 
+def check_windows_parts():
+    """True when every part of Windows' Bluetooth that bleak uses loads."""
+    try:
+        import bleak.backends.winrt.client  # noqa: F401
+        import bleak.backends.winrt.scanner  # noqa: F401
+    except Exception:  # noqa: BLE001 - the answer is just "no"
+        return False
+    return True
+
+
 async def _scan(seconds):
     from bleak import BleakScanner
     found = {}

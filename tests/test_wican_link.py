@@ -120,8 +120,7 @@ class BluetoothFramingTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32" and bh.available(), "Windows with bleak only")
     def test_windows_part_loads(self):
-        import bleak.backends.winrt.client  # noqa: F401
-        import bleak.backends.winrt.scanner  # noqa: F401
+        self.assertTrue(bh.check_windows_parts())
 
 
 class WicanTest(unittest.TestCase):

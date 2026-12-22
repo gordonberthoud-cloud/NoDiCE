@@ -8,7 +8,7 @@
 # customtkinter ships theme JSON + assets as package data, so we collect the
 # whole package; matplotlib's own PyInstaller hooks handle its data.
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = [], [], []
 for _pkg in ("customtkinter",):
@@ -16,9 +16,6 @@ for _pkg in ("customtkinter",):
     datas += _d
     binaries += _b
     hiddenimports += _h
-
-# Bluetooth for the WiCAN Pro. bleak loads Windows' part (winrt) only when it's used.
-hiddenimports += collect_submodules("bleak") + collect_submodules("winrt")
 
 # Ship the icon alongside the frozen app too, so the UI can set its window icon.
 datas += [("assets/nodice.ico", "assets")]
