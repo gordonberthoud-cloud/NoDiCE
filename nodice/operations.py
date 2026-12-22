@@ -30,6 +30,7 @@ from .protocols import d2, isotp
 from .protocols import uds as uds_proto
 from .protocols import kwp as kwp_proto
 from .protocols import tp20
+from .protocols import security as _sec
 from .logging_params import load_parameters
 from .formats import load_firmware
 
@@ -313,6 +314,121 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
         if rec is not None:
             rec.close()
     return {"written": True, "bytes": written}
+
+
+# ---------------------------------------------------------------------------
+# PIN recovery (Volvo UDS security access)
+# ---------------------------------------------------------------------------
+# The old VolvoTools' working PIN step was UDS-only: ask a module for a seed,
+# compute the key from a guessed 5-byte PIN with the Volvo algorithm, send it,
+# and repeat until the module accepts one. Reimplemented from that method (not
+# copied), using nodice.protocols.security.volvo_uds_key. D2 cars have no
+# seed/key login, so this never applied to them -- which is why the PIN page is
+# gated to the Volvo UDS platforms. NEVER TESTED on a car.
+
+# Seed/key NRCs that mean "wrong key, try the next PIN".
+_PIN_WRONG_NRCS = {0x33, 0x35}        # securityAccessDenied, invalidKey
+# NRCs that mean the module has locked out and wants a cooldown / reset.
+_PIN_LOCKOUT_NRCS = {0x36, 0x37}      # exceededNumberOfAttempts, requiredTimeDelayNotExpired
+
+
+def brute_force_volvo_pin(client, start=0, end=0xFFFFFF, level=0x01,
+                          on_status=None, on_progress=None, should_stop=None,
+                          on_lockout=None, progress_every=256):
+    """Try each candidate 5-byte PIN in [start, end] against a Volvo UDS module
+    until one is accepted. `client` only needs request_seed(level) ->3 seed
+    bytes and send_key(level+1, key); it raises uds.UdsError (with .nrc) on a
+    refusal. Pure driver -- no hardware -- so it can be unit-tested.
+
+    Returns a dict: found (int PIN or None), tried (int), stopped (bool),
+    locked (bool), already_open (bool, module gave an all-zero seed)."""
+    on_status = on_status or (lambda m: None)
+    on_progress = on_progress or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+
+    def result(**kw):
+        base = {"found": None, "tried": tried, "stopped": False,
+                "locked": False, "already_open": False}
+        base.update(kw)
+        return base
+
+    tried = 0
+    pin = start
+    while pin <= end:
+        if should_stop():
+            return result(stopped=True)
+        seed = bytes(client.request_seed(level))
+        if len(seed) == 3 and not any(seed):
+            return result(already_open=True)      # module isn't asking for a key
+        key = _sec.volvo_uds_key(_sec.pin_to_bytes(pin), seed)
+        try:
+            client.send_key(level + 1, key)
+        except uds_proto.UdsError as exc:
+            if exc.nrc in _PIN_LOCKOUT_NRCS:
+                on_status(f"Module locked out after {tried:,} tries; recovering...")
+                if on_lockout is not None and on_lockout():
+                    continue                       # recovered: retry the SAME pin
+                return result(locked=True)
+            if exc.nrc not in _PIN_WRONG_NRCS:
+                raise                              # an unexpected refusal
+            # wrong key -> next candidate
+        else:
+            on_status(f"PIN found: 0x{pin:010X}")
+            tried += 1
+            return result(found=pin, tried=tried)
+        tried += 1
+        pin += 1
+        if tried % progress_every == 0:
+            on_progress(tried)
+            on_status(f"Tried {tried:,} of {end - start + 1:,}  (next 0x{pin:010X})")
+    on_progress(tried)
+    return result()
+
+
+def crack_volvo_uds_pin(device, platform, ecu_addr, pins=None, start=0,
+                        end=0xFFFFFF, on_status=None, on_progress=None,
+                        should_stop=None):
+    """Open a Volvo UDS module and brute-force its security PIN. Only valid on
+    the Volvo UDS platforms (registry.pin_crackable). NEVER TESTED on a car."""
+    on_status = on_status or (lambda m: None)
+    if not registry.pin_crackable(platform):
+        raise ValueError(f"{platform} has no brute-forceable Volvo UDS PIN")
+    rec = _new_recorder("PIN crack")
+    on_status = noting(rec, on_status)
+    try:
+        with ClientConnection(device, platform, pins=pins, ecu=ecu_addr, recorder=rec) as conn:
+            client = conn.client
+            on_status(f"Opening module 0x{ecu_addr:02X} ({registry.label(platform)})...")
+            try:
+                client.session(0x03)               # extended session: where security lives
+            except Exception as exc:
+                on_status(f"(extended session not accepted: {exc}; trying anyway)")
+
+            def recover():
+                """Clear a lockout: reset the ECU, re-enter the session, pause.
+                Best-effort; True if it looks recovered."""
+                try:
+                    client.ecu_reset(0x01)
+                except Exception:
+                    pass
+                time.sleep(2.0)
+                try:
+                    client.session(0x03)
+                except Exception:
+                    return False
+                return True
+
+            on_status(f"Trying PINs 0x{start:010X}-0x{end:010X}...")
+            return brute_force_volvo_pin(
+                client, start=start, end=end, on_status=on_status,
+                on_progress=on_progress, should_stop=should_stop, on_lockout=recover)
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
 
 
 # ---------------------------------------------------------------------------

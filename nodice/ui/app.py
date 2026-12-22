@@ -803,50 +803,112 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         return frame
 
     def _build_pin(self):
-        f = ctk.CTkScrollableFrame(self._view, corner_radius=12,
-                                   scrollbar_button_color=("gray72", "gray45"),
-                                   scrollbar_button_hover_color=("gray60", "gray60"))
-        self._slim_ctk(f)
+        # The PIN page only appears on the Volvo UDS platforms (registry CAPS),
+        # which are all NEVER TESTED on a car, so it carries the same red caution
+        # the other untested features use.
+        f = ctk.CTkFrame(self._view, corner_radius=12)
         self.frames["pin"] = f
 
-        def head(t):
-            ctk.CTkLabel(f, text=t, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-
-        def body(t):
-            ctk.CTkLabel(f, text=t, text_color=("gray38", "gray60"), wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
-
-        def bullet(t):
-            ctk.CTkLabel(f, text="  \u2022  " + t, text_color=("gray38", "gray60"), wraplength=820, justify="left").pack(anchor="w", padx=18, pady=(0, 2))
-
         ctk.CTkLabel(f, text="PIN / Security", font=ctk.CTkFont(size=19, weight="bold")).pack(anchor="w", padx=18, pady=(14, 2))
-        body("Where a security PIN is and isn't needed on your car.")
+        ctk.CTkLabel(f, text="Recover a module's 5-byte security PIN by trying each one against its seed/key login.",
+                     text_color=("gray38", "gray60")).pack(anchor="w", padx=18)
 
-        head("You don't need a PIN for engine work")
-        body("Reading, logging and flashing the engine ECU (ME9.0) need no PIN on a P1. That is why Read and "
-             "Flash already work. A PIN only gates writing settings into other modules.")
+        ctk.CTkButton(f, text="\u26a0  Never tested on a car -- only use with a backup ECU or a recovery plan",
+                      height=40, corner_radius=8, fg_color="#b3261e", hover_color="#8c1d18",
+                      text_color="white", font=ctk.CTkFont(size=14, weight="bold"),
+                      command=self._explain_untested).pack(fill="x", padx=18, pady=(12, 0))
 
-        head("Why the engine ECU has no PIN to crack")
-        body("Your car speaks the older \"D2\" protocol, which has no seed-and-key login -- there is no "
-             "\"request seed\" or \"send key\" command to attack. The old VolvoTools D2 PIN step was an empty "
-             "placeholder for exactly this reason, so it only ever timed out. Only its version for newer (UDS) "
-             "Volvos was real, and your car is not one.")
+        box = ctk.CTkFrame(f, corner_radius=10)
+        box.pack(fill="x", padx=18, pady=(14, 0))
+        grid = ctk.CTkFrame(box, fg_color="transparent")
+        grid.pack(fill="x", padx=14, pady=12)
 
-        head("When a PIN does matter: CEM config")
-        body("A PIN is only needed to WRITE configuration into the CEM (central module) -- tire size, market "
-             "region, options. Reading the CEM (VIN, current config) needs no PIN.")
+        ctk.CTkLabel(grid, text="Module address (hex):").grid(row=0, column=0, sticky="w", pady=4)
+        self.pin_module = ctk.CTkEntry(grid, width=100, placeholder_text="0x50")
+        self.pin_module.grid(row=0, column=1, sticky="w", padx=8)
+        ctk.CTkLabel(grid, text="the module you want to unlock (e.g. CEM for car config)",
+                     text_color=("gray45", "gray55")).grid(row=0, column=2, sticky="w", padx=8)
 
-        head("Getting a P1 CEM PIN")
-        bullet("OBD timing crack -- a dedicated board at the OBD port recovers the 6-byte PIN in about 10-20 "
-               "minutes (open-source vtl cracker; it covers P1 cars like your V50).")
-        bullet("Bench read -- remove the CEM, read its memory chip, and extract the PIN from the dump (usually "
-               "a paid service).")
-        bullet("VIDA capture -- sniff the PIN while genuine Volvo VIDA uploads software.")
+        ctk.CTkLabel(grid, text="PIN range:").grid(row=1, column=0, sticky="w", pady=4)
+        rr = ctk.CTkFrame(grid, fg_color="transparent")
+        rr.grid(row=1, column=1, columnspan=2, sticky="w")
+        self.pin_start = ctk.CTkEntry(rr, width=130)
+        self.pin_start.insert(0, "0x0000000000")
+        self.pin_start.pack(side="left", padx=(8, 4))
+        ctk.CTkLabel(rr, text="to").pack(side="left")
+        self.pin_end = ctk.CTkEntry(rr, width=130)
+        self.pin_end.insert(0, "0x0000FFFFFF")
+        self.pin_end.pack(side="left", padx=4)
+        ctk.CTkLabel(grid, text="each guess is a full seed/key round-trip, so a wide range can take many hours.",
+                     text_color=("gray45", "gray55")).grid(row=2, column=1, columnspan=2, sticky="w", padx=8)
 
-        head("Can NoDiCE crack the CEM PIN with your Mongoose?")
-        body("Probably not reliably. The timing crack needs microsecond-precise timing on the wire, and a "
-             "J2534 USB adapter like your Mongoose adds jitter that tends to swamp the signal. A dedicated "
-             "~$30 board is the dependable route. Whether the Mongoose's own timestamps are good enough is "
-             "still being looked into.")
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.pack(anchor="w", padx=14, pady=(0, 12))
+        self._pin_start_btn = ctk.CTkButton(btns, text="\U0001f513  Find PIN", height=36,
+                                            fg_color=theme.GREEN, hover_color=theme.GREEN_HOVER,
+                                            command=self._crack_pin)
+        self._pin_start_btn.pack(side="left")
+        ctk.CTkButton(btns, text="\u25a0  Stop", height=36, fg_color=("gray52", "gray35"),
+                      hover_color=("gray45", "gray45"), command=self._on_stop).pack(side="left", padx=8)
+
+        self.pin_result = ctk.CTkLabel(f, text="", font=ctk.CTkFont(size=14, weight="bold"))
+        self.pin_result.pack(anchor="w", padx=18, pady=(10, 0))
+
+        self.pin_log = self._log_box(f)
+
+    def _crack_pin(self):
+        """Brute-force the selected Volvo UDS module's security PIN."""
+        plat = self.selected_platform()
+        if not platforms.pin_crackable(plat):
+            self._status("The PIN finder is only for Volvo UDS platforms."); return
+        d, p = self.selected_device(), self.selected_pins()
+        try:
+            module = int((self.pin_module.get().strip() or "0x50"), 0)
+            start = int(self.pin_start.get().strip(), 0)
+            end = int(self.pin_end.get().strip(), 0)
+        except ValueError:
+            self._status("Module address and PIN range must be numbers (e.g. 0x50, 0x0)."); return
+        if end < start:
+            self._status("The end of the PIN range is below the start."); return
+        self.pin_result.configure(text="")
+        total = end - start + 1
+        self._post("progress_max", total)
+
+        def work():
+            # the driver reports the cumulative count tried, which the progress
+            # event takes as an absolute value.
+            res = operations.crack_volvo_uds_pin(
+                d, plat, module, pins=p, start=start, end=end,
+                on_status=lambda m: self._post("log", ("pin", "  " + m)),
+                on_progress=lambda n: self._post("progress", n),
+                should_stop=self.stop_flag.is_set)
+            self._post("pin_result", res)
+
+        self._run(work, log="pin", car=True)
+
+    def _on_pin_result(self, res):
+        """Show the outcome of a PIN search on the main thread."""
+        if res.get("found") is not None:
+            pin = res["found"]
+            self.pin_result.configure(text=f"PIN found: 0x{pin:010X}", text_color=theme.GREEN)
+            if hasattr(self, "sec_pin"):
+                self.sec_pin.delete(0, "end")
+                self.sec_pin.insert(0, f"0x{pin:010X}")
+            messagebox.showinfo("PIN found", parent=self,
+                                message=f"The module's security PIN is 0x{pin:010X}.\n\n"
+                                        "It's been filled into the Flasher's Security access box so you can use it.")
+        elif res.get("already_open"):
+            self.pin_result.configure(text="Module isn't asking for a key (already unlocked).",
+                                      text_color=("gray38", "gray60"))
+        elif res.get("stopped"):
+            self.pin_result.configure(text=f"Stopped after {res.get('tried', 0):,} tries.",
+                                      text_color=("gray38", "gray60"))
+        elif res.get("locked"):
+            self.pin_result.configure(text=f"Module locked out after {res.get('tried', 0):,} tries; "
+                                           "it needs a cooldown before trying again.", text_color="#b3261e")
+        else:
+            self.pin_result.configure(text=f"No PIN found in that range ({res.get('tried', 0):,} tried).",
+                                      text_color="#b3261e")
 
     # ---- Settings page ------------------------------------------------------
     def _build_settings(self):
@@ -3402,10 +3464,13 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                         self.dtc.log(text.strip())
                     else:
                         box = {"conn": self.conn_log, "flasher": self.flasher_log,
-                               "live": self.live_log}.get(which, self.flasher_log)
+                               "live": self.live_log, "pin": getattr(self, "pin_log", None)}.get(
+                                   which, self.flasher_log) or self.flasher_log
                         self._log(box, text)
                 elif kind == "show_messages":
                     self._toggle_messages(True)
+                elif kind == "pin_result":
+                    self._on_pin_result(payload)
                 elif kind == "state":
                     if payload != "write":
                         self._job_addr = None      # address shows only while writing
