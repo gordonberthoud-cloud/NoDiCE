@@ -18,6 +18,9 @@ import threading
 SERVICE = "0000fff0-0000-1000-8000-00805f9b34fb"
 OUT = "0000fff3-0000-1000-8000-00805f9b34fb"     # WiCAN to PC
 IN = "0000fff4-0000-1000-8000-00805f9b34fb"      # PC to WiCAN
+# Two more pairs, used by wican_j2534.py. {name: (WiCAN to PC, PC to WiCAN)}
+STREAMS = {"j2534": ("0000fff5-0000-1000-8000-00805f9b34fb", "0000fff6-0000-1000-8000-00805f9b34fb"),
+           "chip": ("0000fff1-0000-1000-8000-00805f9b34fb", "0000fff2-0000-1000-8000-00805f9b34fb")}
 NAME_PREFIX = "WiC_"
 
 MAGIC, VERSION = 0x57, 0x02
@@ -218,12 +221,30 @@ class BleLink:
     def __init__(self, device_id):
         self.device_id = device_id.lower()
         self._client = self._tunnel = None
+        self._streams = []
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
 
     def request(self, method, path, body=b"", ctype="", on_sent=None):
         return self._call(self._request(method, path, body, ctype, on_sent))
+
+    def stream(self, name, on_data, on_lost, _port=None):
+        """Open one of the STREAMS on the same connection. on_data(bytes) and
+        on_lost(why) are called on the Bluetooth thread."""
+        return self._call(self._open_stream(name, on_data, on_lost))
+
+    async def _open_stream(self, name, on_data, on_lost):
+        if self._tunnel is None:
+            await self._connect()
+        client, (out, into) = self._client, STREAMS[name]
+        pipe = client.services.get_characteristic(into)
+        if pipe is None or client.services.get_characteristic(out) is None:
+            raise LinkError("this WiCAN doesn't offer that over Bluetooth")
+        await client.start_notify(out, lambda _c, data: on_data(bytes(data)))
+        stream = BleStream(self, client, pipe, out, on_lost)
+        self._streams.append(stream)
+        return stream
 
     def close(self):
         if self._loop.is_closed():
@@ -259,7 +280,9 @@ class BleLink:
         device = (await _scan(4.0)).get(self.device_id)
         if device is None:
             raise LinkError("the WiCAN isn't in Bluetooth range (or another device is connected to it)")
-        client = BleakClient(device, disconnected_callback=lambda _c: self._dropped(client), timeout=20.0)
+        client = BleakClient(device, disconnected_callback=lambda _c: self._dropped(client), timeout=20.0,
+                             # What the WiCAN offers changes with its settings: don't let Windows remember it.
+                             winrt={"use_cached_services": False})
         await client.connect()
         self._client = client
         try:
@@ -279,13 +302,48 @@ class BleLink:
             raise
 
     def _dropped(self, client):
-        if client is self._client and self._tunnel is not None:
-            self._tunnel.lost()
+        if client is self._client:
+            if self._tunnel is not None:
+                self._tunnel.lost()
+            self._end_streams()
+
+    def _end_streams(self):
+        streams, self._streams = self._streams, []
+        for s in streams:
+            s.on_lost("the Bluetooth connection dropped")
 
     async def _disconnect(self):
         client, self._client, self._tunnel = self._client, None, None
+        self._end_streams()
         if client is not None:
             try:
                 await client.disconnect()
             except Exception:  # noqa: BLE001 - it's gone either way
                 pass
+
+
+class BleStream:
+    """Bytes both ways through one pair of characteristics."""
+
+    def __init__(self, link, client, pipe, out, on_lost):
+        self._link, self._client, self._pipe, self._out, self.on_lost = link, client, pipe, out, on_lost
+        self._unit = max(20, min(MAX_WRITE, pipe.max_write_without_response_size))
+
+    def send(self, data):
+        self._link._call(self._send(data))
+
+    async def _send(self, data):
+        if self not in self._link._streams:
+            raise LinkError("the Bluetooth connection dropped")
+        for i in range(0, len(data), self._unit):
+            await self._client.write_gatt_char(self._pipe, data[i:i + self._unit], response=False)
+
+    def close(self):
+        async def end():
+            if self in self._link._streams:
+                self._link._streams.remove(self)
+                await self._client.stop_notify(self._out)
+        try:
+            self._link._call(end())
+        except LinkError:
+            pass

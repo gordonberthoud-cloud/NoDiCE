@@ -161,7 +161,9 @@ class WicanTest(unittest.TestCase):
         self.assertEqual(self.c.wrong_settings(), [
             "Script engine: on", "Allow ECU flashing: on", "Longest script run: 1 hour", "CAN: on",
             "A 10 second timer for the rule below",
-            "A rule that wakes the car after a job, also when this PC is gone"])
+            "A rule that wakes the car after a job, also when this PC is gone",
+            "J2534 adapter: on, for everything besides reading, flashing and logging",
+            "J2534 adapter over your home Wi-Fi: on. Anything on that network can then reach the car through the WiCAN"])
         self.c.fix_settings(self.said.append)
         self.assertEqual(self.device.boots, 2)
         self.assertEqual(self.c.wrong_settings(), [])
@@ -327,6 +329,8 @@ class WholeWayTest(unittest.TestCase):
         self.assertEqual(self.ecu.flash(), SMALL_NEW)
         self.assertAwake(car)
         self.assertIn("Woke the buses (HS + MS).", self.said)
+        self.assertRegex(" ".join(self.said), r"Set the dashboard clock to \d\d:\d\d\.")
+        self.assertEqual([d[:4] for b, d in self.device.can_sent if b == "ms"][-3:], [b"\xCF\x51\xB0\x07"] * 3)
         self.assertEqual(len(self.device.uploads), sent)     # the file was there already
 
     def restarted_ecu(self):

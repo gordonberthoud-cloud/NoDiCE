@@ -128,12 +128,17 @@ class CanBusPage(ctk.CTkFrame):
             return
         if app._connected and not app.release_logger(self):
             return
-        if app.needs_wire():
-            return
         device = app.selected_device()
         if device is None:
-            app._status("No adapter selected (Connection page → Refresh).")
+            app._status("No adapter selected (see the Connection page).")
             return
+        if app.wireless_on:
+            app._wireless_check(lambda: self._connect(device), "conn")
+        else:
+            self._connect(device)
+
+    def _connect(self, device):
+        app = self.app
         self._session = operations.BusSession(device, app.selected_pins(), with_ms=bool(self._ms_var.get()))
         self._stop.clear()
         self.connected = True

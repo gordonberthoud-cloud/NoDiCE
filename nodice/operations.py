@@ -756,7 +756,7 @@ def read_module_dtcs(device, pins, module, on_status=None):
         except RuntimeError as exc:
             if "timeout" not in str(exc):
                 raise
-            raise RuntimeError(_no_answer(label, bus)) from None
+            raise RuntimeError(_no_answer(label, bus, device)) from None
     return {"addr": addr, "label": label, "raw": raw, "codes": parse_volvo_dtcs(raw, prefix)}
 
 
@@ -774,7 +774,7 @@ def clear_module_dtcs(device, pins, module, on_status=None):
         except RuntimeError as exc:
             if "timeout" not in str(exc):
                 raise
-            raise RuntimeError(_no_answer(label, bus)) from None
+            raise RuntimeError(_no_answer(label, bus, device)) from None
 
 
 def read_module_software(device, pins, module, on_status=None):
@@ -795,7 +795,7 @@ def read_module_software(device, pins, module, on_status=None):
         except RuntimeError as exc:
             if "timeout" not in str(exc):
                 raise
-            raise RuntimeError(_no_answer(label, bus)) from None
+            raise RuntimeError(_no_answer(label, bus, device)) from None
     parts, text = decode_ecu_ident(raw)
     return {"addr": addr, "label": label, "raw": raw, "parts": parts, "text": text}
 
@@ -824,7 +824,10 @@ def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
     return {"readings": readings, "errors": errors}
 
 
-def _no_answer(label, bus):
+def _no_answer(label, bus, device=None):
+    if bus == "ms" and getattr(device, "hears_body_bus", False):
+        return (f"No response from {label} on the body (MS, 125k) bus. It may not be fitted on this car, "
+                "or it's asleep: ignition ON (position II) and try again.")
     if bus == "ms":
         # Proven on the car (2026-12-08 Sleep test): NoDiCE's body-bus messages
         # DO reach the car, but nothing it receives there gets through yet. So a
@@ -912,7 +915,7 @@ class BusSession:
         """on_frames([(t, bus, 'RX'|'TX', can_id, data, extended)]) is called in batches."""
         import queue as _queue
         on_status = on_status or (lambda m: None)
-        with D2Connection(self.device, self.pins, pass_all=True, with_ms=self.with_ms) as conn:
+        with D2Connection(self.device, self.pins, pass_all=True, with_ms=self.with_ms, ms_pass_all=True) as conn:
             self.ms_error = conn.ms_error
             buses = {"HS": conn.can}
             if conn.ms is not None:

@@ -10,7 +10,7 @@ import re
 import struct
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from nodice import ble_http as bh
@@ -35,6 +35,7 @@ class PretendDevice:
             "can_manager": {"enabled": False, "baud": "500", "silent": False, "cli": True},
             "event_manager": {"enabled": True, "timers": [{"name": "beat", "period_s": 15}],
                               "rules": [{"name": "mine", "on": "timer.tick", "do": "log.note"}]}}
+        self.applied["j2534_server"] = {"enabled": False, "port": 6809, "allow_lan": False, "exclusive": True}
         self.stored = json.loads(json.dumps(self.applied))
         self.wican = None
         self.run, self.running, self.thread, self.result = 0, False, None, None
@@ -47,6 +48,7 @@ class PretendDevice:
             page["script_engine"].update(enabled=True, allow_reflash=True, max_runtime_ms=3600000)
             page["can_manager"].update(enabled=True)
             page["event_manager"].update(timers=[TIMER], rules=[RULE])
+            page["j2534_server"].update(enabled=True, allow_lan=True)
 
     def restart(self):
         self.applied = json.loads(json.dumps(self.stored))
@@ -209,6 +211,8 @@ class Server:
 
         class Handler(BaseHTTPRequestHandler):
             def _do(self):
+                if self.path == "/ws/obd":
+                    outer.web_socket(self); return
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 cut = outer.cut(self.command, self.path)
                 if cut is True:
@@ -229,9 +233,13 @@ class Server:
 
             def log_message(self, *a):
                 pass
-        self._srv = HTTPServer(("127.0.0.1", 0), Handler)
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self._srv.server_port}"
         threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+
+    def web_socket(self, handler):
+        """tests/wican_adapter_host.py puts the second CAN chip here."""
+        handler.send_error(404)
 
     def close(self):
         self._srv.shutdown()

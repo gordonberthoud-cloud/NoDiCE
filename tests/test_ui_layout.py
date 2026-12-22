@@ -78,16 +78,124 @@ class Window(unittest.TestCase):
         self.assertNotIn("checksum", self.app._nav)
         self.assertEqual(self.app._nav["pin"].winfo_manager(), "")
 
-    def test_needs_wire_buttons_grey_out_over_wireless(self):
+    # -- Wireless does whatever Wired does ----------------------------------------
+    def wireless(self, server):
+        """Pick this pretend WiCAN, the way the Connection page does."""
+        from nodice import wican_link
         a = self.app
+        a.wireless = [wican_link.WirelessAdapter("wifi", "14c19f44e349", server.host)]
         a.link_var.set(self.mod.WIRELESS); a._apply_link()
-        self.assertTrue(all(b.cget("state") == "disabled" for b in a._wired_btns))
-        texts = {b.cget("text") for b in a._wired_btns}
-        self.assertTrue({"Identify car", "Test connection", "Set clock to PC time", "Find body bus"} <= texts)
-        self.assertFalse(texts & {"Stop", "Wake buses", "Read ECU"})     # these work over Wireless too
-        self.assertFalse(any("Change" in t for t in texts))
-        a.link_var.set(self.mod.WIRED); a._apply_link()
-        self.assertTrue(all(b.cget("state") == "normal" for b in a._wired_btns))
+
+        def back():
+            a.link_var.set(self.mod.WIRED); a.wireless = []; a._apply_link()
+            wican_link.PASSWORDS.clear()
+        self.addCleanup(back)
+
+    def until(self, done, seconds=20):
+        import time
+        end = time.monotonic() + seconds
+        while not done():
+            self.assertLess(time.monotonic(), end, self.app.status_var.get())
+            self.app.update(); time.sleep(0.01)
+        self.pump(2)
+
+    def press(self, button, *args):
+        """Press it and wait for the end of the job, and of the job after a question."""
+        a = self.app
+        button(*args)
+        for _ in range(4):
+            self.until(lambda: not a.busy); self.pump(15)
+
+    def test_every_wired_job_works_over_wireless(self):
+        from nodice import operations
+        from tests.test_wican_adapter import VIN, d2_car
+        from tests.wican_adapter_host import AdapterServer
+        a, car = self.app, d2_car()
+        car.modules["hs"][0x1A] = {b"\xAE\x11": bytes.fromhex("0001")}
+        server = AdapterServer(car); self.addCleanup(server.close)
+        self.wireless(server)
+        self.assertEqual(a.selected_device(), a.wireless[0])
+        asked = []
+
+        def yes(title, *_a, **_k):
+            asked.append(title); return True
+        got = {}
+        with mock.patch("nodice.ui.dialogs.askyesno", yes), mock.patch("nodice.ui.dialogs.askokcancel", yes), \
+                mock.patch("nodice.ui.dialogs.showinfo", yes), mock.patch("nodice.ui.dialogs.showwarning", yes), \
+                mock.patch.object(operations, "_new_recorder", lambda *x, **k: None), \
+                mock.patch.object(a.dtc, "show", lambda r: got.update(all=r)), \
+                mock.patch.object(a.dtc, "show_module", lambda r: got.update(module=r)), \
+                mock.patch.object(a.dtc, "show_software", lambda r: got.update(software=r)):
+            a._show("connection")
+            self.press(a._on_identify)                  # asks once to set the WiCAN up, then goes on
+            self.assertEqual(asked, ["Set up this WiCAN?"])
+            self.assertEqual(server.device.boots, 2)
+            text = a.conn_log.get("1.0", "end")
+            self.assertIn("VIN:        " + VIN.decode(), text)
+            self.press(a._on_test)
+            self.assertIn("Test OK", a.conn_log.get("1.0", "end"))
+            self.press(a._on_detect)
+            self.assertIn("Ready.", a.conn_log.get("1.0", "end"))
+            self.press(a.dtc._read)
+            self.assertIn("volvo", got["all"], got)
+            label = next(k for k, m in a.dtc._module_map.items() if m[0] == 0x51)
+            a.dtc._module_var.set(label)
+            self.press(a.dtc._read); self.press(a.dtc._read_software)
+            self.assertTrue(got["module"]["codes"])
+            self.assertNotIn("error", got["software"])
+            a._show("dash")
+            self.press(a._on_set_clock)
+            text = a.dash.log.get("1.0", "end")
+            self.assertIn("MS bus is alive", text)
+            self.assertIn("DIM answered", text)
+            self.press(a._on_dim, "sweep")
+            self.assertTrue(any(b == "ms" and d[1:4] == b"\x51\xB2\x02" for b, _i, d, _w in car.got))
+        self.assertEqual(asked, ["Set up this WiCAN?"])
+
+    def test_can_page_and_haldex_logging_over_wireless(self):
+        from nodice.platforms import haldex_p1
+        from tests.test_wican_adapter import d2_car
+        from tests.wican_adapter_host import AdapterServer
+        a, car = self.app, d2_car()
+        pressure = haldex_p1.BY_NAME["Haldex clutch pressure"].can_id
+        car.chatter["hs"].append((pressure, bytes([0, 0, 0, 0, 0, 0, 2, 0x1C])))
+        server = AdapterServer(car); self.addCleanup(server.close)
+        server.device.set_up()
+        self.wireless(server)
+        a._show("canbus")
+        a.canbus._toggle(); self.until(lambda: a.canbus.connected)
+        self.until(lambda: len(a.canbus.tree.get_children()) > 5)
+        a.canbus._toggle(); self.until(lambda: not a.canbus.connected)
+        old = a.params
+        try:
+            a.params = []; a._haldex_add(); a._show("logger")
+            with mock.patch.object(a, "_wireless_logger_session") as own:
+                a._toggle_connection(); self.until(lambda: a._connected)
+                name = "Haldex clutch pressure"
+                self.until(lambda: a._plot_history.get(name) or a._logger_session.polls > 3)
+                a._toggle_connection(); self.until(lambda: not a._logger_thread.is_alive())
+                self.assertFalse(own.called)
+                self.assertFalse(any(b == "hs" for b, *_ in car.got), "it only listens")
+                a.params = self.rows()                      # memory channels: the WiCAN's own script
+                own.side_effect = RuntimeError("asked for")
+                with self.assertRaisesRegex(RuntimeError, "asked for"):
+                    a._connect_logger(a.selected_device(), by_itself=a.wican_does_it())
+        finally:
+            a._connected = False; a._logger_disconnected(); a.params = old
+
+    def test_which_jobs_the_wican_does_by_itself(self):
+        a = self.app
+        self.assertFalse(a.wican_does_it())
+        a.link_var.set(self.mod.WIRELESS)
+        try:
+            self.assertTrue(a.wican_does_it())
+            a.baud_var.set("250000"); self.assertFalse(a.wican_does_it())
+            self.assertEqual(a._wican_speed(), "250")
+            a.baud_var.set(""); self.assertTrue(a.wican_does_it())
+            a.platform_var.set("P2"); self.assertFalse(a.wican_does_it())
+        finally:
+            a.platform_var.set("P1"); a.baud_var.set("")
+            a.link_var.set(self.mod.WIRED); a._apply_link()
 
     # -- dragged heights ----------------------------------------------------------
     def test_message_heights_drag_clamp_remember_and_reset(self):
@@ -192,21 +300,6 @@ class Window(unittest.TestCase):
         dlg = ParamDialog(a, a.params[0])
         dlg._ok()
         self.assertEqual(dlg.result.kind, "can")
-
-    def test_haldex_channels_are_refused_over_wireless(self):
-        # The WiCAN's logger would read the frame ids as memory addresses.
-        a = self.app
-        a.params = []; a._haldex_add()
-        a.link_var.set(self.mod.WIRELESS)
-        try:
-            with mock.patch.object(a, "_wireless_logger_check") as go, \
-                    mock.patch.object(self.mod.messagebox, "showinfo") as told:
-                a._toggle_connection()
-                self.assertTrue(told.called and not go.called)
-                a.params = self.rows(); a._toggle_connection()
-                self.assertTrue(go.called)
-        finally:
-            a.link_var.set(self.mod.WIRED); a._apply_link()
 
     # -- columns ------------------------------------------------------------------------
     def test_columns_fit_headings_and_keep_your_width(self):

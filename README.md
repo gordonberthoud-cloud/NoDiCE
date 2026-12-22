@@ -39,8 +39,10 @@ MongoosePro's) are 32-bit, and a 64-bit program can't load them.
 - **Wired (J2534):** any J2534 adapter. Developed with a **MongoosePro JLR**;
   a **Tactrix Openport** also reads and flashes P1 (high-speed bus only).
 - **Wireless (WiCAN Pro, Bluetooth / Wi-Fi):** a Wired / Wireless switch on the
-  Connection page. Log, read, compare and flash the P1 engine ECU, with
-  the stock loader or NoDiCE fast. **Never run on a real WiCAN or ECU:** see
+  Connection page. Every page and button works the same with either: read,
+  flash and log, Identify, fault codes, the dash and buses, CAN bus, Haldex.
+  The WiCAN flashes the P1 engine ECU by itself, so that goes on if the
+  connection drops. **Never run on a real WiCAN or ECU:** see
   `firmware/wican/README.md` for the order to test it in.
 
 ## Platforms

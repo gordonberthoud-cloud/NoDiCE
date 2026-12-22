@@ -19,8 +19,8 @@ The job is the same as on the bench. What is different:
 - Both buses are put to sleep and woken, as with the wired adapter: the engine
   bus (pins 6 and 14) and the body bus (pins 3 and 11, 125 kbit/s). The body
   bus goes through the WiCAN's second CAN chip, which takes 0.25 to 0.6 s per
-  message, so the start takes about 6 seconds instead of 2. The dash clock
-  isn't set.
+  message, so the start takes about 6 seconds instead of 2. NoDiCE sets the
+  dash clock afterwards, as after a wired job, if it's connected by then.
 - While an ECU is written, the WiCAN lets nothing but the script on the buses,
   and the script only reaches the engine bus. This lock opens when the script
   ends. So the car is woken just after that: by NoDiCE if it's connected, and
@@ -55,11 +55,40 @@ then flash a spare ECU.
 | `nodice/wican_log.py` | the Logger page's side of it |
 | `nodice/wican.py` | turns a 2 MB image into the job file the script reads |
 | `nodice/wican_link.py` | finds a WiCAN, checks its settings, sends the job, follows the run |
-| `nodice/ble_http.py` | the WiCAN's web API over Bluetooth |
+| `nodice/wican_j2534.py` | the WiCAN as an ordinary adapter, for everything else |
+| `nodice/ble_http.py` | the WiCAN's web API and its other streams over Bluetooth |
 | `nodice/ui/wireless.py` | the Wired / Wireless choice and the buttons |
 | `berry_host.c`, `prelude.be`, `Makefile` | run the script on a PC for the tests |
 | `tests/wican_host.py`, `tests/test_wican.py` | the pretend WiCAN and the tests |
+| `tests/wican_adapter_host.py`, `tests/test_wican_adapter.py` | the pretend WiCAN as an adapter, and a pretend car with two buses |
 | `tests/wican_server.py`, `tests/test_wican_link.py`, `tests/test_wican_log.py` | its web API, and the tests of NoDiCE's side |
+
+## Everything else: the WiCAN as an ordinary adapter
+
+Whatever works with a wired adapter works with a WiCAN. Reading, flashing and
+logging the P1 engine ECU are done by the scripts above. All other jobs run the
+wired adapter's own code, and `nodice/wican_j2534.py` stands in for the J2534
+driver: Identify, Test connection, fault codes, Set clock, the dash buttons,
+Find / Listen to body bus, the timing test, the CAN bus page, the Haldex
+channels, other ECUs and other platforms. New features need nothing extra.
+
+- **Engine bus** (pins 6 and 14): the WiCAN's J2534 server, over TCP port 6809
+  or Bluetooth (FFF5 / FFF6). Every frame comes with the WiCAN's own time stamp.
+- **Body bus** (pins 3 and 11): typed commands to its second CAN chip, over the
+  WebSocket `/ws/obd` or Bluetooth (FFF1 / FFF2). About ten sends a second. It
+  also hears that bus, which the MongoosePro doesn't. Commands that write to
+  the chip's memory are never used.
+
+What to expect:
+
+- Over Wi-Fi it should be close to wired. Over Bluetooth, MeatPi measured about
+  a quarter of a second per request, so jobs with many small questions are slower,
+  and passive logging can miss frames if the chosen channels are busy.
+- These jobs run from the PC. If the connection drops, they stop, like a wired
+  adapter that is unplugged. That matters most when flashing another ECU
+  than the P1 engine ECU: stay close.
+- The CAN speed is one of the WiCAN's settings, and changing it restarts the
+  WiCAN. NoDiCE asks first, for example for a car with a 250 kbit/s bus.
 
 ## Which loader
 
@@ -125,6 +154,9 @@ passkey of your choice, and the WiCAN paired in Windows' Bluetooth settings.
 
 - Firmware 6.0.0-beta.17 or newer, a memory card formatted as FAT32. Cards over
   32 GB come as exFAT, which it can't read: format them on its own web page.
+- J2534 server on. Over your home Wi-Fi also "allow LAN", and then anything on
+  that network can reach the car through the WiCAN. It isn't needed over
+  Bluetooth or the WiCAN's own Wi-Fi.
 - CAN on, 500 kbit/s. Script engine on, "Allow ECU flashing" on.
 - `max_runtime_ms` of the script engine at 3600000. The default of 10 seconds
   would stop the script during the checks, before anything is written.

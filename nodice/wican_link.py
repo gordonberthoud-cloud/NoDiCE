@@ -10,15 +10,21 @@ Written from MeatPi's description of the web API of firmware 6
 (6.0.0-beta.17 or newer). Never tried on a real WiCAN Pro.
 """
 
+import base64
 import hashlib
 import http.client
 import json
+import os
+import socket
+import struct
+import threading
 import time
 from dataclasses import dataclass
 
 from . import ble_http, wican
 from . import fastloader as fl
 from .ble_http import LinkError, PairingNeeded  # noqa: F401 - used through this module
+from .protocols.d2 import messages
 
 FOLDER = "/sd/nodice"
 SCRIPT = FOLDER + "/p1_me9_flash.be"
@@ -44,6 +50,16 @@ RULE = {"name": "NoDiCE wake", "on": "timer.tick", "match": {"timer": "nodice"},
         "do": "script.run", "with": {"name": "nodice_wake"}}
 
 
+# The WiCAN keeps its second CAN chip for whoever typed to it, up to 10 s after
+# the last command. When that was us (wican_j2534.py), wait before a job of its own.
+CHIP_HOLD_S = 11.0
+chip_free_at = {}                      # {device id: time.monotonic()}
+
+
+# The admin passwords typed in since NoDiCE started: {WirelessAdapter: password}.
+PASSWORDS = {}
+
+
 def _has(entry):
     return lambda have: any(all(h.get(k) == v for k, v in entry.items()) and h.get("enabled") is not False
                             for h in have or [])
@@ -64,7 +80,7 @@ SETTINGS = {
     },
     "can_manager": {
         "enabled": (lambda v: v is True, True, "CAN: on"),
-        "baud": (lambda v: v == "500", "500", "CAN speed: 500 kbit/s"),
+        "baud": (),                      # filled in by Wican._settings()
         "silent": (lambda v: not v, False, "CAN listen-only: off"),
     },
     "event_manager": {
@@ -72,7 +88,16 @@ SETTINGS = {
         "timers": (_has(TIMER), _with(TIMER), "A 10 second timer for the rule below"),
         "rules": (_has(RULE), _with(RULE), "A rule that wakes the car after a job, also when this PC is gone"),
     },
+    "j2534_server": {
+        "enabled": (lambda v: v is True, True, "J2534 adapter: on, for everything besides reading, flashing and logging"),
+    },
 }
+OVER_LAN = (lambda v: v is True, True, "J2534 adapter over your home Wi-Fi: on. Anything on that network can then "
+                                       "reach the car through the WiCAN")
+
+
+def _speed(kbit):
+    return lambda v: v == kbit, kbit, f"CAN speed: {kbit} kbit/s"
 
 PHASES = {
     "check the file": "Checking the file on the memory card",
@@ -139,6 +164,127 @@ class WifiLink:
     def close(self):
         pass
 
+    @property
+    def over_lan(self):
+        """True when the WiCAN is reached through another network than its own."""
+        try:
+            return socket.gethostbyname(self.host.partition(":")[0]) != ACCESS_POINT
+        except OSError:
+            return True
+
+    def stream(self, name, on_data, on_lost, port=None):
+        """Open a stream of bytes both ways: "j2534" or "chip" (the second CAN
+        chip's command line). on_data(bytes) and on_lost(why) are called on a
+        thread of the stream's own."""
+        host, _, web = self.host.partition(":")
+        try:
+            if name == "j2534":
+                return TcpStream(host, port, on_data, on_lost)
+            return WebSocket(host, int(web or 80), "/ws/obd", self._cookie, on_data, on_lost)
+        except OSError as exc:
+            raise LinkError(f"no answer from the WiCAN over Wi-Fi ({exc or type(exc).__name__})") from exc
+
+
+class TcpStream:
+    CONNECT_S = 10.0
+
+    def __init__(self, host, port, on_data, on_lost):
+        self._sock = socket.create_connection((host, port), timeout=self.CONNECT_S)
+        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._closed = False
+        self._on_data, self._on_lost = on_data, on_lost
+        try:
+            self._begin()
+        except BaseException:
+            self._sock.close()
+            raise
+        self._sock.settimeout(None)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _begin(self):
+        """What comes before the stream itself."""
+
+    def _read(self):
+        why = "the WiCAN closed the connection"
+        try:
+            while chunk := self._sock.recv(65536):
+                self._got(chunk)
+        except (OSError, LinkError) as exc:
+            why = str(exc) or type(exc).__name__
+        if not self._closed:
+            self._on_lost(why)
+
+    def _got(self, chunk):
+        self._on_data(chunk)
+
+    def send(self, data):
+        try:
+            self._sock.sendall(data)
+        except OSError as exc:
+            raise LinkError(f"the Wi-Fi connection dropped ({exc or type(exc).__name__})") from exc
+
+    def close(self):
+        self._closed = True
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._sock.close()
+
+
+class WebSocket(TcpStream):
+    """Just enough of a WebSocket client for the WiCAN's byte channels."""
+
+    def __init__(self, host, port, path, cookie, on_data, on_lost):
+        self._head = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n"
+                      + (f"Cookie: {cookie}\r\n" if cookie else "") + "\r\n").encode("ascii")
+        self._buf = bytearray()
+        super().__init__(host, port, on_data, on_lost)
+
+    def _begin(self):
+        self._sock.sendall(self._head)
+        while b"\r\n\r\n" not in self._buf:
+            chunk = self._sock.recv(4096)
+            if not chunk or len(self._buf) > 16384:
+                raise LinkError("the WiCAN didn't open its second CAN chip's channel")
+            self._buf += chunk
+        head, _, rest = bytes(self._buf).partition(b"\r\n\r\n")
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise LinkError("the WiCAN didn't open its second CAN chip's channel ("
+                            + head.split(b"\r\n")[0].decode("latin-1") + ")")
+        self._buf = bytearray()
+        self._got(rest)
+
+    def _got(self, chunk):
+        buf = self._buf
+        buf += chunk
+        while len(buf) >= 2:
+            n, at = buf[1] & 0x7F, 2
+            if n >= 126:
+                size = 2 if n == 126 else 8
+                if len(buf) < 2 + size:
+                    return
+                n, at = int.from_bytes(buf[2:2 + size], "big"), 2 + size
+            if len(buf) < at + n:
+                return
+            kind, payload = buf[0] & 0x0F, bytes(buf[at:at + n])
+            del buf[:at + n]
+            if kind <= 2:
+                self._on_data(payload)
+            elif kind == 8:
+                raise LinkError("the WiCAN closed the connection")
+            elif kind == 9:
+                self._frame(10, payload)
+
+    def _frame(self, kind, data):
+        mask = os.urandom(4)
+        size = bytes([0x80 | len(data)]) if len(data) < 126 else b"\xFE" + struct.pack(">H", len(data))
+        super().send(bytes([0x80 | kind]) + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def send(self, data):
+        self._frame(2, data)
+
 
 @dataclass(frozen=True)
 class WirelessAdapter:
@@ -147,13 +293,39 @@ class WirelessAdapter:
     device_id: str           # 12 hex digits ("" = it didn't say: locked with a password)
     host: str = ""           # Wi-Fi only
 
+    hears_body_bus = True    # its second CAN chip hears pins 3+11 (the MongoosePro only sends there)
+
     @property
     def label(self):
         name = f"WiCAN Pro {self.device_id[-4:].upper()}".rstrip()
         return f"{name} ({'Bluetooth' if self.kind == 'ble' else 'Wi-Fi'})"
 
+    name = label
+
+    @property
+    def function_library(self):
+        """Where a wired adapter has its driver: j2534.shared opens this one with library()."""
+        return self
+
+    def library(self):
+        from .wican_j2534 import WicanLibrary
+        return WicanLibrary(self)
+
+    def connect(self):
+        """Open it and log in, if its password is known."""
+        client = self.open()
+        try:
+            if self in PASSWORDS:
+                client.login(PASSWORDS[self])
+        except BaseException:
+            client.close()
+            raise
+        return client
+
     def open(self):
-        return Wican(ble_http.BleLink(self.device_id) if self.kind == "ble" else WifiLink(self.host))
+        client = Wican(ble_http.BleLink(self.device_id) if self.kind == "ble" else WifiLink(self.host))
+        client.device_id = self.device_id
+        return client
 
     def saved(self):
         return {"kind": self.kind, "device_id": self.device_id, "host": self.host}
@@ -213,6 +385,8 @@ class Wican:
     def __init__(self, link, sleep=time.sleep):
         self.link, self._sleep = link, sleep
         self._password = None
+        self.device_id = None         # set by WirelessAdapter.open()
+        self.speed = "500"            # kbit/s the engine bus has to run at (None = doesn't matter)
 
     def close(self):
         self.link.close()
@@ -273,10 +447,27 @@ class Wican:
     def has_card(self):
         return bool(self._json("GET", "/api/status").get("bits", {}).get("sdcard_mounted"))
 
+    def j2534_port(self):
+        """Its TCP port for wican_j2534.py (Wi-Fi only)."""
+        if self.link.where != "Wi-Fi":
+            return None
+        return int(self._json("GET", "/api/settings/j2534_server").get("port") or 6809)
+
+    def _settings(self):
+        """SETTINGS, with what depends on the connection and the car."""
+        out = {page: dict(keys) for page, keys in SETTINGS.items()}
+        if getattr(self.link, "over_lan", False):
+            out["j2534_server"]["allow_lan"] = OVER_LAN
+        if self.speed is None:
+            del out["can_manager"]["baud"]
+        else:
+            out["can_manager"]["baud"] = _speed(self.speed)
+        return out
+
     def wrong_settings(self):
-        """What has to change before it can flash, in words ([] = ready)."""
+        """What has to change before NoDiCE can use it, in words ([] = ready)."""
         out = []
-        for page, keys in SETTINGS.items():
+        for page, keys in self._settings().items():
             now = self._json("GET", f"/api/settings/{page}", missing_ok=True)
             if now is None:
                 raise WicanError(NEEDS_FIRMWARE)
@@ -288,7 +479,7 @@ class Wican:
 
     def fix_settings(self, on_status, wait_s=120.0):
         """Change them and restart the WiCAN, then wait until it's back."""
-        for page, keys in SETTINGS.items():
+        for page, keys in self._settings().items():
             now = self._json("GET", f"/api/settings/{page}")
             new = dict(now)
             for key, (ok, value, _text) in keys.items():
@@ -420,6 +611,7 @@ class Wican:
         while more:
             more, n = False, len(checks)
             had = sum(hi - lo for lo, hi in pieces[:n])
+            self._wait_for_chip()
             run = self._start({"path": READ_SCRIPT, "params": {
                 "job": READ_JOB, "mode": "read", "regions": [list(p) for p in pieces[n:]], "out": READ_OUT,
                 "first": n, "max_ms": READ_MS}})
@@ -457,11 +649,11 @@ class Wican:
         v = doc.get("voltage")
         return float(v) if isinstance(v, (int, float)) and v > 5 else None
 
-    def stay_awake(self):
+    def stay_awake(self, seconds=AWAKE_S):
         """Its power saving switches the WiCAN off after a few minutes under
         about 13 V, so in any car without a charger. Hold that off."""
         try:
-            self._json("POST", "/api/sleep/keep_awake", {"seconds": AWAKE_S, "by": "NoDiCE"}, missing_ok=True)
+            self._json("POST", "/api/sleep/keep_awake", {"seconds": seconds, "by": "NoDiCE"}, missing_ok=True)
         except PasswordNeeded:
             raise
         except WicanError:
@@ -471,6 +663,7 @@ class Wican:
         """Start the job that was sent; in_car=True only after asking the user
         (without it a flash ends with InACar if there is a car). Returns the
         run's number."""
+        self._wait_for_chip()
         params = {"job": JOB, "mode": mode}
         if mode == "flash":
             params["where"] = "car" if in_car else "bench"
@@ -493,7 +686,7 @@ class Wican:
         before = self.status()
         if self.busy(before):
             raise WicanError("The WiCAN is already busy with a job.")
-        self._unlock(before)
+        self.unlock(before)
         try:
             for n in range(5, -1, -1):
                 try:
@@ -514,18 +707,24 @@ class Wican:
         """Is a job running? (The wake rule's short script isn't one.)"""
         return bool(st.get("running")) and st.get("async") is not False
 
-    def _unlock(self, st):
+    def unlock(self, st):
         """After a job that was stopped or cut off while it wrote, the WiCAN lets
         nothing else on the car's buses, so nothing could wake the car."""
         if st.get("lock") in ("failed", "recovery") and not st.get("running"):
             self._json("POST", "/api/scripts/release", {"ack": True})
+
+    def _wait_for_chip(self):
+        left = chip_free_at.pop(self.device_id, 0) - time.monotonic()
+        if left > 0:
+            self._sleep(left)
 
     def wake(self):
         """Wake every module on both buses. Returns the names of the buses it
         went out on (the body bus goes through the WiCAN's second CAN chip).
 
         The body bus goes first: it must never be the only one asleep."""
-        self._unlock(self.status())
+        self.unlock(self.status())
+        self._wait_for_chip()
         buses = ["HS", "MS"]
         for left in (2, 1, 0):
             try:
@@ -539,10 +738,30 @@ class Wican:
         self._can_send("can", STOP_READING, WAKE)
         return buses
 
+    def wake_and_set_clock(self, on_status):
+        """What the wired adapter does after every job and for Wake buses."""
+        buses = self.wake()
+        on_status(f"Woke the buses ({' + '.join(buses)}).")
+        if "MS" in buses:
+            self.set_clock(on_status)
+
+    def set_clock(self, on_status):
+        """The dashboard clock to this PC's time. Says nothing if there's no
+        dashboard: an ECU on the bench is fine too."""
+        from .operations import CLOCK_GAP_S, CLOCK_REPEATS, CLOCK_SETTLE_S
+        try:
+            for i in range(CLOCK_REPEATS):
+                self._sleep(CLOCK_GAP_S if i else CLOCK_SETTLE_S)
+                now = time.localtime()
+                self._can_send("ms", *(f.data.hex().upper() for f in messages.set_dim_time(now.tm_hour, now.tm_min)))
+        except (LinkError, WicanError):
+            return
+        on_status(f"Set the dashboard clock to {now.tm_hour:02d}:{now.tm_min:02d}.")
+
     def _wake_after(self, on_status):
         """After a job that wrote to the ECU. The WiCAN also does it by itself."""
         try:
-            on_status(f"Woke the buses ({' + '.join(self.wake())}).")
+            self.wake_and_set_clock(on_status)
         except (LinkError, WicanError) as exc:
             on_status(f"Couldn't wake the buses from here ({exc}). The WiCAN does it by itself within a few "
                       "seconds. If the dash stays dark, press Wake buses.")
@@ -608,6 +827,7 @@ class Wican:
             if result.get("ok"):
                 return
         if result.get("ok") and not st.get("abort_requested"):
+            self.set_clock(on_status)                    # the script woke the car itself
             return
         why = str(result.get("error") or "the script ended without saying why")
         asleep = ""
