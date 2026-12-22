@@ -33,6 +33,7 @@ class PretendDevice:
         self.wican = None
         self.run, self.running, self.thread, self.result = 0, False, None, None
         self.lock_at_boot = "idle"
+        self.volts, self.awake_s = 13.6, 0
 
     def set_up(self):
         for page in (self.stored, self.applied):
@@ -90,6 +91,12 @@ class PretendDevice:
         if path == "/api/fs/download":
             f = self.files.get(query["path"])
             return (404, {"error": "not found"}) if f is None else (200, f)
+        if path == "/api/sleep":
+            return 200, {"enabled": True, "voltage": self.volts, "keep_awake_s": self.awake_s}
+        if path == "/api/sleep/keep_awake" and method == "POST":
+            assert 1 <= json.loads(body)["seconds"] <= 86400
+            self.awake_s = json.loads(body)["seconds"]
+            return 200, {"keep_awake_s": self.awake_s}
         if path == "/api/scripts/run":
             return self._start(json.loads(body))
         if path == "/api/scripts/stop":

@@ -1079,8 +1079,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                      "that differ from the file. Experimental -- try it on a spare ECU first.",
                      text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
         self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
-                                     "itself, so a dropped connection doesn't matter. For a spare ECU on the bench "
-                                     "only.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
+                                     "itself, so a dropped connection doesn't matter. Never tried on a real ECU "
+                                     "yet, so use a spare one first.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")

@@ -12,11 +12,10 @@ import unittest
 
 from nodice import fastloader as fl
 from nodice import wican
-from nodice.can.frame import CanFrame
 
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import MARKER, make_image
-from tests.wican_host import PretendWican, Raise, Unplugged, build_host
+from tests.wican_host import Car, PretendWican, Raise, Unplugged, build_host
 
 READY = build_sim() is not None and build_host() is not None
 VALID = b"\x12\x34\x56\x78"
@@ -89,7 +88,7 @@ class ScriptTest(unittest.TestCase):
         return PretendWican(ecu, wican.build_job(image))
 
     def flash(self, w):
-        return w.run(mode="flash", bench=True)
+        return w.run(mode="flash", where="bench")
 
     @staticmethod
     def power_off(ecu):
@@ -156,38 +155,83 @@ class ScriptTest(unittest.TestCase):
     # ---- refusals, before anything is touched --------------------------------
 
     def refused(self, w, ecu, text, **params):
-        self.assertFalse(w.run(**dict({"mode": "flash", "bench": True}, **params)))
+        self.assertFalse(w.run(**dict({"mode": "flash", "where": "bench"}, **params)))
         self.assertIn(text, w.error)
         self.assertFalse(w.committed)
         if ecu.proc is not None:
             self.assertEqual(ecu.flash(), SMALL_OLD)
 
-    def test_needs_bench(self):
+    def test_must_say_where(self):
         ecu = self.ecu()
         w = self.wican(ecu)
-        self.refused(w, ecu, "bench", bench=None)
+        for where in (None, "", True, "garage"):
+            self.refused(w, ecu, "where the ECU is", where=where)
+        self.refused(w, ecu, "where the ECU is", where="garage", mode="compare")
         self.assertEqual(w.sent, [])
 
-    def test_refuses_in_a_car(self):
+    def test_stops_in_a_car(self):
         # The central module answers the VIN question (or refuses it).
         for reply in ("8F50F9FB59563100", "CB507FB912000000"):
             for lose in (0, 2):                               # even if the first two get lost
                 with self.subTest(reply=reply, lose=lose):
-                    ecu, asked = self.ecu(), []
+                    ecu = self.ecu()
                     w = self.wican(ecu)
-                    real = ecu.send
+                    for params in ({"mode": "flash"}, {"mode": "compare"}, {"mode": "compare", "where": None}):
+                        car = Car(ecu, reply, lose)
+                        self.refused(w, ecu, "this ECU is in a car", **params)
+                        self.assertEqual(car.sleeps, 0)
+                    self.assertEqual({d[:2] for d in w.sent}, {b"\xCB\x50"})
 
-                    def send(frame, *a, **k):
-                        if bytes(frame.data)[:4] == bytes.fromhex("CB50B9FB"):
-                            asked.append(1)
-                            ecu.rx.append(CanFrame(0x01234567, bytes(8), extended=True))      # other traffic
-                            if len(asked) > lose:
-                                ecu.rx.append(CanFrame(0x00800003, bytes.fromhex(reply), extended=True))
-                        return real(frame, *a, **k)
-                    ecu.send = send
-                    for mode in ("flash", "compare"):
-                        self.refused(w, ecu, "in a car", mode=mode)
-                    self.assertEqual({d[:2] for d in w.sent}, {b"\xCB\x50"})   # not even put to sleep
+    # ---- in a car, after a yes ------------------------------------------------
+
+    def test_flash_in_a_car(self):
+        ecu = self.ecu()
+        car, w = Car(ecu), self.wican(ecu)
+        self.assertTrue(w.run(mode="flash", where="car"), w.log)
+        self.assertEqual(ecu.flash(), SMALL_NEW)
+        self.assertEqual(car.asked, 0)
+        self.assertGreater(car.sleeps, 100)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+        # Asleep before anything else, and woken after everything else.
+        first = next(i for i, d in enumerate(w.sent) if d[:2] != b"\xFF\x86")
+        self.assertEqual(first, car.sleeps)
+        self.assertEqual(w.sent[-1][:2], b"\xFF\xC8")
+
+    def test_compare_in_a_car_wakes_it_again(self):
+        ecu = self.ecu()
+        car, w = Car(ecu), self.wican(ecu)
+        self.assertTrue(w.run(where="car"), w.log)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+        self.assertEqual(ecu.flash(), SMALL_OLD)
+
+    def test_failing_before_the_first_write_wakes_the_car(self):
+        ecu = self.ecu()
+        car, w = Car(ecu), self.wican(ecu)
+        w.on_send = lambda d: "lose" if d[:2] == b"\x7A\xC0" else None
+        self.refused(w, ecu, "did not start its bootloader", where="car")
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+
+    def test_cut_short_in_a_car_then_again(self):
+        # The car stays asleep, so its central module is quiet the next time:
+        # it must work whether or not the car is mentioned.
+        for where in ("bench", "car"):
+            with self.subTest(where):
+                ecu = self.ecu()
+                car, w = Car(ecu), self.wican(ecu)
+                n = [0]
+
+                def unplug(_d):
+                    n[0] += 1
+                    if n[0] == 2500:
+                        raise Unplugged
+                w.on_send = unplug
+                self.assertFalse(w.run(mode="flash", where="car"))
+                self.assertTrue(w.committed)
+                self.assertEqual((car.asleep, car.wakes), (True, 0))
+                w.on_send = lambda d: None
+                self.assertTrue(w.run(mode="flash", where=where), w.log)
+                self.assertEqual((car.asleep, car.wakes), (False, 1))
+                self.assertEqual(ecu.flash(), SMALL_NEW)
 
     def test_damaged_or_cut_job_file(self):
         good = wican.build_job(SMALL_NEW)

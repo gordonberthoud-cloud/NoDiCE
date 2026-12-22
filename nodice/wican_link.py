@@ -26,6 +26,8 @@ LOGIN = "/api/auth/login"
 STAMP = FOLDER + "/job.id"             # says which job is complete on the card
 ACCESS_POINT = "192.168.0.10"          # the WiCAN's address on its own Wi-Fi
 MIN_RUNTIME_MS = 300000                # the checks before a flash take longer than its 10 s default
+AWAKE_S = 2 * 3600                     # long enough to send a file and flash it twice
+LOW_VOLTS = 12.0                       # under 11.9 V for 5 minutes it switches off whatever we ask
 NEEDS_FIRMWARE = "This WiCAN's firmware can't flash an ECU: update it to 6.0.0-beta.17 or newer."
 
 # What the script needs: {settings page: {key: (is it right?, value to set, in words)}}
@@ -45,7 +47,7 @@ SETTINGS = {
 
 PHASES = {
     "check the file": "Checking the file on the memory card",
-    "look for a car": "Checking that the ECU isn't in a car",
+    "look for a car": "Checking whether the ECU is in a car",
     "start the bootloader": "Starting the ECU's bootloader",
     "send the loader": "Sending the loader to the ECU",
     "compare": "Comparing the ECU with the file",
@@ -57,6 +59,10 @@ PHASES = {
 
 class WicanError(Exception):
     """The WiCAN said no, or something about it isn't right."""
+
+
+class InACar(WicanError):
+    """The script found a car around the ECU and wasn't told to expect one."""
 
 
 class PasswordNeeded(WicanError):
@@ -314,6 +320,7 @@ class Wican:
         def again(what):
             return self._patiently(what, on_status, should_stop)
 
+        again(self.stay_awake)
         if again(lambda: self._call("GET", "/api/fs/download?path=" + STAMP, missing_ok=True)) == stamp:
             on_status("The WiCAN already has this file.")
             return True
@@ -337,16 +344,33 @@ class Wican:
         except (LinkError, WicanError):
             pass
 
-    def start(self, mode):
-        """Start the script. "flash" is for an ECU on the bench only: the caller
-        has asked. Returns the run's number."""
+    def volts(self):
+        """The battery voltage the WiCAN measures, or None."""
+        doc = self._json("GET", "/api/sleep", missing_ok=True) or {}
+        v = doc.get("voltage")
+        return float(v) if isinstance(v, (int, float)) and v > 5 else None
+
+    def stay_awake(self):
+        """Its power saving switches the WiCAN off after a few minutes under
+        about 13 V, so in any car without a charger. Hold that off."""
+        try:
+            self._json("POST", "/api/sleep/keep_awake", {"seconds": AWAKE_S, "by": "NoDiCE"}, missing_ok=True)
+        except PasswordNeeded:
+            raise
+        except WicanError:
+            pass                                     # it has nothing to hold off
+
+    def start(self, mode, in_car=False):
+        """Start the script; in_car=True only after asking the user (without it
+        the run ends with InACar if there is a car). Returns the run's number."""
+        self._patiently(self.stay_awake, lambda m: None, lambda: False)
         before = self.status()
         if before.get("running"):
             raise WicanError("The WiCAN is already busy with a job.")
         try:
             return self._json("POST", "/api/scripts/run", {
                 "path": SCRIPT, "async": True,
-                "params": {"job": JOB, "mode": mode, "bench": mode == "flash"}})["run"]
+                "params": {"job": JOB, "mode": mode, "where": "car" if in_car else "bench"}})["run"]
         except (LinkError, KeyError):
             # The answer got lost, so it may have started. Look, never start twice.
             now = self._patiently(self.status, lambda m: None, lambda: False)
@@ -404,6 +428,8 @@ class Wican:
         if result.get("ok") and not st.get("abort_requested"):
             return
         why = str(result.get("error") or "the script ended without saying why")
+        if "this ECU is in a car" in why:
+            raise InACar("The WiCAN found itself in a car. Nothing was changed.")
         if "job file" in why or "memory card" in why:
             self.forget_job()
         raise WicanError("The WiCAN stopped: " + why)

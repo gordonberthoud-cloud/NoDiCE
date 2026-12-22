@@ -112,17 +112,18 @@ class WirelessMixin:
         self._apply_link()
 
     # -- jobs ----------------------------------------------------------------------
-    def _wireless_run(self, work, log, prepare=False, password=None):
-        """Run work(client) on the worker thread once the WiCAN is ready for it.
+    def _wireless_run(self, work, log, prepare=False, password=None, in_car=False):
+        """Run work(client, in_car) on the worker thread once the WiCAN is ready for it.
 
-        If it wants its password or other settings, ask, then run it again."""
+        If it wants its password or other settings, or finds itself in a car,
+        ask, then run it again. in_car=True: the user said yes to that."""
         adapter = self.selected_wireless()
         if adapter is None:
             self._status("No wireless adapter selected (Connection tab → Search)."); return
         password = password or self._wl_passwords.get(adapter)
 
         def again(**kw):
-            self._wireless_run(work, log, **dict({"password": password}, **kw))
+            self._wireless_run(work, log, **dict({"password": password, "in_car": in_car}, **kw))
 
         def job():
             client = adapter.open()
@@ -140,9 +141,14 @@ class WirelessMixin:
                     self._post("wireless_ask", ("settings", wrong, again))
                     return
                 if not running and not client.has_card():
-                    raise wican_link.WicanError("The WiCAN has no memory card, or can't read it. It needs a "
-                                                "card of 32 GB or less, formatted as FAT32.")
-                work(client)
+                    raise wican_link.WicanError("The WiCAN has no memory card, or can't read it. The card must "
+                                                "be formatted as FAT32. Cards over 32 GB come in another "
+                                                "format: the WiCAN's own web page can format them.")
+                try:
+                    work(client, in_car)
+                except wican_link.InACar as exc:
+                    self._post("status", str(exc))
+                    self._post("wireless_ask", ("car", client.volts(), again))
             except wican_link.PasswordNeeded as exc:
                 self._wl_passwords.pop(adapter, None)
                 self._post("status", str(exc))
@@ -166,6 +172,9 @@ class WirelessMixin:
             password = text.get_input()
             if password:
                 again(password=password)
+        elif what == "car":
+            if self._confirm_in_car(detail):
+                again(in_car=True)
         elif messagebox.askyesno("Set up this WiCAN?", parent=self, message=(
                 "To flash an ECU, the WiCAN needs these settings:\n\n  • " + "\n  • ".join(detail)
                 + "\n\nNoDiCE can change them now. The WiCAN restarts, which takes about half a minute.")):
@@ -178,7 +187,7 @@ class WirelessMixin:
         def out(text):
             self._post("log", ("conn", text))
 
-        def work(client):
+        def work(client, _in_car):
             info = client.info()
             out("  Opened OK.")
             out(f"    device:    {info.get('model', 'WiCAN Pro')} {info.get('device_id', '')}")
@@ -215,7 +224,7 @@ class WirelessMixin:
             self._post("progress_max", total)
             self._post("progress", done)
 
-        def work(client):
+        def work(client, in_car):
             say, stop = self._cb_status(), self.stop_flag.is_set
             st = client.status()
             if st.get("running"):
@@ -223,10 +232,15 @@ class WirelessMixin:
                 run, what = st.get("run"), "The WiCAN's job"
             else:
                 what = "Flash" if mode == FLASH else "Compare"
+                volts = client.volts()
+                if mode == FLASH and volts and volts < wican_link.LOW_VOLTS:
+                    raise wican_link.WicanError(
+                        f"The battery is at {volts:.1f} V. Under {wican_link.LOW_VOLTS:.0f} V the WiCAN can switch "
+                        "itself off part-way. Connect a battery charger, then flash again. Nothing was changed.")
                 if not client.send_job(image, say, progress, stop) or stop():
                     say("Stopped. Nothing was started."); return
                 say("Starting the WiCAN's script")
-                run = client.start(mode)
+                run = client.start(mode, in_car)
                 if mode == FLASH:
                     say("From here on the WiCAN works by itself, also if this PC disconnects")
             client.follow(run, say, self._cb_state(), progress, stop)
@@ -244,14 +258,29 @@ class WirelessMixin:
         return False
 
     def _confirm_wireless_flash(self, fw):
-        if messagebox.askyesno("Is this ECU on the bench?", parent=self, icon="warning", default="no", message=(
+        if messagebox.askyesno("Flash through the WiCAN?", parent=self, icon="warning", default="no", message=(
                 f"This WRITES to ECU 0x{wican.ECU_ADDR:02X} through {self.wireless_var.get()}.\n\n"
                 f"File: {os.path.basename(fw)}\n\n"
                 "NoDiCE sends the file to the WiCAN's memory card. The WiCAN then compares every flash block and "
                 "rewrites the ones that differ, by itself. The boot area is never touched.\n\n"
                 "If it stops part-way, keep the ECU powered and flash again.\n\n"
-                "Flashing through a WiCAN has never been tried on a real ECU. Use a SPARE ECU ON THE BENCH, "
-                "not one in a car.\n\nIs it a spare ECU on the bench?")):
+                "Flashing through a WiCAN has never been tried on a real ECU, so use a SPARE ECU the first time.\n\n"
+                "Start?")):
             return True
         self._status("Flash cancelled.")
+        return False
+
+    def _confirm_in_car(self, volts):
+        """The central module answered. Nothing has been changed so far."""
+        battery = f" The battery is at {volts:.1f} V now." if volts else ""
+        if messagebox.askyesno("This ECU is in a car. Go on?", parent=self, icon="warning", default="no", message=(
+                "The car's central module answered, so the WiCAN stopped. Nothing has been changed yet.\n\n"
+                f"  •  Ignition on, engine off, battery charger connected.{battery}\n"
+                "  •  Most of the dash goes dark while it works, and warning lights may come on. Leave the "
+                "ignition on until NoDiCE says it's finished.\n"
+                "  •  If a flash stops part-way, the car won't start until one finishes. Leave the ignition on and "
+                "flash again. Have your wired adapter at hand in case the WiCAN can't finish it.\n\n"
+                "Go on in the car?")):
+            return True
+        self._status("Stopped. Nothing was changed.")
         return False

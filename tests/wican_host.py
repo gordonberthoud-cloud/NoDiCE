@@ -55,6 +55,35 @@ class Raise(Exception):
         self.kind = kind
 
 
+class Car:
+    """Puts a pretend ECU in a car: the other modules chatter on its bus until
+    they're told to sleep, and the central module says who it is when asked.
+    In a real car the dash is dark while `asleep`."""
+
+    def __init__(self, ecu, vin_reply="8F50F9FB59563100", lose=0):
+        self.asleep, self.sleeps, self.wakes, self.asked = False, 0, 0, 0
+        real = ecu.send
+
+        def add(can_id, data):
+            ecu.rx.append(CanFrame(can_id, bytes.fromhex(data), extended=True))
+
+        def send(frame, *a, **k):
+            data = bytes(frame.data)
+            if data[:2] == b"\xFF\x86":
+                self.asleep, self.sleeps = True, self.sleeps + 1
+            elif data[:2] == b"\xFF\xC8":
+                self.asleep, self.wakes = False, self.wakes + 1
+            elif not self.asleep:
+                add(0x01234567, "0000000000000000")
+                add(0x0110483C, "7A00000000000000")      # starts like the ECU's own answers
+                if data[:4] == b"\xCB\x50\xB9\xFB":
+                    self.asked += 1
+                    if self.asked > lose:
+                        add(0x00800003, vin_reply)
+            return real(frame, *a, **k)
+        ecu.send = send
+
+
 class PretendWican:
     def __init__(self, ecu, job):
         self.ecu = ecu

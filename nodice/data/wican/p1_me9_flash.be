@@ -9,8 +9,8 @@
 #           files of 2 MB at most, so the job is <job>.0, <job>.1 and so on
 #   mode    "compare" (the default) changes nothing: it says what differs.
 #           "flash" writes.
-#   bench   must be true for "flash": this is for an ECU on the bench, not for
-#           one in a car. The script also checks: see refuse_in_a_car().
+#   where   "bench" or "car", needed for "flash". Unless it is "car", the script
+#           stops when it finds itself in one: see stop_in_a_car().
 #   gap_us  least time between frames (default 0)
 #
 # If a flash fails or the WiCAN restarts, leave the ECU powered and start the
@@ -196,10 +196,14 @@ end
 
 # ---- a car? ----------------------------------------------------------------
 
-# Nothing here has been proven on a car yet, so it doesn't run in one. The way
-# to tell is the car's central module: we ask it for the VIN (which changes
-# nothing). An ECU alone on the bench has no such neighbour, so it stays quiet.
-def refuse_in_a_car()
+# In a car, a flash that stops half-way leaves a car that doesn't start, so
+# whoever starts it must have said "car". The way to tell is the car's central
+# module: we ask it for the VIN (which changes nothing). An ECU alone on the
+# bench has no such neighbour, so it stays quiet. After a flash that was cut
+# short the central module is still asleep and stays quiet too. That does no
+# harm: the job itself is the same in both places.
+# nodice/wican_link.py knows this message by its first words.
+def stop_in_a_car()
   flash_phase('look for a car')
   for i: 1..3
     tx(bytes('CB50B9FB00000000'))
@@ -209,7 +213,7 @@ def refuse_in_a_car()
       if f == nil break end
       var d = f[1]
       if size(d) >= 3 && d[1] == 0x50 && (d[2] == 0xF9 || d[2] == 0x7F)
-        fail('this ECU is in a car (the central module answered). Only for an ECU on the bench: nothing was changed')
+        fail('this ECU is in a car (the central module answered): nothing was changed')
       end
     end
   end
@@ -507,14 +511,15 @@ def main()
   var mode = flash_param('mode')
   if mode == nil mode = 'compare' end
   if mode != 'compare' && mode != 'flash' fail('mode is compare or flash') end
-  if mode == 'flash' && flash_param('bench') != true
-    fail('only for an ECU on the bench: start it with bench = true')
+  var where = flash_param('where')
+  if where != 'bench' && where != 'car' && (where != nil || mode == 'flash')
+    fail('say where the ECU is: where = bench or car')
   end
   flash_state('untouched')
   var man = load_job()
   var asleep = false        # wake only what we put to sleep
   try
-    refuse_in_a_car()
+    if where != 'car' stop_in_a_car() end
     asleep = true
     enter(man)
     var p = plan(man)

@@ -17,7 +17,7 @@ from nodice.wican_link import LinkError, PasswordNeeded, Wican, WicanError, Wifi
 
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_wican import SMALL_NEW, SMALL_OLD
-from tests.wican_host import build_host
+from tests.wican_host import Car, build_host
 from tests.wican_server import DEVICE_ID, BlePipe, PretendDevice, Server
 
 READY = build_sim() is not None and build_host() is not None
@@ -254,9 +254,9 @@ class WholeWayTest(unittest.TestCase):
         self.c.POLL_S = self.c.RETRY_S = 0.02
         self.said, self.bar = [], []
 
-    def go(self, mode="flash", stop=lambda: False):
+    def go(self, mode="flash", stop=lambda: False, **start):
         self.assertTrue(self.c.send_job(SMALL_NEW, quiet, lambda d, t: None))
-        run = self.c.start(mode)
+        run = self.c.start(mode, **start)
         self.c.follow(run, self.said.append, quiet, lambda d, t: self.bar.append((d, t)), stop)
 
     def test_flash(self):
@@ -274,6 +274,34 @@ class WholeWayTest(unittest.TestCase):
         self.go("compare")
         self.assertIn("nothing was changed", self.said)
         self.assertEqual(self.ecu.flash(), SMALL_OLD)
+
+    def test_in_a_car(self):
+        self.begin()
+        car = Car(self.ecu)
+        for mode in ("compare", "flash"):
+            with self.assertRaises(wican_link.InACar):
+                self.go(mode)
+        self.assertEqual(car.sleeps, 0)
+        sent = len(self.device.uploads)
+        self.go(in_car=True)                                 # after the user's yes
+        self.assertEqual(self.ecu.flash(), SMALL_NEW)
+        self.assertEqual((car.asleep, car.wakes), (False, 1))
+        self.assertEqual(len(self.device.uploads), sent)     # the file was there already
+
+    def test_power_saving_is_held_off(self):
+        self.begin()
+        self.c.send_job(SMALL_NEW, quiet, lambda d, t: None)
+        self.assertGreaterEqual(self.device.awake_s, 3600)
+        self.device.awake_s = 0
+        self.c.start("compare")
+        self.assertGreaterEqual(self.device.awake_s, 3600)
+        self.device.thread.join(20)
+
+    def test_battery_voltage(self):
+        self.begin()
+        self.assertEqual(self.c.volts(), 13.6)
+        self.device.volts = 0                                # not measured yet
+        self.assertIsNone(self.c.volts())
 
     def test_connection_drops_during_the_flash(self):
         self.begin()

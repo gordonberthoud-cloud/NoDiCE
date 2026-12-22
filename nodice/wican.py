@@ -10,8 +10,8 @@ The ECU side is NoDiCE's own fast loader (see fastloader.py); its 4 KB blocks
 with a CRC and an answer each are what makes this workable.
 
 Never put in a job: the boot area (0x000000-0x01FFFF) and the 0x090000 block.
-For an ECU on the bench only, until this has been proven there: the script
-refuses to run in a car. wican_link.py sends the job and follows the run.
+The script stops when it finds itself in a car, unless it was started for one.
+wican_link.py sends the job and follows the run.
 
 Job file (big-endian):
     0   "NWJ1"
