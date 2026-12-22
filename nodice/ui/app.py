@@ -1080,9 +1080,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                      "that differ from the file. Experimental -- try it on a spare ECU first.",
                      text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left").pack(anchor="w", padx=14)
         self._wl_note = ctk.CTkLabel(fl, text="Wireless: the WiCAN keeps the file on its memory card and flashes by "
-                                     "itself, so a dropped connection doesn't matter. Read and Compare always use "
-                                     "NoDiCE fast. Never tried on a real ECU yet: read first, then compare, then "
-                                     "flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
+                                     "itself, so a dropped connection doesn't matter. Never tried on a real ECU "
+                                     "yet: read first, then flash a spare one.", text_color=("#9a6700", "#e5a50a"), wraplength=420, justify="left")
         self._flash_info = ctk.CTkLabel(fl, text="", anchor="w", justify="left", wraplength=420)
         self._flash_info.pack(anchor="w", padx=14, pady=(2, 0))
         brow = ctk.CTkFrame(fl, fg_color="transparent")
@@ -1187,25 +1186,21 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         return self.loader_var.get() == self.LOADERS[1]
 
     def _on_loader(self):
-        """Show the choices that fit the loader. Over Wireless, reading and
-        comparing always use NoDiCE's own, so there the choice is for flashing."""
+        """Show the choices that fit the loader, the same ones Wired and Wireless."""
         for w in (self._read_loader_row, self._flash_start_row, self._flash_loader_row, self._fast_opts,
                   self._wl_note, self._compare_btn):
             w.pack_forget()
         fast = self._fast_loader()
+        self._read_loader_row.pack(fill="x", padx=14, pady=3, before=self._read_save_row)
         self._flash_loader_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
-        if not fast:
+        if fast:
+            self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
+            self._compare_btn.pack(side="left", padx=(10, 0))
+        else:
             self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_loader_row)
+            self.allow_boot_var.set(False)
         if self.wireless_on:
             self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
-        else:
-            self._read_loader_row.pack(fill="x", padx=14, pady=3, before=self._read_save_row)
-            if fast:
-                self._fast_opts.pack(anchor="w", fill="x", before=self._flash_info)
-        if fast or self.wireless_on:
-            self._compare_btn.pack(side="left", padx=(10, 0))
-        if not fast or self.wireless_on:
-            self.allow_boot_var.set(False)
 
     def _on_allow_boot(self):
         if not self.allow_boot_var.get():
@@ -1905,7 +1900,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             regions = [area]
         total = sum(hi - lo for lo, hi in regions)
         sbl = self.read_sbl.get().strip() or None
-        fast = self.wireless_on or self._fast_loader()
+        fast = self._fast_loader()
         if fast:
             if area == "whole":
                 regions = [fast_ops.FULL]          # all 2 MB, boot + 0x90000 included
@@ -1914,8 +1909,18 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                              "(e.g. start 0x20000, size 0x1000)."); return
             total = sum(hi - lo for lo, hi in regions)
         if self.wireless_on:
-            if self._wireless_ecu_ok() and self._read_time_ok(total, fast=True):
-                self._wireless_read(regions, out)
+            if not self._wireless_ecu_ok():
+                return
+            stock = None
+            if not fast:
+                try:
+                    stock = operations.me9_read_loader(ecu, regions, sbl)
+                except (ValueError, OSError) as exc:
+                    messagebox.showwarning("Can't read this", parent=self, message=str(exc))
+                    self._status("Read not started -- see the message."); return
+            if not self._read_time_ok(total, fast=fast):
+                self._status("Read not started."); return
+            self._wireless_read(regions, out, stock, p1.ME9_FULL_IMAGE_SIZE if fast else image_size)
             return
         def work():
             inc = self._cb_progress(total)
@@ -2150,7 +2155,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         elif mins is not None:
             took = (f"On {plat} this read takes about {mins} minutes"
                     + (f" (a whole read took {platforms.READ_MINUTES[plat]} minutes on a real car)."
-                       if nbytes < platforms.READ_BYTES.get(plat, 0) else "."))
+                       if nbytes < platforms.READ_BYTES.get(plat, 0) else ".")
+                    + (" That's with a wired adapter: it hasn't been timed through a WiCAN yet and may well "
+                       "take longer." if self.wireless_on else ""))
         else:
             took = "Reading an ECU is a long process: expect it to take a long time."
         return messagebox.askokcancel(

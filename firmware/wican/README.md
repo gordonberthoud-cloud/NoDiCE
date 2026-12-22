@@ -63,8 +63,8 @@ then flash a spare ECU.
 
 ## Which loader
 
-The Flasher page's Loader choice counts here too, with the same start address
-choice for Volvo's:
+The Flasher page has the same choices with a WiCAN as with a wired adapter,
+and Read and Flash use the loader that is picked there:
 
 - **Volvo (stock)**: the steps of the wired flash, one for one. It erases
   everything, writes everything that isn't blank and checks a sum of every
@@ -73,9 +73,8 @@ choice for Volvo's:
 - **NoDiCE fast**: see below. Only writes what differs and can pick up where
   it stopped.
 
-Read, Compare and the Logger don't depend on the choice: over Wireless, Read
-and Compare always use NoDiCE fast. Changing loaders after a flash that was cut
-short is fine.
+Compare is there with NoDiCE fast only, wired too. Changing loaders after a
+flash that was cut short is fine.
 
 ## What a flash does with NoDiCE fast
 
@@ -87,7 +86,10 @@ short is fine.
    CRC and an answer, and is sent again if anything got lost.
 4. Compares every block again, writes the marker block last. Then the car is woken.
 
-The boot area (0x000000-0x01FFFF) and the 0x090000 block are never written.
+The boot area (0x000000-0x01FFFF) and the 0x090000 block are only written when
+"Allow boot area writes" is ticked for that flash, as with a wired adapter. If
+the WiCAN loses power while it writes there, the ECU has to be fixed on the
+bench.
 
 If it is cut short, keep the ECU powered and start the same job again: blocks
 that are already right are skipped. If the ECU lost power too, the missing
@@ -95,10 +97,17 @@ marker keeps it in its bootloader, and the same job works from there.
 
 ## What a read does
 
-The same start, then the script asks for 768 bytes at a time (the WiCAN keeps
+With NoDiCE fast: the same start, then the script asks for 768 bytes at a time (the WiCAN keeps
 128 received frames, these are 111) and saves them to the card in pieces of
 128 KB. The ECU calculates a CRC-32 of each piece, and NoDiCE checks it after
 fetching the piece. Nothing is written to the ECU.
+
+With Volvo (stock): that loader can only add bytes up, so the script asks for
+a sum for each byte, as the wired tool does, and checks every 4 KB against
+one more sum. A whole read took 49 minutes with a wired adapter; it hasn't been
+timed on a WiCAN. A script may run for an hour at most. If the read needs
+longer, the script stops in time and wakes the car, and NoDiCE starts it again
+for the rest, so NoDiCE has to stay open for such a read.
 
 ## What logging does
 

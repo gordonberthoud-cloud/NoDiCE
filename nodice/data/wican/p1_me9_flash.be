@@ -40,7 +40,7 @@ var BLOCK_TRIES = 3       # times a flash block is erased and written
 
 # loader commands (firmware/fastloader/src/protocol.h); an answer is +0x40
 var C_HELLO = 0x31, C_PEEK = 0x32, C_IDENT = 0x33, C_READ = 0x34, C_ABORT = 0x36, C_WRITE = 0x38
-var C_WBLOCK_END = 0x39, C_WBLOCK_RETRY = 0x3A, C_CRC = 0x3C, C_ERASE = 0x3E
+var C_WBLOCK_END = 0x39, C_WBLOCK_RETRY = 0x3A, C_UNLOCK = 0x3B, C_CRC = 0x3C, C_ERASE = 0x3E
 var R_ERROR = 0x7F
 var E_OK = 0x00, E_STATE = 0x0B, E_UNKNOWN = 0x0C
 
@@ -96,6 +96,9 @@ end
 # Does the job bring Volvo's loader?
 def stock(man) return man.find('stock') == true end
 
+# The ECU's own bootloader, and the block it uses.
+def protected(lo, hi) return lo < 0x20000 || (lo < 0xA0000 && hi > 0x90000) end
+
 def load_job()
   var first = job != nil ? flash_file_size(job + '.0') : nil
   if first == nil fail('there is no job file') end
@@ -135,9 +138,10 @@ def load_job()
   end
   var man = json.load(read_file(20, mlen).asstring())
   if man == nil || man.find('v') != 1 fail('this script does not know that job file') end
+  var boot = man.find('boot') == true     # the user allowed boot area writes
   for blk: man['blocks']
     var lo = blk[0], hi = blk[1]
-    if lo < 0x20000 || hi > FLASH_END || (lo < 0xA0000 && hi > 0x90000)
+    if hi > FLASH_END || (!boot && protected(lo, hi))
       fail(f"the job wants to write the boot area ({hex(lo)}): refused")
     end
     for w: blk[3]
@@ -146,7 +150,7 @@ def load_job()
   end
   if stock(man)
     for w: man['writes']
-      if w[0] < 0x20000 || w[0] + w[1] > FLASH_END || (w[0] < 0xA0000 && w[0] + w[1] > 0x90000)
+      if w[0] + w[1] > FLASH_END || protected(w[0], w[0] + w[1])
         fail(f"the job wants to write the boot area ({hex(w[0])}): refused")
       end
     end
@@ -421,7 +425,12 @@ def plan(man)
   if id[3] != 0x20 || id.get(4, -2) != 0x8835 fail('the ECU has another flash chip: not written') end
   var blocks = man['blocks'], differ = [], markers = [], n = 0
   for blk: blocks
-    if crc_of(blk[0], blk[1]) != blk[2] differ.push(blk) end
+    if crc_of(blk[0], blk[1]) != blk[2]
+      if size(blk[3]) == 0 && protected(blk[0], blk[1])
+        fail(f"the file is blank in the boot area ({hex(blk[0])}): nothing was written")
+      end
+      differ.push(blk)
+    end
     n += 1
     flash_progress(n, size(blocks))
   end
@@ -568,6 +577,13 @@ def flash(man, rest, markers)
   if size(markers) + size(rest) > 0
     flash_state('loader')
     flash_phase('write')
+    for blk: rest + markers
+      if protected(blk[0], blk[1])
+        ask(C_UNLOCK, 0x424F4F54, nil, 1000, 4)
+        flash_log('boot area writes unlocked')
+        break
+      end
+    end
     for blk: markers erase(blk) end
     for blk: rest
       flash_log(f"writing {hex(blk[0])}")
@@ -591,6 +607,14 @@ end
 # to what it writes, and never says that erasing or writing went wrong: the
 # sums at the end are the only proof. When its buffer (32 frames) is nearly
 # full it says A9 01, and A9 00 when we may go on.
+
+# The answer to B4: the sum of what lies between the address set with 9C and
+# the one in the question. A sum over 0xFF goes on at 1 (0xFF counts as 0xFF).
+def sum_answer(timeout_ms)
+  var d = answer(timeout_ms)
+  while d != nil && d[1] != 0xB1 d = answer(timeout_ms) end
+  return d != nil ? d[2] : nil
+end
 
 def stock_erase(addr)
   set_address(addr)
@@ -680,15 +704,14 @@ def flash_stock(man)
   end
   flash_phase('verify')
   for v: man['verify']
-    var d = nil
+    var sum = nil
     for i: 1..2
       set_address(v[0])
       tx(command(0xB4, v[1]))
-      d = answer(20000)
-      while d != nil && d[1] != 0xB1 d = answer(20000) end
-      if d != nil break end
+      sum = sum_answer(20000)
+      if sum != nil break end
     end
-    if d == nil || d[2] != v[2]
+    if sum != v[2]
       fail(f"{hex(v[0])}-{hex(v[1] - 1)} does not match the file. Keep the ECU powered and flash again")
     end
   end
@@ -745,29 +768,117 @@ def read_piece(at, n)
   raise 'loader_error', f"no complete answer while reading {hex(at)}"
 end
 
-def read_regions()
+# Volvo's loader can't read, but it can add up: the sum up to a byte minus the
+# sum before it is that byte. The same trick as the wired tool, one question for
+# each byte. Two sums that are the same mean 0x00 or 0xFF, so then, and after
+# an 0xFF, we start a new sum. `sure` does that for every byte. nil = the ECU
+# went quiet or the sum over the whole piece is wrong.
+def stock_sums(lo, hi, sure)
+  var buf = bytes(), from = lo, total = 0, fresh = true, whole = 0, at = lo
+  var set = command(0x9C), add = command(0xB4)
+  while at < hi
+    fresh = fresh || sure || at - from >= 0x100
+    if fresh
+      if sure
+        set_address(at)
+      else
+        set.set(2, at, -4)
+        tx(set)           # its echo may never come, only the sum matters
+      end
+      from = at
+      total = 0
+    end
+    add.set(2, at + 1, -4)
+    tx(add)
+    var v = sum_answer(1000)
+    if v == nil return nil end
+    var b = v - total
+    if b < 0 b += 0xFF end
+    if b == 0 && total != 0
+      fresh = true
+      continue
+    end
+    buf.add(b, 1)
+    whole += b
+    if whole > 0xFF whole -= 0xFF end
+    total = v
+    fresh = b == 0xFF
+    at += 1
+  end
+  set_address(lo)
+  tx(command(0xB4, hi))
+  return sum_answer(3000) == whole ? buf : nil
+end
+
+def stock_read(lo, n)
+  for attempt: 1..4
+    try
+      var got = stock_sums(lo, lo + n, attempt > 2)
+      if got != nil return got end
+      flash_log(f"{hex(lo)} did not check out, reading it again")
+    except 'flash_error' as e, m
+      flash_log(f"sending failed: {m}")
+      sleep_ms(200)
+    end
+    resends += 1
+  end
+  raise 'loader_error', f"no complete answer while reading {hex(lo)}"
+end
+
+# What NoDiCE checks each part against: with our own loader the CRC the ECU
+# worked out, with Volvo's the two sums that job files have too.
+def part_check(man, begin, stop, a, b)
+  if stock(man) return format('%08X%08X', a, b) end
+  return format('%08X', crc_of(begin, stop))
+end
+
+# The parts go to <out>.<first>, <first + 1>, ... A script may run for an hour
+# at most, and reading with Volvo's loader can take longer. So in time it ends
+# with '#more' and NoDiCE starts it again for the rest.
+def read_regions(man)
   var regions = flash_param('regions'), out = flash_param('out')
+  var part = flash_param('first'), max_ms = flash_param('max_ms')
+  if part == nil part = 0 end
+  var begun = millis(), longest = 0
+  var step = stock(man) ? 4096 : READ_PIECE
   for r: regions total_bytes += r[1] - r[0] end
   flash_phase('read')
-  var part = 0
   for r: regions
     var at = r[0]
     while at < r[1]
       var stop = r[1] - at > PART ? at + PART : r[1], begin = at, buf = bytes()
+      var t = millis(), a = 0, b = 0
+      if max_ms != nil && longest > 0 && t - begun + longest > max_ms
+        flash_log('#more')
+        return
+      end
       while at < stop
-        var n = stop - at > READ_PIECE ? READ_PIECE : stop - at
-        buf .. read_piece(at, n)
+        var n = stop - at > step ? step : stop - at
+        if stock(man)
+          var got = stock_read(at, n)
+          buf .. got
+          while size(got) % 4 != 0 got.add(0, 1) end
+          var i = 0
+          while i < size(got)
+            a = (a + got.get(i, -4)) & 0xFFFFFFFF
+            b = (b + a) & 0xFFFFFFFF
+            i += 4
+          end
+        else
+          buf .. read_piece(at, n)
+        end
         at += n
         done_bytes += n
-        if size(buf) + READ_PIECE > 4096 || at == stop
+        if size(buf) + step > 4096 || at == stop
           flash_file_write(f"{out}.{part}", buf, at - size(buf) > begin)
           buf = bytes()
           flash_progress(done_bytes, total_bytes)
           gc.collect()
         end
       end
-      flash_log(format('#part %i %08X', part, crc_of(begin, stop)))
+      flash_log(f"#part {part} {part_check(man, begin, stop, a, b)}")
       part += 1
+      if millis() - t >= longest longest = millis() - t + 1 end
     end
   end
 end
@@ -788,7 +899,7 @@ def main()
     asleep = true
     enter(man)
     if mode == 'read'
-      read_regions()
+      read_regions(man)
       wake_buses()
       asleep = false
       flash_log(f"the ECU has been read ({resends} pieces asked for again)")
@@ -796,7 +907,7 @@ def main()
       return
     end
     if stock(man)
-      if mode != 'flash' fail('this job can only flash') end
+      if mode != 'flash' fail('this loader can only read and flash') end
       flash_stock(man)
       flash_phase('written')
       return

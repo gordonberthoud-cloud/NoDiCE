@@ -232,18 +232,24 @@ class WirelessMixin:
             self._post("progress", done)
         return progress
 
-    def _wireless_read(self, regions, out):
-        """Read the ECU to the WiCAN's memory card, then fetch it into `out`."""
+    def _wireless_read(self, regions, out, stock, image_size):
+        """Read the ECU to the WiCAN's memory card, then fetch it into `out`.
+
+        `stock` is Volvo's loader, or None for NoDiCE's. The file is what the
+        wired read makes: `image_size` big, or without that just the regions."""
         def work(client, _in_car):
             say, stop = self._cb_status(), self.stop_flag.is_set
             if client.busy(client.status()):
                 raise wican_link.WicanError("The WiCAN is already working on an ECU. Press Flash to follow that job.")
-            got = client.read_ecu(regions, say, self._cb_state(), self._wireless_progress(), stop)
+            got = client.read_ecu(regions, say, self._cb_state(), self._wireless_progress(), stop, stock)
             if got is None:
                 say("Stopped. Nothing was saved."); return
-            image = bytearray(b"\xFF" * p1.ME9_FULL_IMAGE_SIZE)
+            image = bytearray(b"\xFF" * (image_size or 0))
             for at, data in got.items():
-                image[at:at + len(data)] = data
+                if image_size:
+                    image[at:at + len(data)] = data
+                else:
+                    image += data
             with open(out, "wb") as fh:
                 fh.write(image)
             say(f"Saved {len(image)} bytes to {out}")
@@ -280,9 +286,12 @@ class WirelessMixin:
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't use this file", parent=self, message=str(exc))
             self._status("Not started -- see the message."); return
-        if mode == FLASH and not (self._checksums_ok(image) and self._confirm_wireless_flash(fw)):
+        boot = mode == FLASH and bool(self.allow_boot_var.get())
+        if mode == FLASH and not (self._checksums_ok(image) and self._confirm_wireless_flash(fw, boot)):
             return
-        self._wireless_job(mode, image)
+        job = wican.build_job(image, allow_boot=True) if boot else None
+        self._wireless_job(mode, image, job)
+        self.allow_boot_var.set(False)          # boot writes are allowed for one flash only
 
     WIRELESS_FLASH_TEXT = (
         "\n\nNoDiCE sends the file to the WiCAN's memory card, and the WiCAN does the rest by itself."
@@ -330,12 +339,15 @@ class WirelessMixin:
         self._status("Flash not started -- checksums.")
         return False
 
-    def _confirm_wireless_flash(self, fw):
+    def _confirm_wireless_flash(self, fw, boot):
         if messagebox.askyesno("Flash through the WiCAN?", parent=self, icon="warning", default="no", message=(
                 f"This WRITES to ECU 0x{wican.ECU_ADDR:02X} through {self.wireless_var.get()}.\n\n"
                 f"File: {os.path.basename(fw)}\n\n"
                 "NoDiCE sends the file to the WiCAN's memory card. The WiCAN then compares every flash block and "
-                "rewrites the ones that differ, by itself. The boot area is never touched.\n\n"
+                "rewrites the ones that differ, by itself. "
+                + ("Boot area writes are ALLOWED for this flash. If the WiCAN loses power while it writes there, "
+                   "the ECU has to be opened and fixed on the bench.\n\n" if boot else
+                   "The boot area and the 0x90000 block are never touched.\n\n") +
                 "If it stops part-way, keep the ECU powered and flash again.\n\n"
                 "Flashing through a WiCAN has never been tried on a real ECU, so use a SPARE ECU the first time.\n\n"
                 "Start?")):

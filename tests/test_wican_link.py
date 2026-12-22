@@ -19,7 +19,7 @@ from nodice.wican_link import LinkError, PasswordNeeded, Wican, WicanError, Wifi
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import MARKER
 from tests.test_wican import SMALL_NEW, SMALL_OLD, TINY_NEW, TINY_OLD
-from tests.wican_host import Car, StockEcu, build_host
+from tests.wican_host import STOCK, Car, StockEcu, build_host
 from tests.wican_server import DEVICE_ID, BlePipe, PretendDevice, Server
 
 READY = build_sim() is not None and build_host() is not None
@@ -392,6 +392,22 @@ class WholeWayTest(unittest.TestCase):
                 self.assertEqual(*self.bar[-1])
                 self.assertFalse(any("#part" in s for s in self.said))
                 self.assertEqual(self.ecu.flash(), SMALL_OLD)
+
+    def test_read_with_volvos_loader(self):
+        for name, limit in (("in one go", wican_link.READ_MS), ("in more runs", 0)):
+            with self.subTest(name), mock.patch.object(wican_link, "READ_MS", limit):
+                self.begin()
+                self.said.clear()
+                self.ecu = self.device.ecu = StockEcu(TINY_OLD)
+                self.addCleanup(self.ecu.close)
+                car = Car(self.ecu)
+                got = self.c.read_ecu([(0x20000, 0x20203), (0x40000, 0x40100)], self.said.append, quiet,
+                                      lambda d, t: self.bar.append((d, t)), stock=STOCK.chunks)
+                self.assertEqual(got, {0x20000: TINY_OLD[0x20000:0x20203], 0x40000: TINY_OLD[0x40000:0x40100]})
+                self.assertEqual(self.bar[-1], (0x303, 0x303))
+                self.assertFalse(any(s.startswith("#") for s in self.said))
+                self.assertEqual(any("starts again" in s for s in self.said), limit == 0)
+                self.assertAwake(car)
 
     def test_read_leaves_a_flash_job_alone(self):
         self.begin()

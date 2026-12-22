@@ -199,6 +199,7 @@ class PretendWican:
         self.on_reply = lambda data: None   # may return "lose"
         self.sent = []
         self.body_deaf = 0                  # this many sends on the body bus fail
+        self.may_unlock = False             # True: a flash the user allowed to write the boot area
         self.real_time = False              # True: sleeping takes as long as it says
 
     def put_job(self, job):
@@ -269,7 +270,7 @@ class PretendWican:
         assert can_id == 0xFFFFE and ext and len(data) == 8
         if data[0] == 0x7A and data[1] in (0x38, 0x3E):
             assert self.committed, "wrote or erased before flash_commit"
-        assert data[:2] != b"\x7A\x3B", "unlocked the boot area"
+        assert data[:2] != b"\x7A\x3B" or (self.committed and self.may_unlock), "unlocked the boot area"
         what = self.on_send(data)
         self.ecu.receive(1000, 0)          # what has arrived so far...
         self.ecu.clear_rx()                # ...is dropped by the send

@@ -33,6 +33,7 @@ READ_OUT = FOLDER + "/read"
 WAKE = "FF C8 00 00 00 00 00 00"
 WAKE_SCRIPT = "/data/scripts/nodice_wake.be"   # what the rule below runs
 STOP_READING = "7A 36 00 00 00 00 00 00"   # NoDiCE's loader ignores a wake-up in the middle of a read
+READ_MS = 55 * 60 * 1000               # a script may run for an hour: it ends at a good moment before that
 AWAKE_S = 2 * 3600                     # long enough to send a file and flash it twice
 NEEDS_FIRMWARE = "This WiCAN's firmware can't flash an ECU: update it to 6.0.0-beta.17 or newer."
 
@@ -382,49 +383,64 @@ class Wican:
             on_progress(done, total)
         return True
 
-    def read_ecu(self, regions, on_status, on_state, on_progress, should_stop=lambda: False):
+    def read_ecu(self, regions, on_status, on_state, on_progress, should_stop=lambda: False, stock=None):
         """Read [start, end) regions of the ECU's flash. Changes nothing.
+
+        With NoDiCE's loader, or Volvo's when `stock` brings it ([(address, data)]).
 
         The WiCAN reads them to its memory card, then they come over here.
         Returns {start address: bytes}, or None if stopped."""
         def again(what):
             return self._patiently(what, on_status, should_stop)
 
-        for lo, hi in regions:
+        for lo, hi in [] if stock else regions:
             if not 0 <= lo < hi <= fl.FLASH_SIZE or lo % fl.UNIT or hi % fl.UNIT:
                 raise ValueError(f"Can't read 0x{lo:X}-0x{hi - 1:X}: over Wireless, NoDiCE reads the 2 MB flash "
                                  "in 0x100-byte steps.")
         with open(wican.SCRIPT_PATH, "rb") as fh:
-            files = [(READ_SCRIPT, fh.read()), (READ_JOB + ".0", wican.build_read_job())]
+            files = [(READ_SCRIPT, fh.read()), (READ_JOB + ".0", wican.build_read_job(stock=stock))]
         again(self.stay_awake)
         again(self._put_wake_script)
         if not self._send(files, again, on_status, on_progress, should_stop) or should_stop():
             return None
-        run = self._start({"path": READ_SCRIPT, "params": {
-            "job": READ_JOB, "mode": "read", "regions": [list(r) for r in regions], "out": READ_OUT}})
-        crcs = []
+        pieces = [(at, min(at + wican.PART, hi)) for lo, hi in regions for at in range(lo, hi, wican.PART)]
+        total, out = sum(hi - lo for lo, hi in pieces), {}
+        checks, more = [], True
 
         def line(text):
+            nonlocal more
             if text.startswith("#part "):
-                crcs.append(int(text.split()[2], 16))
+                _, n, check = text.split()
+                if int(n) == len(checks):
+                    checks.append(check)
+            elif text == "#more":
+                more = True
             else:
                 on_status(text)
-        self.follow(run, line, on_state, on_progress, should_stop)
-        pieces = [(at, min(at + wican.PART, hi)) for lo, hi in regions for at in range(lo, hi, wican.PART)]
-        if len(crcs) != len(pieces):
-            raise WicanError("Part of the WiCAN's report got lost. Read again.")
-        total, out = sum(hi - lo for lo, hi in pieces), {}
+        while more:
+            more, n = False, len(checks)
+            had = sum(hi - lo for lo, hi in pieces[:n])
+            run = self._start({"path": READ_SCRIPT, "params": {
+                "job": READ_JOB, "mode": "read", "regions": [list(p) for p in pieces[n:]], "out": READ_OUT,
+                "first": n, "max_ms": READ_MS}})
+            self.follow(run, line, on_state, lambda done, _t: on_progress(had + done, total), should_stop)
+            if more and len(checks) == n or not more and len(checks) != len(pieces):
+                raise WicanError("Part of the WiCAN's report got lost. Read again.")
+            if more:
+                on_status("The WiCAN runs a script for an hour at most, so it starts again here for the rest.")
         on_status(f"Fetching what it read over {self.link.where} ({total / 1e6:.1f} MB)")
-        for i, ((lo, hi), crc) in enumerate(zip(pieces, crcs)):
+        for i, ((lo, hi), check) in enumerate(zip(pieces, checks)):
             if should_stop():
                 return None
-            out[lo] = again(lambda: self._fetch(f"{READ_OUT}.{i}", hi - lo, crc))
+            out[lo] = again(lambda: self._fetch(f"{READ_OUT}.{i}", hi - lo, check))
             on_progress(sum(map(len, out.values())), total)
         return out
 
-    def _fetch(self, path, size, crc):
+    def _fetch(self, path, size, check):
         data = self._call("GET", "/api/fs/download?path=" + path)
-        if len(data) != size or fl.crc32(data) != crc:
+        ours = ("%08X" % fl.crc32(data) if len(check) == 8 else
+                "%08X%08X" % wican.word_sums(data + bytes(-len(data) % 4)))
+        if len(data) != size or ours != check:
             raise LinkError(f"{path} didn't arrive whole")
         return data
 

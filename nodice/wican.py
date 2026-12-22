@@ -9,7 +9,8 @@ script) sends them, checks the ECU's answers and resends what got lost.
 The ECU side is NoDiCE's own fast loader (see fastloader.py) or Volvo's, as
 picked on the Flasher page.
 
-Never put in a job: the boot area (0x000000-0x01FFFF) and the 0x090000 block.
+Only put in a job when the user allowed it for this flash: the boot area
+(0x000000-0x01FFFF) and the 0x090000 block. The script checks that again.
 Before a flash the script stops when it finds itself in a car, unless it was
 started for one. The same script reads the ECU to the memory card.
 wican_link.py sends the job and follows the run.
@@ -30,6 +31,7 @@ Manifest:
                    are its non-blank parts. The frames of a write come in
                    4 KB pieces: data frames, then the piece's CRC frame.
     bytes          data bytes if every block had to be written
+    boot           true when boot area writes are allowed
 Offsets count from the first frame.
 
 With Volvo's own loader (build_stock_job) there are no blocks and no
@@ -99,8 +101,9 @@ def _write_frames(data):
     return bytes(out)
 
 
-def build_job(image, loader=None):
-    """The job file (bytes) that makes an ECU's normal area equal `image`."""
+def build_job(image, loader=None, allow_boot=False):
+    """The job file (bytes) that makes an ECU's normal area equal `image`, with
+    `allow_boot` the boot area too."""
     image = bytes(image)
     if len(image) != fl.FLASH_SIZE:
         raise ValueError(f"A WiCAN flash job needs a complete 2 MB (0x200000-byte) image, "
@@ -108,7 +111,7 @@ def build_job(image, loader=None):
     loader = fl.load_image() if loader is None else bytes(loader)
     frames = bytearray(_loader_frames(loader))
     blocks, total = [], 0
-    for lo, hi in candidate_blocks(allow_boot=False):
+    for lo, hi in candidate_blocks(allow_boot):
         new = image[lo:hi]
         writes = []
         for addr, data in fl._pieces(lo, new, erased=True):
@@ -118,7 +121,13 @@ def build_job(image, loader=None):
         blocks.append([lo, hi, fl.crc32(new), writes])
     if not total:
         raise ValueError("That image is blank (all 0xFF) everywhere NoDiCE writes.")
-    return _pack(loader, frames, blocks, total)
+    return _pack(loader, frames, blocks, total, **({"boot": True} if allow_boot else {}))
+
+
+def _only_chunk(loader):
+    if len(loader) != 1:
+        raise ValueError("Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader.")
+    return loader[0]
 
 
 def build_stock_job(chunks, loader, erase_at):
@@ -126,9 +135,7 @@ def build_stock_job(chunks, loader, erase_at):
 
     `chunks` is operations.flash_plan()'s [(address, data)], `loader` the
     loader's [(address, data)]; everything has been checked by then."""
-    if len(loader) != 1:
-        raise ValueError("Over Wireless, NoDiCE only knows Volvo's own P1 ME9.0 bootloader.")
-    (at, code), = loader
+    at, code = _only_chunk(loader)
     data = bytearray(_loader_frames(code))
     writes, verify = [], []
     for lo, new in chunks:
@@ -144,8 +151,12 @@ def build_stock_job(chunks, loader, erase_at):
                  at=at, stock=True, erase=erase_at, writes=writes, verify=verify)
 
 
-def build_read_job(loader=None):
-    """The job file for reading: it only brings the loader."""
+def build_read_job(loader=None, stock=None):
+    """The job file for reading: it only brings the loader, NoDiCE's own or
+    Volvo's (`stock`, its [(address, data)])."""
+    if stock:
+        at, code = _only_chunk(stock)
+        return _pack(code, _loader_frames(code), [], 0, at=at, stock=True, writes=[], verify=[])
     loader = fl.load_image() if loader is None else bytes(loader)
     return _pack(loader, _loader_frames(loader), [], 0)
 
