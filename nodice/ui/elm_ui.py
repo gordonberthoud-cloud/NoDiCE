@@ -1,7 +1,7 @@
-"""ELM327-type Bluetooth adapters in the app (Veepeak and the like).
+"""ELM327-type adapters in the app (Veepeak, OBDLink, vLinker and the like).
 
-They're picked in the same list as the WiCAN, and everything runs the same code
-as with a wired adapter: elm_j2534.py stands in for the driver. The only
+The Bluetooth ones are in the same list as the WiCAN, the USB ones in the wired
+list. Everything runs the same code as with a J2534 adapter: elm_j2534.py stands in for the driver. The only
 difference is that each one is tested first ("Test connection", elm_test.py),
 and that NoDiCE then allows what it proved to be good for: logging, reading
 too, or flashing too.
@@ -26,18 +26,19 @@ class ElmMixin:
 
     def selected_elm(self):
         """The picked adapter if it's one of these, else None."""
-        adapter = self.selected_wireless() if self.wireless_on else None
+        adapter = self.selected_device()
         return adapter if isinstance(adapter, ElmAdapter) else None
 
     def _elm_result(self, adapter):
-        return (self.settings.get("elm_tests") or {}).get(adapter.address)
+        return (self.settings.get("elm_tests") or {}).get(adapter.key)
 
     def _elm_with_result(self, adapter):
         """The adapter with what its test said about how to talk to it."""
-        return dataclasses.replace(adapter, count_answers=bool((self._elm_result(adapter) or {}).get("count")))
+        result = self._elm_result(adapter) or {}
+        return dataclasses.replace(adapter, count_answers=bool(result.get("count")), body_bus=bool(result.get("body")))
 
     def _keep_elm_result(self, adapter, result):
-        self._remember("elm_tests", dict(self.settings.get("elm_tests") or {}, **{adapter.address: result}))
+        self._remember("elm_tests", dict(self.settings.get("elm_tests") or {}, **{adapter.key: result}))
         self._show_elm_result()
 
     def _show_elm_result(self):
@@ -53,14 +54,14 @@ class ElmMixin:
     # -- what may it do? ----------------------------------------------------------
     def _elm_allows(self, need):
         """May the picked adapter do this ("log" | "read" | "flash")? Says why not.
-        Always True for a wired adapter and the WiCAN."""
+        Always True for a J2534 adapter and the WiCAN."""
         adapter = self.selected_elm()
         if adapter is None:
             return True
         result = self._elm_result(adapter)
         if elm_test.level(result) is None:
             if messagebox.askyesno("Test this adapter first", parent=self, message=(
-                    f"Bluetooth adapters differ a lot, so NoDiCE first finds out what {adapter.title} can safely do: "
+                    f"Adapters of this kind differ a lot, so NoDiCE first finds out what {adapter.title} can safely do: "
                     "logging, reading or flashing.\n\nThe test only asks the engine ECU for data and changes nothing. "
                     "Turn the ignition on, engine off.\n\nTest it now?")):
                 self._show("connection")
@@ -76,7 +77,7 @@ class ElmMixin:
             why = result.get("why") or ["The test didn't get that far"]
         messagebox.showinfo(f"{WHAT[need]} is off for this adapter", parent=self, message=(
             f"{adapter.title} can't do this safely:\n\n  • " + "\n  • ".join(why)
-            + "\n\nUse a wired adapter or a WiCAN Pro for this. If you think the test was unlucky, press "
+            + "\n\nUse a J2534 adapter or a WiCAN Pro for this. If you think the test was unlucky, press "
               "Test connection on the Connection page to run it again."))
         self._status(f"Not started: {WHAT[need][0].lower()}{WHAT[need][1:]} is off for this adapter.")
         return False
@@ -86,12 +87,12 @@ class ElmMixin:
         if self.selected_elm() is None:
             return True
         if not self._fast_loader():
-            text = ("Volvo's loader tells NoDiCE to wait while it's still sending. A Bluetooth adapter of this kind "
+            text = ("Volvo's loader tells NoDiCE to wait while it's still sending. An adapter of this kind "
                     "can't listen while it sends, so it would miss that.\n\nSet Loader to \"NoDiCE fast\" to flash "
                     "with this adapter: that one checks every block and waits for the answer.")
         elif self.allow_boot_var.get():
-            text = ("This flash runs from this PC. If Bluetooth drops while the boot area is being written, the ECU "
-                    "has to be opened and fixed on the bench.\n\nUntick \"Allow boot area writes\", or use a wired "
+            text = ("This flash runs from this PC. If the connection drops while the boot area is being written, the ECU "
+                    "has to be opened and fixed on the bench.\n\nUntick \"Allow boot area writes\", or use a J2534 "
                     "adapter or a WiCAN Pro for the boot area.")
         else:
             return True

@@ -44,12 +44,17 @@ MongoosePro's) are 32-bit, and a 64-bit program can't load them.
   The WiCAN flashes the P1 engine ECU by itself, so that goes on if the
   connection drops. **Never run on a real WiCAN or ECU:** see
   `firmware/wican/README.md` for the order to test it in.
-- **Other Bluetooth OBD2 adapters (ELM327 type: Veepeak, vLinker, OBDLink ...):**
-  in the same Wireless list. They differ a lot, so **Test connection** first
+- **Other OBD2 adapters (ELM327 type: Veepeak, vLinker, OBDLink ...):**
+  Bluetooth ones are in the same Wireless list, USB ones in the Wired list. They differ a lot, so **Test connection** first
   measures yours on the car, only asking the engine ECU for data. NoDiCE then
   allows what it passed: logging and fault codes, reading too, or flashing too
-  (flashing only with the NoDiCE fast loader). They only reach the engine bus,
-  so not the dash clock or the other body modules. **Never run on a real one.**
+  (flashing only with the NoDiCE fast loader). Most only reach the engine bus.
+  An OBDLink EX or MX+ or a vLinker FS also reaches the dash and the other body
+  modules, once the dash answered in the test. **Never run on a real one.**
+
+**[Full list of supported adapters](nodice/data/supported_adapters.csv)**: the kinds,
+the ones added by name, and the ones tested on a car. In the app: *Connection →
+Supported adapters*.
 
 ## Platforms
 
@@ -161,7 +166,7 @@ nodice/
   protocols/        per-car ECU languages (d2, uds, ...)
   platforms/        per-car settings (p1.py is the proven one)
   fastloader* wican* NoDiCE's own fast loader and WiCAN support
-  elm_*             other Bluetooth adapters, and the test of what they can do
+  elm_*             ELM327-type adapters, and the test of what they can do
   formats/ logging_params.py  firmware loading + parameter scaling
 tests/              byte-level checks that run on any computer
 ```

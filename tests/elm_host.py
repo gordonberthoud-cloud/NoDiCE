@@ -1,5 +1,6 @@
 """A pretend ELM327-type adapter: its command line, in front of a pretend engine
-bus. Written from ELM Electronics' data sheet.
+bus (and a body bus, if it knows the ST commands). Written from ELM Electronics'
+data sheet and OBDLink's manual.
 """
 
 import re
@@ -25,8 +26,10 @@ class ElmCar(BusCar):
         self.sleeping = False
         self.long = True                       # does the ECU take the Logger's list?
 
-    def send(self, can_id, data, wide):
+    def send(self, can_id, data, wide, bus="hs"):
         """Returns the frames that come back at once."""
+        if bus == "ms":
+            return self.frame("ms", can_id, data, wide)
         out = self.frame("hs", can_id, data, wide)
         if out is None or can_id != 0xFFFFE:
             return out
@@ -50,14 +53,15 @@ class ElmCar(BusCar):
 class PretendElm:
     """`unknown`: commands it doesn't know. `room`: frames that fit in its memory
     at once. `loses(n)`: is the n-th frame it hears lost? `lag`: seconds until a
-    line has reached it."""
+    line has reached it. `stn`: what it says to STI (it knows the ST commands then)."""
 
-    OK = r"AT(E[01]|S[01]|H[01]|CAF[01]|AT[012]|AL|CSM[01]|R[01]|V[01]|TP[0-9A-C]|ST[0-9A-F]{2}|CP[0-9A-F]{2})"
+    OK = r"AT(E[01]|S[01]|H[01]|CAF[01]|CFC[01]|AT[012]|AL|CSM[01]|R[01]|V[01]|TP[0-9A-C]|ST[0-9A-F]{2}|CP[0-9A-F]{2})"
 
     def __init__(self, car, unknown=(), room=10**6, loses=lambda n: False, lag=0.0, digit=True, chip="ELM327 v2.2",
-                 volts="12.6V"):
+                 volts="12.6V", stn=None):
         self.car, self.unknown, self.room, self.loses, self.lag = car, unknown, room, loses, lag
         self.digit, self.chip, self.volts = digit, chip, volts
+        self.stn = stn
         self.write = None
         self.words, self.line = [], ""
         self.lock = threading.RLock()
@@ -66,13 +70,14 @@ class PretendElm:
 
     def reset(self):
         self.echo, self.spaces, self.heads, self.format, self.answers = True, True, False, True, True
-        self.protocol, self.wait = "0", 0.2
+        self.protocol, self.wait, self.bus = "0", 0.2, "hs"
+        self.passes = [(0, 0)]                 # STFPA
         self.priority, self.header, self.id, self.mask, self.exact = 0x18, 0xDB33F1, 0, 0, False
         self.quiet = True                      # doesn't acknowledge (CSM1)
 
     @property
     def wide(self):
-        return self.protocol in "79"
+        return self.protocol in ("7", "9", "32", "52")
 
     def say(self, text):
         if self.write:
@@ -100,7 +105,7 @@ class PretendElm:
 
     def _command(self, word):
         self.words.append(word)
-        assert not re.match(r"ATSP|ATPP|ATBRD|ST(?!I$)", word), f"{word} changes the adapter for good"
+        assert not re.match(r"ATSP|ATPP|ATBRD|ST(?!D?I$|P\d\d$|FAC$|FPA)", word), f"{word} changes the adapter for good"
         if any(word.startswith(u) for u in self.unknown):
             self.say("?\r\r>"); return
         if word in ("ATZ", "ATI", "ATRV"):
@@ -108,6 +113,10 @@ class PretendElm:
                 self.reset()
             self.say(("\r\r" if word == "ATZ" else "") + (self.volts if word == "ATRV" else self.chip) + "\r\r>")
             return
+        if self.stn and word in ("STI", "STDI"):
+            self.say((self.stn if word == "STI" else "OBDLink MX+ r3.1") + "\r\r>"); return
+        if self.stn and self._st(word):
+            self.say("OK\r\r>"); return
         digits = 8 if self.wide else 3
         if re.fullmatch(self.OK, word):
             self._set(word[2:])
@@ -123,6 +132,20 @@ class PretendElm:
             self.say("?\r\r>"); return
         self.say("OK\r\r>")
 
+    def _st(self, word):
+        if word in ("STP31", "STP32", "STP51", "STP52"):
+            self.protocol, self.id, self.mask = word[3:], 0, 0xFFFFFFFF     # as if set for something else
+            self.bus = "ms" if word[3] == "5" else "hs"
+        elif word == "STFAC":
+            self.passes = []
+        elif word.startswith("STFPA"):
+            pattern, mask = word[5:].split(",")
+            assert len(pattern) == len(mask) and len(mask) % 2 == 0
+            self.passes.append((int(pattern.ljust(8, "0"), 16), int(mask.ljust(8, "0"), 16)))
+        else:
+            return False
+        return True
+
     def _set(self, word):
         on = word[-1] == "1"
         if word[0] == "E": self.echo = on
@@ -133,16 +156,16 @@ class PretendElm:
         elif word[0] == "V": self.exact = on
         elif word[:3] == "CAF": self.format = on
         elif word[:3] == "CSM": self.quiet = on
-        elif word[:2] == "TP": self.protocol, self.id, self.mask = word[2:], 0, 0
+        elif word[:2] == "TP": self.protocol, self.id, self.mask, self.bus = word[2:], 0, 0, "hs"
         elif word[:2] == "CP": self.priority = int(word[2:], 16)
 
     def _run(self, data, most):
-        assert self.heads and not self.format and self.protocol in "6789"
+        assert self.heads and not self.format and self.protocol in ("6", "7", "8", "9", "31", "32", "51", "52")
         said = []
         if data is not None:
             self.car.later()                   # what came while it was typing is gone
             can_id = self.priority << 24 | self.header if self.wide else self.header
-            said = self.car.send(can_id, data if self.exact else data.ljust(8, b"\0"), self.wide)
+            said = self.car.send(can_id, data if self.exact else data.ljust(8, b"\0"), self.wide, self.bus)
             if said is None:
                 self.say("CAN ERROR\r\r>"); return
             if not self.answers:
@@ -161,8 +184,9 @@ class PretendElm:
             with self.lock:
                 if self.job != job:
                     return
-                frames += self.car.later() + ([] if self.car.sleeping else self.car.chatter["hs"])
-                fits, room = [f for f in frames if (f[0] ^ self.id) & self.mask == 0], self.room
+                frames += self.car.later() + ([] if self.car.sleeping else self.car.chatter[self.bus])
+                fits, room = [f for f in frames if (f[0] ^ self.id) & self.mask == 0
+                              and any((f[0] ^ p) & m == 0 for p, m in self.passes)], self.room
                 frames = []
                 for f in fits:
                     self.count += 1

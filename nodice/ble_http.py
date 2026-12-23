@@ -186,10 +186,11 @@ def available():
 
 
 def check_windows_parts():
-    """True when every part of Windows' Bluetooth that bleak uses loads."""
+    """True when every part of Windows' Bluetooth and serial ports that we use loads."""
     try:
         import bleak.backends.winrt.client  # noqa: F401
         import bleak.backends.winrt.scanner  # noqa: F401
+        import serial.tools.list_ports_windows  # noqa: F401
     except Exception:  # noqa: BLE001 - the answer is just "no"
         return False
     return True

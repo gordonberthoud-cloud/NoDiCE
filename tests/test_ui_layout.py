@@ -306,6 +306,33 @@ class Window(RealWindow):
             self.assertEqual(fh.read()[0x20000:0x22000], image[0x20000:0x22000], a.flasher_log.get("1.0", "end"))
         self.assertEqual(p1.PINS_DEFAULT, a.selected_pins())
 
+    def test_usb_adapter_is_in_the_wired_list_and_tested_too(self):
+        """The same adapter on a cable: nothing about it differs but where it's picked."""
+        from nodice.ui import app as mod
+        a = self.app
+        picked, asked = self.elm(stn="STN2232 v5.10.3")
+        a.link_var.set(self.mod.WIRED); a._apply_link()
+        with mock.patch.object(mod.operations, "detect_adapters", lambda: []), \
+                mock.patch.object(mod.elm_link, "usb_adapters", lambda: [picked]):
+            a._refresh_devices()
+        self.addCleanup(a._refresh_devices)
+        self.assertEqual(a.selected_device(), picked)
+        self.assertFalse(a.wireless_on or a.wican_does_it())
+        self.assertIn("Not tested yet", a._elm_line.cget("text"))
+        self.press(a._on_detect)
+        self.assertIn("OBDLink MX+", a.conn_log.get("1.0", "end"))
+        self.press(a._on_test)
+        self.assertEqual(asked, [])
+        self.assertIn("reading and flashing", a._elm_line.cget("text"))
+        self.assertIn("reading and flashing", a._wl_note.cget("text"))
+        self.press(a.dtc._read)
+        self.assertEqual(asked, [])
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
+        a._on_flash()
+        self.assertIn("NoDiCE fast", asked.pop()[1])
+        with mock.patch.object(a, "_through_wican", side_effect=AssertionError):
+            self.press(a._on_wakeup)
+
     def test_weak_bluetooth_adapter_only_logs(self):
         from nodice import elm_test, fastloader
         a = self.app

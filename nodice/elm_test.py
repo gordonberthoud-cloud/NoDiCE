@@ -1,4 +1,4 @@
-"""What a Bluetooth OBD2 adapter is good for, measured on the car.
+"""What an ELM327-type OBD2 adapter is good for, measured on the car.
 
 The adapters in elm_link.py differ a lot: a good one can do nearly what a
 wired one does, a cheap one drops frames or doesn't know half of its commands.
@@ -9,6 +9,9 @@ data, and NoDiCE then allows what it passed:
     read    reading the ECU too: a mistake is noticed and harmless
     flash   writing too: this one has to be quick as well, because an ECU that
             is half written doesn't start the car
+
+Separately from that: does the dash answer on the body bus? Only the better
+adapters get there, and only when it did does NoDiCE use that bus through them.
 
 What wasn't measured or didn't finish counts as not passed.
 """
@@ -24,10 +27,10 @@ from .j2534.errors import J2534Error
 from .platforms import generic, p1, registry
 from .protocols.d2.framing import encode_request
 
-VERSION = 1                      # of the test: older results don't count
+VERSION = 2                      # of the test: older results don't count
 LEVELS = ("log", "read", "flash")
 
-ECM = 0x7A
+ECM, DIM = 0x7A, 0x51
 TRIES = 6                        # to get a first answer out of the car
 ASKS = 100                       # the question whose answers are compared
 MAX_WRONG = 2                    # of those, for logging
@@ -61,11 +64,12 @@ def allows(result, need):
 
 
 def describe(result):
-    return {None: "Not tested yet: press Test connection with the ignition on.",
+    return ({None: "Not tested yet: press Test connection with the ignition on.",
             "none": "Tested: NoDiCE can't use this adapter.",
             "log": "Tested: logging and fault codes. No reading, no flashing.",
             "read": "Tested: logging, fault codes and reading. No flashing.",
             "flash": "Tested: logging, fault codes, reading and flashing."}[level(result)]
+            + (" Reaches the dash too." if level(result) in LEVELS and result.get("body") else ""))
 
 
 def lower(result, to, why):
@@ -94,7 +98,7 @@ class _Car:
             self.channel, self.can = generic.open_can_channel(lib, registry.default_baud(platform), pins=pins)
             self.question = CanFrame(0x7DF, bytes.fromhex("0201000000000000"), extended=False)
 
-    def ask(self, frame=None, timeout_ms=1000):
+    def ask(self, frame=None, timeout_ms=1000, module=ECM):
         """The frames of the answer, or [] when it didn't come in whole."""
         frame = frame or self.question
         self.can.clear_rx()
@@ -111,7 +115,7 @@ class _Car:
                     return [data]
                 continue
             if not out:
-                if data[0] & 0x80 and data[1:3] == bytes([ECM, (sid + 0x40) & 0xFF]):
+                if data[0] & 0x80 and data[1:3] == bytes([module, (sid + 0x40) & 0xFF]):
                     out.append(data)
             elif data[0] & 0x80 or not data[0] & 0x40 and data[0] & 0x07 != len(out) % 8:
                 return []                              # one is missing in between
@@ -207,6 +211,10 @@ def _run(lib, platform, pins, say, stopping, result):
         result["why"].append("Reading and flashing: that can only be measured on a P1 so far")
         return
 
+    if bus.stn:
+        say("Asking the dash on the body bus...")
+        result["body"] = _body_answers(lib, car, check)
+
     # From here on: is it good for more than logging?
     say("Checking how much it can take in at once...")
     check()
@@ -237,6 +245,26 @@ def _run(lib, platform, pins, say, stopping, result):
                              f"about {long}, and the car doesn't start until it's finished")
         return
     result["level"] = "flash"
+
+
+def _body_answers(lib, car, check):
+    """Does the dash answer on pins 3+11?"""
+    frame, engine, answers = encode_request(DIM, [0xB9, 0xF0])[0], car.can, False
+    lib.bus.body_allowed = True
+    try:
+        for everything in (False, True):             # (we only guess which id it answers with)
+            channel, car.can = p1.open_ms_channel(lib, pass_all=everything)
+            try:
+                for _ in range(2):
+                    check()
+                    answers = answers or bool(car.ask(frame, module=DIM))
+            finally:
+                channel.disconnect()
+    except J2534Error:
+        lib.check_link()
+    finally:
+        car.can, lib.bus.body_allowed = engine, answers
+    return answers
 
 
 def _long_answers(car, check):
@@ -288,6 +316,9 @@ def report(result):
         out.append(f"  Sending:    {result['sends']:.0f} frames a second")
     for need, text in (("log", "Logging, fault codes, VIN"), ("read", "Reading the ECU"), ("flash", "Flashing")):
         out.append(f"  {'YES' if allows(result, need) else 'NO ':3}  {text}")
+    if "body" in result:
+        out.append(f"  {'YES' if result['body'] else 'NO ':3}  Dash clock and other body modules"
+                   + ("" if result["body"] else " (the dash didn't answer)"))
     out += [f"  Why: {why}." for why in result.get("why", ())]
     return out
 

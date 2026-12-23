@@ -54,6 +54,7 @@ from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTAR
 
 from .treeutil import autohide as enable_autohide, enable_autosize, fit_all, remember_widths
 from ..wican_link import WirelessAdapter
+from .. import elm_link
 from ..elm_link import ElmAdapter
 from .wireless import COMPARE, FLASH, WIRED, WIRELESS, WirelessMixin
 from .icons import icon
@@ -215,7 +216,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self._refresh_conn_summary()
         self.baud_var.trace_add("write", lambda *_a: self._on_baud_change())
         self._on_baud_change()
-        self.device_var.trace_add("write", lambda *_a: self._on_device_for_vbatt())
+        self.device_var.trace_add("write", lambda *_a: self._on_wireless_pick())
         self.wireless_var.trace_add("write", lambda *_a: self._on_wireless_pick())
         # Nothing opens a wireless adapter just for its voltage: that takes seconds.
         self.vbatt = vbatt.VoltageMonitor(
@@ -242,8 +243,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         label = self.device_var.get()
         for i, d in enumerate(self.devices):
             if d.label == label:
-                return d
-        return self.devices[0] if self.devices else None
+                break
+        else:
+            d = self.devices[0] if self.devices else None
+        return self._elm_with_result(d) if isinstance(d, ElmAdapter) else d
 
     def selected_pins(self):
         for text, value in p1.PIN_CHOICES:
@@ -493,6 +496,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         ctk.CTkButton(brow, text="Detect adapter", width=130, command=self._on_detect).pack(side="left")
         test = second_button(brow, "Test connection", self._on_test, width=130)
         test.pack(side="left", padx=8)
+        second_button(brow, "Supported adapters", self._on_adapters, width=145).pack(side="left")
 
         # Car card.
         from .grouped_menu import GroupedOptionMenu
@@ -1268,7 +1272,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         else:
             self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
             self.allow_boot_var.set(False)
-        if self.wireless_on:
+        if self.wireless_on or self.selected_elm() is not None:
             self._wl_note.configure(text=self._wireless_note())
             self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
         self._update_flash_file_info()
@@ -1633,12 +1637,12 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             return False
         if car and not wireless and not self._platform_ok():
             return False
-        if self.wireless_on and not wireless:
-            if self.selected_elm() is None:
-                return self._through_wican(fn, log, kind)
+        if not wireless and self.selected_elm() is not None:
             if car and not self._elm_allows(kind or "log"):
                 return False
             return self._through_elm(fn, log, kind)
+        if not wireless and self.wireless_on:
+            return self._through_wican(fn, log, kind)
         if self._connected and not self.release_logger(self):
             # The Logger holds the adapter open; a second open fails instantly.
             return False
@@ -1778,7 +1782,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     # -- Connection actions ---------------------------------------------------
     def _refresh_devices(self):
-        self.devices = operations.detect_adapters()
+        self.devices = operations.detect_adapters() + elm_link.usb_adapters()
         labels = self.settings.sort_labels("device", [d.label for d in self.devices])
         self._dev_om.configure(values=labels or [""])
         if labels:
@@ -1787,10 +1791,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             pick = current if current in labels else (saved if saved in labels else labels[0])
             self.device_var.set(pick); self._status(f"Found {len(self.devices)} adapter(s).")
         else:
-            self.device_var.set(""); self._status("No J2534 adapters found. Install the driver, then Refresh.")
+            self.device_var.set(""); self._status("No wired adapter found. Plug it in, install its driver, then Refresh.")
+
+    def _on_adapters(self):
+        from .adapters_dialog import AdaptersDialog
+        AdaptersDialog(self)
 
     def _on_detect(self):
-        if self.wireless_on:
+        if self.wireless_on or self.selected_elm() is not None:
             self._wireless_detect(); return
         device = self.selected_device()
         if device is None:
@@ -2291,8 +2299,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         from .vbatt_dialog import ZONE_COLORS, fmt
         self._vbatt_btn.configure(text=fmt(volts) if volts is not None else "-- V",
                                   text_color=ZONE_COLORS[z])
-        # Over Wireless the popup shows the WiCAN's reading; there's no other then.
-        if self._vbatt_dialog is not None and (volts is not None or not self.wireless_on):
+        # Over Wireless (and an ELM327-type adapter) the popup shows the job's own reading; there's no other then.
+        if self._vbatt_dialog is not None and (volts is not None or not self.wireless_on and self.selected_elm() is None):
             self._vbatt_dialog.update_voltage(volts)
         low = volts is not None and volts < vbatt.LOW
         if (low and self.busy and self._job_kind in ("read", "flash") and not self._vbatt_ignored
@@ -3231,7 +3239,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         # The WiCAN polls the ECU's memory by itself. Channels that are heard on
         # the bus (Haldex) and other ECUs go through it like a wired adapter.
         by_itself = self.wican_does_it() and not any(p.enabled and p.kind == "can" for p in self.params)
-        if self.wireless_on:
+        if self.wireless_on or self.selected_elm() is not None:
             self._wireless_check(lambda: self._connect_logger(device, by_itself), "live"); return
         self._count_use()
         self._connect_logger(device)

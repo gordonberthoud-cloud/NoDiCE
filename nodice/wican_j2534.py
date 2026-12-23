@@ -337,7 +337,7 @@ class WicanChannel:
             left = max(0.0, end - time.monotonic())
             if self._chip is not None:
                 if not self._heard:
-                    self._chip.listen()
+                    self._chip.listen(self)
                 left = min(left, self.SLICE_S)       # it may stop printing: then it's told again
             with self._news:
                 self._news.wait_for(lambda: self._heard or self._lib._lost, left)
@@ -559,7 +559,7 @@ class BodyBus:
                              code=0x09)
         raise J2534Error(f"The WiCAN couldn't send on pins 3 + 11: {said or 'no answer'}")
 
-    def listen(self):
+    def listen(self, _channel):
         """Print every frame from now on, unless it's still printing answers."""
         with self.lock:
             if self._done:

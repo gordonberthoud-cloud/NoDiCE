@@ -132,7 +132,7 @@ class CanBusPage(ctk.CTkFrame):
         if device is None:
             app._status("No adapter selected (see the Connection page).")
             return
-        if app.wireless_on:
+        if app.wireless_on or app.selected_elm() is not None:
             app._wireless_check(lambda: self._connect(device), "conn")
         else:
             self._connect(device)

@@ -1,12 +1,13 @@
-"""Bluetooth OBD2 adapters that understand ELM327 commands (Veepeak, vLinker,
-OBDLink and many more): finding them and getting their command line.
+"""OBD2 adapters that understand ELM327 commands (Veepeak, vLinker, OBDLink and
+many more): finding them and getting their command line.
 
-There are two kinds of Bluetooth, and an adapter may have either or both:
+Over Bluetooth (there are two kinds, an adapter may have either or both) or USB:
 
 * Low Energy: no pairing. Every maker picked its own numbers for "text out"
   and "text in", so `pairs()` puts the known ones first and then tries
   whatever else could be it.
 * Classic: paired once in Windows' Bluetooth settings, then a serial port.
+* USB: a serial port. Windows only knows the chip in the cable, not the maker.
 
 What the adapter is told is in elm_j2534.py, what it can do in elm_test.py.
 """
@@ -14,6 +15,7 @@ What the adapter is told is in elm_j2534.py, what it can do in elm_test.py.
 import ctypes
 import socket
 import sys
+import threading
 from dataclasses import dataclass, field
 
 from . import ble_http, wican_link
@@ -41,20 +43,32 @@ def looks_like_obd(name, uuids=()):
 @dataclass(frozen=True)
 class ElmAdapter:
     """One of these adapters, as listed on the Connection page."""
-    kind: str                # "elm-ble" | "elm-classic"
-    address: str             # "AA:BB:CC:DD:EE:FF"
+    kind: str                # "elm-ble" | "elm-classic" | "elm-usb"
+    address: str             # "AA:BB:CC:DD:EE:FF", or "COM3"
     title: str               # the name it goes by
-    count_answers: bool = field(default=False, compare=False)     # see ElmBus: from its test
+    count_answers: bool = field(default=False, compare=False)     # see ElmBus: these two
+    body_bus: bool = field(default=False, compare=False)          # come from its test
+    serial: str = field(default="", compare=False)                # a USB cable's own number, if it has one
 
-    hears_body_bus = False
     small_pieces = True      # what it can take in at once has to be found out: see FastLoader.read()
 
     @property
     def label(self):
+        if self.kind == "elm-usb":
+            return f"{self.title} on {self.address}"
         how = "Bluetooth" if self.kind == "elm-ble" else "Bluetooth, paired"
         return f"{self.title} {self.address[-5:].replace(':', '')} ({how})"
 
     name = label
+
+    @property
+    def key(self):
+        """What its test result is kept by. (Another cable may be on COM3 tomorrow.)"""
+        return self.serial or self.address
+
+    @property
+    def hears_body_bus(self):
+        return self.body_bus
 
     @property
     def function_library(self):
@@ -66,7 +80,7 @@ class ElmAdapter:
         return ElmLibrary(self)
 
     def open(self):
-        return ElmBle(self.address) if self.kind == "elm-ble" else ElmClassic(self.address)
+        return {"elm-ble": ElmBle, "elm-classic": ElmClassic, "elm-usb": ElmUsb}[self.kind](self.address)
 
     def saved(self):
         return {"kind": self.kind, "address": self.address, "title": self.title}
@@ -260,3 +274,91 @@ class ElmClassic:
 
     def close(self):
         pass
+
+
+# ---- USB -----------------------------------------------------------------------------
+
+# The serial chips in these cables, by USB maker number: FTDI, WCH, Silicon Labs, Prolific.
+USB_CHIPS = {0x0403, 0x1A86, 0x10C4, 0x067B}
+
+
+def usb_adapters():
+    """The USB serial ports that may be one of these adapters."""
+    try:
+        from serial.tools import list_ports
+        ports = list_ports.comports()
+    except Exception:  # noqa: BLE001 - not on this PC: then there are none
+        return []
+    return [ElmAdapter("elm-usb", p.device, "USB OBD2 adapter", serial=p.serial_number or "")
+            for p in sorted(ports, key=lambda p: p.device) if p.vid in USB_CHIPS]
+
+
+class SerialStream:
+    """A serial port at one speed, with a thread that reads it."""
+
+    def __init__(self, port, speed, on_data, on_lost):
+        import serial
+        try:
+            self._port = serial.Serial(port, speed, timeout=0.2, write_timeout=5)
+        except (OSError, ValueError) as exc:                 # (SerialException is an OSError)
+            raise LinkError(f"{port} can't be opened. Is another program using the adapter? ({exc})") from exc
+        self._closed = False
+        self._on_data, self._on_lost = on_data, on_lost
+        if sys.platform == "win32":
+            self._no_waiting()
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _no_waiting(self):
+        """An FTDI chip keeps short answers back for 16 ms, unless they end in a
+        character it was told to watch for: ">", which ends every answer here."""
+        from serial import win32
+        state, handle = win32.DCB(), self._port._port_handle
+        if win32.GetCommState(handle, ctypes.byref(state)):
+            state.EvtChar = b">"
+            win32.SetCommState(handle, ctypes.byref(state))
+            win32.SetCommMask(handle, win32.EV_ERR | win32.EV_RXFLAG)
+
+    def _read(self):
+        try:
+            while not self._closed:
+                data = self._port.read(self._port.in_waiting or 1)
+                if data and not self._closed:
+                    self._on_data(data)
+        except Exception as exc:  # noqa: BLE001 - pulled out: every system says it its own way
+            if not self._closed:
+                self._on_lost(f"the USB connection dropped ({exc or type(exc).__name__})")
+
+    def send(self, data):
+        try:
+            self._port.write(data)
+        except (OSError, ValueError) as exc:
+            raise LinkError(f"the USB connection dropped ({exc or type(exc).__name__})") from exc
+
+    def close(self):
+        self._closed = True
+        if threading.current_thread() is not self._thread:
+            self._thread.join(1)
+        self._port.close()
+
+
+class ElmUsb:
+    """An adapter on a USB cable. Its speed is found by trying the usual ones."""
+
+    SPEEDS = (115200, 38400)
+    ANSWER_S = 2.5            # restarting takes about a second; a wrong speed gives no answer at all
+
+    def __init__(self, port):
+        self.port, self._stream = port, None
+        self.refused = None
+
+    def open_streams(self, on_data, on_lost):
+        for speed in self.SPEEDS:
+            self._stream = SerialStream(self.port, speed, on_data, on_lost)
+            yield self._stream
+            self._stream.close()
+
+    def close(self):
+        if self._stream is not None:
+            self._stream.close()
+            self._stream = None

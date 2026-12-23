@@ -1,4 +1,4 @@
-"""An ELM327-type Bluetooth adapter as an ordinary J2534 adapter.
+"""An ELM327-type adapter (Bluetooth or USB) as an ordinary J2534 adapter.
 
 `ElmLibrary` and its channels have the same methods as J2534Library and
 J2534Channel, like the WiCAN's in wican_j2534.py, so everything NoDiCE does
@@ -14,11 +14,15 @@ done. Three things follow from that:
   chip). When the bus is faster than Bluetooth it says BUFFER FULL and frames
   are gone. So it's told to pass on only the answers of the module that was
   asked, as soon as we know which id that module answers with.
-* It only reaches pins 6+14.
+* It only reaches pins 6+14. The better ones (OBDLink MX+ and EX, vLinker FS)
+  also know the "ST" commands and reach the body bus on 3+11, but only one bus
+  at a time: `_activate()` switches between them, and what the other bus says
+  meanwhile isn't heard.
 
 Words that write to the adapter's own memory (ATSP, ATPP, ATBRD ...) are never used.
 """
 
+import re
 import threading
 import time
 
@@ -26,7 +30,7 @@ from .ble_http import LinkError
 from .j2534 import constants as c
 from .j2534.errors import J2534Error
 from .protocols.d2.framing import D2_CAN_ID
-from .wican_j2534 import PINS_ENGINE, BodyBus, WicanChannel
+from .wican_j2534 import PINS_BODY, PINS_ENGINE, BodyBus, WicanChannel
 
 ALL_BITS = 0x1FFFFFFF
 # How the bootloaders answer: {command: first byte of the answer}. NoDiCE's loader adds 0x40.
@@ -55,7 +59,7 @@ class ElmLibrary:
     def open(self):
         name = self.dll_path.label
         self.bus = ElmBus()
-        self.bus.count_answers = self.dll_path.count_answers
+        self.bus.count_answers, self.bus.body_allowed = self.dll_path.count_answers, self.dll_path.body_bus
         try:
             self._link = self.dll_path.open()
             self.bus.open(self._link)
@@ -122,24 +126,30 @@ class ElmLibrary:
 
 class ElmChannel(WicanChannel):
 
+    body = False                  # on pins 3+11?
+
     def use_pins(self, pins):
-        if pins != PINS_ENGINE:
+        bus = self._lib.bus
+        if pins != PINS_ENGINE and (pins != PINS_BODY or not bus.stn):
             raise J2534Error("This adapter only reaches pins 6 + 14 (the engine bus), not the body bus on 3 + 11",
                              code=0x13)
+        if pins == PINS_BODY and not bus.body_allowed:
+            raise J2534Error("The body bus is off for this adapter: nothing answered there in its test", code=0x13)
         if self._pins is None:
-            self._lib.bus.attach(self, self.baudrate)
-            self._chip, self._pins = self._lib.bus, pins
+            self.body = pins == PINS_BODY
+            bus.attach(self, self.baudrate)
+            self._chip, self._pins = bus, pins
 
     def start_pass_filter(self, mask, pattern):
         number = super().start_pass_filter(mask, pattern)
-        self._chip.widen()
+        self._chip.widen(self)
         return number
 
     def write_many(self, frames, timeout=200):
         """A batch is data for the ECU: nothing answers in the middle of it."""
         self._ready()
         for can_id, payload, extended in frames:
-            self._chip.send(can_id, bytes(payload), bool(self.tx_flags or extended), len(frames) == 1)
+            self._chip.send(self, can_id, bytes(payload), bool(self.tx_flags or extended), len(frames) == 1)
 
 
 def wants_answer(data):
@@ -158,10 +168,14 @@ def answer_id(can_id):
 
 
 class ElmBus(BodyBus):
-    """Pins 6+14, through the adapter's command line."""
+    """The bus through the adapter's command line: pins 6+14, or 3+11 if it can."""
 
     NAME = "This adapter"
     PROTOCOLS = {(True, 500000): "7", (False, 500000): "6", (True, 250000): "9", (False, 250000): "8"}
+    # The same for adapters with ST commands: frames as they are, no ISO 15765 rules.
+    ST_PROTOCOLS = {(True, 500000, False): "32", (False, 500000, False): "31",
+                    (True, 125000, True): "52", (False, 125000, True): "51"}
+    TURN_S = 0.4                  # how long it listens to one bus before the other gets its turn
     WAIT = "32"                   # x 4 ms: how long it goes on listening after the last answer
     WORD_S = 4.0
     ASIDE_S = 2.0                 # after a question, so long only its answers matter
@@ -172,6 +186,12 @@ class ElmBus(BodyBus):
         self.chip = "?"
         self.volts = None
         self.refused = set()      # words it doesn't know that we can do without
+        self.stn = False          # does it know the ST commands?
+        self.body_allowed = False     # did something answer on 3+11? (elm_test finds out)
+        self._open = {}           # {on 3+11?: channel}. self._channel is the one it's on now
+        self._ready = False       # the words that are the same for both have been said
+        self._turned = 0.0
+        self._asleep = set()      # buses that were told to sleep
         self.count_answers = False    # may we say how many answers to wait for? (elm_test finds out)
         self.lost_frames = 0      # times it said it couldn't keep up
         self._volts_at = 0.0
@@ -189,7 +209,7 @@ class ElmBus(BodyBus):
     # -- opening ------------------------------------------------------------------
     def open(self, link):
         """Find the command line and start the adapter afresh."""
-        tried = False
+        tried, patience = False, getattr(link, "ANSWER_S", self.WORD_S)
         streams = link.open_streams(self._feed, self._gone)
         for self._stream in streams:
             tried = True
@@ -197,7 +217,7 @@ class ElmBus(BodyBus):
             try:
                 for _ in range(2):                       # (a line left over from before may swallow the first)
                     self._start("ATZ")
-                    if self._wait(lambda: self._done, self.WORD_S) and self._words:
+                    if self._wait(lambda: self._done, patience) and self._words:
                         break
                 if self._words:
                     break
@@ -209,12 +229,23 @@ class ElmBus(BodyBus):
             why = getattr(link, "refused", None)
             raise LinkError("it doesn't answer like an OBD2 adapter" + ("" if tried or not why else f" ({why})"))
         self._streams = streams                      # (letting go of it would close the stream)
-        self._say("ATE0")
+        for _ in range(2):
+            if "OK" in self.ask("ATE0"):
+                break
+            time.sleep(0.5)                          # that was the late answer to an ATZ: let the rest come in
+        else:
+            self._say("ATE0")
         self._say("ATS0")
-        for word in ("ATI", "STI"):                  # STI: the better name an OBDLink chip has
+        names = {}
+        for word in ("ATI", "STI", "STDI"):          # the last two: only those with ST commands
             said = " ".join(w for w in self.ask(word) if w != "OK")
             if said and "?" not in said:
-                self.chip = said.replace("ELM327V", "ELM327 v")
+                names[word] = re.sub(r"(?<=[\w+])([RV])(?=\d)", lambda m: " " + m[1].lower(),
+                                     said).replace("OBDLINK", "OBDLink ")
+            elif word == "STI":
+                break
+        self.stn = "STI" in names
+        self.chip = ", ".join(names[w] for w in ("STDI", "STI") if w in names) or names.get("ATI", "?")
         self._measure()
 
     def ask(self, word):
@@ -247,35 +278,57 @@ class ElmBus(BodyBus):
             self.volts = None
         self._volts_at = time.perf_counter()
 
-    # -- one channel at a time -------------------------------------------------------
+    # -- the channels -----------------------------------------------------------------
     def attach(self, channel, baudrate):
-        if self._channel is not None:
+        if channel.body in self._open:
             raise J2534Error("The bus is open already", code=0x14)
-        if (True, baudrate) not in self.PROTOCOLS:
+        if not channel.body and (True, baudrate) not in self.PROTOCOLS or channel.body and baudrate != 125000:
             raise J2534Error("This adapter can't run at this speed", code=0x19)
         with self.lock:
-            self._baud = baudrate
-            for word in ("ATH1", "ATCAF0", "ATAT0", "ATST" + self.WAIT):
-                self._say(word)
-            self.try_word("ATAL")
-            self.try_word("ATCSM0")                  # acknowledge what it hears: with everything else asleep
-            self._channel = channel                  # nobody else does
-            try:
-                self._select(bool(channel.tx_flags))
-            except J2534Error:
-                self._channel = None
-                raise
+            if not self._ready:
+                for word in ("ATH1", "ATCAF0", "ATAT0", "ATST" + self.WAIT):
+                    self._say(word)
+                self.try_word("ATAL")
+                self.try_word("ATCFC0")              # a loader's data can look like something to answer
+                self.try_word("ATCSM0")              # acknowledge what it hears: when all others sleep, nobody else does
+                self._ready = True
+            self._activate(channel)
+            self._open[channel.body] = channel
+            self._asleep.discard(channel.body)
 
     def detach(self, channel):
-        if self._channel is channel:
+        if self._open.get(channel.body) is channel:
             with self.lock:
-                self._channel = None                 # the next user starts it afresh
+                del self._open[channel.body]
+                if self._channel is channel:
+                    self._channel = None             # the next user starts it afresh
+
+    def _activate(self, channel):
+        """Go to this channel's bus."""
+        if self._channel is channel:
+            return
+        self._quiet()
+        self._channel = channel
+        try:
+            self._select(bool(channel.tx_flags))
+        except J2534Error:
+            self._channel = None
+            raise
+        self._turned = time.perf_counter()
 
     def _select(self, wide):
-        self._say("ATTP" + self.PROTOCOLS[wide, self._baud])
+        ch = self._channel
+        preset = self.stn and self.ST_PROTOCOLS.get((wide, ch.baudrate, ch.body))
+        if ch.body:
+            self._say("STP" + preset)
+        elif not preset or not self.try_word("STP" + preset):
+            self._say("ATTP" + self.PROTOCOLS[wide, ch.baudrate])
         self._wide, self._id, self._filter, self._whole = wide, None, None, False
         self._ids.clear()
         self._asked = None
+        if self.stn:                                 # it has a second set of filters after the one we use
+            self.try_word("STFAC")
+            self.try_word("STFPA00,00")              # (it compares as many digits as it gets)
         self._let_through(*self._everything())
 
     # -- which frames it passes on -----------------------------------------------------
@@ -298,15 +351,22 @@ class ElmBus(BodyBus):
         self._say(f"ATCM{mask & limit:0{digits}X}")
         self._filter = can_id, mask
 
-    def widen(self):
+    def widen(self, channel):
         with self.lock:
-            self._let_through(*self._everything())
+            if self._channel is channel:
+                self._let_through(*self._everything())
 
-    def listen(self):
+    def listen(self, channel):
         with self.lock:
-            if self._done and self._everything()[1] == 0 and time.perf_counter() - self._asked_at > self.ASIDE_S:
-                self.widen()
-            super().listen()
+            now = time.perf_counter()
+            waiting = now - self._asked_at <= self.ASIDE_S      # for the answer to a question
+            if self._channel is not channel:
+                if self._channel is not None and (waiting or now - self._turned < self.TURN_S):
+                    return                           # the other bus has its turn
+                self._activate(channel)
+            if self._done and self._everything()[1] == 0 and not waiting:
+                self.widen(channel)
+            super().listen(channel)
 
     def _frame(self, can_id, data):
         self._got += 1
@@ -336,12 +396,14 @@ class ElmBus(BodyBus):
             self.lost_frames += 1
 
     # -- the bus ------------------------------------------------------------------------
-    def send(self, can_id, data, wide, alone=True):
+    def send(self, channel, can_id, data, wide, alone=True):
         if not data:
             raise J2534Error("This adapter can't send an empty frame", code=0x0A)
         d2 = wide and can_id == D2_CAN_ID and len(data) == 8
         answered = alone and (not d2 or wants_answer(data))
+        sleep = d2 and data[:2] == b"\xFF\x86"
         with self.lock:
+            self._activate(channel)
             if wide != self._wide:
                 self._select(wide)
             if time.perf_counter() - self._volts_at > self.VOLTS_S:
@@ -362,17 +424,24 @@ class ElmBus(BodyBus):
                 self._module = data[1], data[2]
             if answered:
                 text += self._before(can_id, data, d2)
-            for left in range(self.TRIES - 1, -1, -1):
+            for left in range(0 if sleep and channel.body in self._asleep else self.TRIES - 1, -1, -1):
                 self._start(text, hearing=True)
                 if not self._wait(lambda: self._done or answered and self._got, self.WORD_S):
                     raise J2534Error("This adapter stopped answering")
                 said = " ".join(self._words)
                 if self._got or not said or "NODATA" in said:
+                    (self._asleep.add if sleep else self._asleep.discard)(channel.body)
                     return
+                if sleep and channel.body in self._asleep and "CANERROR" in said:
+                    return                           # nobody is awake any more to acknowledge it
                 if left and ("CANERROR" in said or "BUSBUSY" in said):
                     time.sleep(0.1)
                     continue
                 break
+        if "CANERROR" in said and channel.body and d2 and data[0] == 0xFF:
+            if sleep:                                # nobody there to put to sleep or wake: an ECU on the
+                self._asleep.add(True)               # bench. That's no reason to stop a job on the engine bus
+            return
         if "CANERROR" in said:
             raise J2534Error("Nothing on the bus acknowledged the frame. Is the ignition on?", code=0x09)
         if said == "?":

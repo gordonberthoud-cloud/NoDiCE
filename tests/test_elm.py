@@ -1,11 +1,13 @@
-"""ELM327-type Bluetooth adapters (nodice/elm_*.py): the same jobs as with a
+"""ELM327-type adapters (nodice/elm_*.py): the same jobs as with a
 wired one and the test that decides what an adapter is good for, against a
 pretend adapter and car."""
 
 import dataclasses
 import os
+import select
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -217,6 +219,166 @@ class Loader(Base):
                 fh.write(new)
             fast_ops.fast_flash(a, 0x7A, path, on_status=self.said.append)
         self.assertEqual(ecu.flash(), bytes(new))
+
+
+    @unittest.skipIf(SIM is None, "no C compiler here")
+    def test_both_buses_sleep_and_wake(self):
+        for dead in ((), ("ms",)):                           # a car, and an ECU alone on the bench
+            image = random_image()
+            the_car = car(self.ecu(image))
+            the_car.dead.update(dead)
+            a = dataclasses.replace(self.adapter(the_car, stn=STN), body_bus=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "read.bin")
+                fast_ops.fast_read(a, 0x7A, out, [(0x20000, 0x21000)], on_status=self.said.append)
+                with open(out, "rb") as fh:
+                    self.assertEqual(fh.read()[0x20000:0x21000], image[0x20000:0x21000])
+            for bus in {"hs", "ms"} - set(dead):
+                told = [d[:2] for b, _i, d, _w in the_car.got if b == bus and d[0] == 0xFF]
+                self.assertIn(b"\xFF\x86", told)
+                self.assertEqual(told[-1], b"\xFF\xC8")
+
+
+STN = "STN2232 v5.10.3"
+
+
+def two_buses():
+    out = car()
+    out.modules["ms"] = {0x51: {b"\xB9\xF0": b"30765015AA 5678", b"\xB0\x07\x01\xFF": b""}}
+    out.chatter["ms"] = [(0x0217FFFC, bytes(range(8)))]
+    return out
+
+
+class BodyBus(Base):
+    """An adapter with the ST commands: the body bus on pins 3+11 too."""
+
+    def test_it_is_used_once_the_dash_answered(self):
+        a = self.adapter(two_buses(), stn=STN)
+        with elm_j2534.ElmLibrary(a) as lib:
+            self.assertEqual(lib.bus.chip, "OBDLink MX+ r3.1, STN2232 v5.10.3")
+            with self.assertRaisesRegex(J2534Error, "in its test"):
+                p1.open_ms_channel(lib)
+        r = self.measure(a)
+        self.assertEqual((r["level"], r["body"]), ("flash", True), r)
+        self.assertIn("  YES  Dash clock and other body modules", elm_test.report(r))
+        self.assertIn("dash", elm_test.describe(r))
+        self.assertEqual({d[2] for b, _i, d, _w in self.car.got if b == "ms"}, {0xB9}, "it only asks")
+        self.assertFalse(a.hears_body_bus)
+        a = dataclasses.replace(a, body_bus=True)
+        self.assertTrue(a.hears_body_bus)
+        self.assertEqual(operations.set_clock(a, on_status=self.said.append)["time_replies"][0][0], "ok")
+
+    def test_no_dash_no_body_bus(self):
+        for the_car in (car(), two_buses()):
+            the_car.modules["ms"].clear()
+            the_car.dead.update({"ms"} if not the_car.chatter["ms"] else ())
+            r = self.measure(self.adapter(the_car, stn=STN))
+            self.assertEqual((r["level"], r["body"]), ("flash", False), r)
+            self.assertTrue(any("NO   Dash" in line for line in elm_test.report(r)))
+        self.assertNotIn("body", self.measure(self.adapter()))
+
+    def test_both_buses_get_their_turn(self):
+        a = dataclasses.replace(self.adapter(two_buses(), stn=STN), body_bus=True)
+        heard, end = set(), time.monotonic() + 15
+        session = operations.BusSession(a)
+        session.run(lambda batch: heard.update((b, i) for _t, b, way, i, _d, _e in batch if way == "RX"),
+                    lambda: len(heard) >= 3 or time.monotonic() > end)
+        self.assertEqual(heard, {("HS", 0x01A0600B), ("HS", 0x00400067), ("MS", 0x0217FFFC)})
+
+    def test_other_speeds_on_the_engine_bus_only(self):
+        a = dataclasses.replace(self.adapter(two_buses(), stn=STN), body_bus=True)
+        with elm_j2534.ElmLibrary(a) as lib:
+            ch = lib.connect(c.CAN, c.CAN_29BIT_ID, 250000)
+            ch.disconnect()
+            self.assertIn("ATTP9", self.elm.words)
+            ch = lib.connect(c.CAN_PS, c.CAN_29BIT_ID, 500000)
+            with self.assertRaisesRegex(J2534Error, "speed"):
+                ch.set_config([(c.J1962_PINS, p1.PINS_3_11)])
+
+
+@unittest.skipUnless(hasattr(os, "openpty"), "needs a pretend serial port")
+class Usb(Base):
+    """An adapter on a USB cable, through a real serial port of this PC."""
+
+    def port(self, the_car=None, **how):
+        """A pretend adapter on a serial port; self.pull_out() takes it away."""
+        master, slave = os.openpty()
+        self.car = the_car or car()
+        self.elm = PretendElm(self.car, **how)
+        gone, lock = threading.Event(), threading.Lock()
+
+        def write(data):
+            with lock:
+                if not gone.is_set():
+                    os.write(master, data)
+
+        def work():
+            while not gone.is_set():
+                if select.select([master], [], [], 0.02)[0]:
+                    data = os.read(master, 200)
+                    for i in range(0, len(data), 20):
+                        self.elm.feed(data[i:i + 20])
+            with lock:
+                os.close(master)
+        thread = threading.Thread(target=work, daemon=True)
+
+        def pull_out():
+            gone.set()
+            thread.join()
+        self.elm.write, self.pull_out = write, pull_out
+        thread.start()
+        self.addCleanup(os.close, slave)
+        self.addCleanup(pull_out)
+        return ElmAdapter("elm-usb", os.ttyname(slave), "USB OBD2 adapter", serial="123")
+
+    def test_it_works_like_the_others(self):
+        a = self.port(two_buses(), stn=STN)
+        r = self.measure(a)
+        self.assertEqual((r["level"], r["body"]), ("flash", True), r)
+        self.assertEqual(operations.read_identity(a, platform="P1")["vin"], VIN.decode())
+
+    def test_something_else_on_that_port(self):
+        a = self.port()
+        self.elm.write = None
+        with mock.patch.object(elm_link.ElmUsb, "ANSWER_S", 0.1):
+            with self.assertRaisesRegex(J2534Error, "doesn't answer like an OBD2 adapter"):
+                elm_j2534.ElmLibrary(a).open()
+
+    def test_no_such_port(self):
+        with self.assertRaisesRegex(J2534Error, "can't be opened"):
+            elm_j2534.ElmLibrary(ElmAdapter("elm-usb", "/dev/nothing", "USB OBD2 adapter")).open()
+
+    def test_pulled_out(self):
+        a = self.port()
+        with elm_j2534.ElmLibrary(a) as lib:
+            self.pull_out()
+            with self.assertRaisesRegex(J2534Error, "USB connection dropped"):
+                for _ in range(50):
+                    lib.bus.ask("ATI")
+
+
+class UsbList(unittest.TestCase):
+
+    def test_only_cables_that_may_be_one(self):
+        def port(device, vid, serial=None):
+            return types.SimpleNamespace(device=device, vid=vid, serial_number=serial)
+        ports = [port("COM7", 0x1A86), port("COM1", None), port("COM3", 0x0403, "A1"), port("COM4", 0x046D)]
+        with mock.patch("serial.tools.list_ports.comports", lambda: ports):
+            found = elm_link.usb_adapters()
+        self.assertEqual([(a.label, a.key) for a in found],
+                         [("USB OBD2 adapter on COM3", "A1"), ("USB OBD2 adapter on COM7", "COM7")])
+
+    def test_without_the_package(self):
+        with mock.patch.dict(sys.modules, {"serial": None, "serial.tools": None}):
+            self.assertEqual(elm_link.usb_adapters(), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_windows_parts(self):
+        from serial import win32
+        for name in ("GetCommState", "SetCommState", "SetCommMask", "EV_ERR", "EV_RXFLAG"):
+            self.assertTrue(hasattr(win32, name), name)
+        win32.DCB().EvtChar = b">"
+        self.assertIsInstance(elm_link.usb_adapters(), list)
 
 
 class CapabilityTest(Base):
