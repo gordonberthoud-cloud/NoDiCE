@@ -23,9 +23,9 @@ Frame layout and codes: `src/protocol.h` (PC side: `nodice/fastloader.py`).
 Safety rules built into the loader itself:
 
 * the boot block (the PBL) and the 0x90000 block (flash-driver code the boot block calls) need "Unlock boot";
-* before its first erase it clears the PBL's "software valid" marker (address from the PBL's table at 0x7F8084), as
-  Volvo's loader does, so an interrupted flash leaves the ECU waiting in its bootloader; erasing 0x1E0000 also clears
-  the second marker (0x7F8088). NoDiCE rewrites the marker blocks last, from the file;
+* before its first change of any kind (erase or write) it clears the PBL's "software valid" marker 1 (address from the
+  PBL's table at 0x7F8084), so an interrupted flash leaves the ECU waiting in its bootloader; erasing 0x1E0000 also
+  clears marker 2 (0x7F8088). NoDiCE rewrites marker 1's block as the last step of every flash, after marker 2's;
 * writes only to the ST M58BW016 (maker 0x20, device 0x8835) with PBL flash type 4; anything else is refused.
 
 ## Where things come from

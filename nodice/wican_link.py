@@ -752,6 +752,41 @@ class Wican:
             on_status(f"Couldn't wake the buses from here ({exc}). The WiCAN does it by itself within a few "
                       "seconds. If the dash stays dark, press Wake buses.")
 
+    def wait_for_power_up(self, on_status, should_stop=lambda: False):
+        """The wired operations.wait_for_power_up(), run on the WiCAN itself:
+        from here a message would take longer than the ECU listens."""
+        from .operations import CAUGHT_TEXT, POWER_UP_S
+        with open(wican.CATCH_SCRIPT_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        run = self.start_text(text, {"seconds": POWER_UP_S})
+        on_status("The WiCAN is calling the ECU. Switch its power on now (off first, if it's on)...")
+        end = time.monotonic() + POWER_UP_S + 60
+        while True:
+            if should_stop():
+                self.stop_run()
+                st = self.status()
+                if st.get("run") != run or st.get("phase") != "caught":
+                    self.wake_and_set_clock(on_status)
+                    on_status("Stopped.")
+                    return False
+            else:
+                st = self._patiently(self.status, on_status, should_stop)
+            if st.get("run") != run:
+                raise WicanError("The WiCAN restarted, so it lost power too. Switch only the ECU's power, then try again.")
+            if not self.busy(st):
+                break
+            if time.monotonic() > end:
+                raise WicanError("The WiCAN doesn't come to an end. Press Stop, or unplug it and try again.")
+            self._sleep(self.POLL_S)
+        if st.get("phase") == "caught":
+            on_status(CAUGHT_TEXT)
+            return True
+        self.wake_and_set_clock(on_status)
+        if st.get("phase") == "missed":
+            on_status(f"The ECU didn't answer within {POWER_UP_S // 60} minutes. Try again.")
+            return False
+        raise WicanError("The WiCAN stopped: " + str((st.get("result") or {}).get("error") or "it didn't say why"))
+
     def _can_send(self, bus, *frames):
         r = self._json("POST", "/api/can/send", {
             "bus": bus, "frames": [{"id": "000FFFFE", "ext": True, "data": f} for f in frames]})

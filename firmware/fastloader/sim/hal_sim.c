@@ -16,6 +16,8 @@
  *   SIM_DROP       drop the Nth frame the PC sends (once), to test resends
  *   SIM_ERASE_MS   how long a block erase takes (default 30)
  *   SIM_FAIL_PROGRAM  address whose programming fails (chip error)
+ *   SIM_POWER_CUT  the power goes at the Nth change to the flash (a word
+ *                  programmed or a block erased): that one doesn't happen
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -46,6 +48,7 @@ static int      reorder;
 static long     drop_at = -1, rx_count;
 static uint32_t erase_ms = 30;
 static long     fail_program = -1;
+static long     power_cut = -1, changes;
 
 static uint32_t erase_addr = 0xFFFFFFFFu;
 static uint64_t erase_done_at;
@@ -196,6 +199,11 @@ static void store_guard(const char *what)
     exit(4);                      /* no save: the loader is gone, nothing answers */
 }
 
+static void change(void)
+{
+    if (++changes == power_cut) save_and_exit(5);
+}
+
 void hal_flash_identify(uint32_t *mfr, uint32_t *dev)
 {
     store_guard("identify");
@@ -207,6 +215,7 @@ void hal_flash_erase_start(uint32_t addr)
 {
     store_guard("erase");
     if (addr >= FLASH_SIZE) { state_status = 0x80 | 0x20; return; }
+    change();
     addr &= ~(erase_block_size(addr) - 1);
     erase_addr = addr;
     erase_done_at = now_us() + (uint64_t)erase_ms * 1000u;
@@ -219,6 +228,7 @@ void hal_flash_program_start(uint32_t addr, uint32_t word)
     int i;
     store_guard("program");
     if ((long)addr == fail_program) { state_status = 0x80 | 0x10; return; }
+    change();
     put32(w, word);
     for (i = 0; i < 4; i++) flash[addr + (uint32_t)i] &= w[i];       /* only 1 -> 0 */
     state_status = 0x80;
@@ -262,6 +272,7 @@ int main(void)
     if ((s = getenv("SIM_DROP"))) drop_at = atol(s);
     if ((s = getenv("SIM_ERASE_MS"))) erase_ms = (uint32_t)atoi(s);
     if ((s = getenv("SIM_FAIL_PROGRAM"))) fail_program = strtol(s, NULL, 0);
+    if ((s = getenv("SIM_POWER_CUT"))) power_cut = atol(s);
     srand(1234);
     ram[0x0C] = FLASH_TYPE_ST32;                    /* PBL flash-type byte */
     put32(&ram[0x84], marker);                      /* PBL table +4 */

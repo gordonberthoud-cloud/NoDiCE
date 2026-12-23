@@ -472,29 +472,33 @@ def plan_block(lo, hi, new, ecu_crc, old=None):
 
 
 def finalize_plan(steps, image, marker1, marker2):
-    """Make the 'software valid' markers safe, the way Volvo's loader does.
+    """Make the 'software valid' markers safe.
 
-    Before its first erase the loader clears marker 1 (and marker 2 when the
-    0x1E0000 block is erased), so if the flash is cut short the ECU waits in
-    its bootloader instead of starting half-written software. So whenever
-    anything is erased, the blocks holding those markers are erased and
-    rewritten from the file too, and they go LAST. `image` is the 2 MB file.
+    The ECU starts its software only when both markers (and the first word of
+    the program) are right. The loader clears marker 1 before it changes
+    anything, and marker 2 when the 0x1E0000 block is erased. So whenever
+    anything is written, erase or not, marker 1's block is rewritten from the
+    file as the very LAST step: until its final word is in, a flash that's cut
+    short leaves the ECU waiting in its bootloader. Marker 2's block, if it's
+    needed, goes just before it. (An ECU with a marker elsewhere: 0x1E0000
+    always goes before the other marker block, because erasing it clears
+    marker 2.) `image` is the 2 MB file.
     """
-    if not any(s.action == "erase" for s in steps):
+    if not any(s.action != "skip" for s in steps):
         return steps
     markers = [marker1]
     if (any(s.action == "erase" and s.lo == 0x1E0000 for s in steps)
             or (marker1 is not None and 0x1E0000 <= marker1 < 0x1F0000)):   # erased for marker 1
         markers.append(marker2)
     last = []
-    for m in markers:
+    for m in reversed(markers):
         if m is None or not (0 <= m < FLASH_SIZE):
             continue
         lo, hi = block_of(m)
-        if any(s.lo == lo for s in last):
-            continue
+        last = [s for s in last if s.lo != lo]       # both in one block: once, at the end
         new = bytes(image[lo:hi])
         last.append(FlashStep(lo, hi, "erase", _pieces(lo, new, erased=True),
                               "holds the 'software valid' marker: written last"))
+    last.sort(key=lambda s: s.lo != 0x1E0000)
     taken = {s.lo for s in last}
     return [s for s in steps if s.lo not in taken] + last

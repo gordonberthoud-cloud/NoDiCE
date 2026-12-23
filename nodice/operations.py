@@ -445,6 +445,35 @@ def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
         set_dim_clock(conn, on_status)
 
 
+POWER_UP_S = 300
+CAUGHT_TEXT = ("Caught it: the ECU is waiting in its bootloader. Leave its power on, don't press Wake buses, "
+               "and flash a good file now.")
+
+
+def wait_for_power_up(device, ecu_addr, pins=p1.PINS_DEFAULT, on_status=None, should_stop=None, seconds=POWER_UP_S):
+    """Wait for power-up button: catch an engine ECU whose software crashes.
+    Writes nothing. True = it's in its bootloader (and the buses stay asleep:
+    the wake-up message would restart it), False = not caught."""
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("PowerUp", max_frames=READ_LOG_FRAMES)
+    try:
+        with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+            on_status("Calling the ECU. Switch its power on now (off first, if it's on)...")
+            others = [b for b in conn.buses if b is not conn.can]
+            caught = None
+            try:
+                caught = d2.bootloader.catch_at_power_up(conn.can, others, ecu_addr, seconds, on_status, should_stop)
+            finally:
+                if not caught:
+                    _wake_buses(conn, on_status)
+            on_status(CAUGHT_TEXT if caught else "Stopped." if caught is None else
+                      f"The ECU didn't answer within {seconds // 60} minutes. Try again.")
+            return bool(caught)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Set Clock button: set the dashboard clock to this PC's time.
 

@@ -41,6 +41,34 @@ class TcuPage(RealWindow):
     def warnings(self):
         return [c.args[0] for c in self.boxes.showwarning.call_args_list]
 
+    # -- wait for power-up (the engine ECU's, but these popups are set up here) -----
+    def test_wait_for_power_up(self):
+        a = self.app
+        a._show("flasher"); self.pump()
+        with mock.patch.object(a, "_run") as run, \
+                mock.patch("nodice.ui.app.operations.wait_for_power_up") as job:
+            a._catch_btn.invoke()                    # the TCU: not for it
+            run.assert_not_called()
+            a.ecu_var.set(self.mod.ECU_PRESETS[0][0]); self.pump()
+            self.boxes.askokcancel.return_value = False
+            a._catch_btn.invoke()
+            run.assert_not_called()
+            self.boxes.askokcancel.return_value = True
+            a._catch_btn.invoke()
+            run.call_args.args[0]()
+            self.assertEqual(job.call_args.args[1], 0x7A)
+            job.reset_mock(); run.reset_mock()
+            with mock.patch.object(a, "selected_elm", return_value=object()):
+                a._catch_btn.invoke()                # ELM327 kind: too slow
+            run.assert_not_called()
+            self.assertIn("too slow", self.boxes.showinfo.call_args.kwargs["message"])
+        with mock.patch.object(a, "wican_does_it", return_value=True), \
+                mock.patch.object(a, "_wireless_run") as wireless:
+            a._catch_btn.invoke()
+            client = mock.Mock(**{"busy.return_value": False})
+            wireless.call_args.args[0](client)
+            client.wait_for_power_up.assert_called_once()
+
     # -- popups ------------------------------------------------------------------
     def test_popup_each_time_the_page_is_opened_with_the_tcu(self):
         a = self.app

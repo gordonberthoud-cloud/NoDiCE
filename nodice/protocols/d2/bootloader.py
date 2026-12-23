@@ -124,6 +124,67 @@ def wake_up(channels):
         ch.send(CanFrame(D2_CAN_ID, bytes([0xFF, 0xC8, 0, 0, 0, 0, 0, 0]), extended=True), 200)
 
 
+CATCH_GAP_S = 0.004        # between two sleep messages
+CATCH_ASK_S = 0.1          # between two "are you in your bootloader?"
+CATCH_WINDOW_MS = 20       # how long the ME9 listens after power-up (worked out from its code, not measured)
+
+
+def catch_at_power_up(can, others, ecu_id, seconds, on_status=None, should_stop=None):
+    """Catch a P1 ME9 in its bootloader while its power comes on.
+
+    After a real loss of power the ECU listens for the sleep message (FF 86)
+    for about 20 ms BEFORE it starts its software. One message in that time
+    and it stays in the bootloader. So keep sending it, and keep asking the
+    bootloader (C0) whether it's there. True = caught, None = stopped,
+    False = time's up.
+
+    With the ECU off there may be nobody on the bus to confirm a message, so
+    failed sends are normal here. `others` (the body bus) hears it only once the
+    ECU is caught: until then nothing may hold up the engine bus.
+    """
+    on_status = on_status or (lambda m: None)
+    should_stop = should_stop or (lambda: False)
+    sleep = CanFrame(D2_CAN_ID, bytes([0xFF, 0x86, 0, 0, 0, 0, 0, 0]), extended=True)
+    end = time.monotonic() + seconds
+    ask_at = 0.0
+    last_ok, gaps, told = None, [], False
+    while time.monotonic() < end:
+        if should_stop():
+            return None
+        try:
+            can.send(sleep, 20)
+            now = time.monotonic()
+            if last_ok is not None:
+                gaps.append(now - last_ok)
+            last_ok = now
+        except Exception:
+            last_ok = None
+        now = time.monotonic()
+        there = False
+        try:
+            if now >= ask_at:
+                ask_at = now + CATCH_ASK_S
+                can.send(_frame(ecu_id, [0xC0]), 20)
+            there = any(bytes(f.data[:2]) == bytes([ecu_id, 0xC6]) for f in can.receive(16, 0))
+        except Exception:
+            pass
+        if there:
+            for ch in others * 3:
+                try:
+                    ch.send(sleep, 100)
+                except Exception:
+                    pass                    # no body bus, as on the bench
+            return True
+        if not told and len(gaps) >= 200:
+            told = True
+            usual = sorted(gaps)[len(gaps) * 9 // 10] * 1000
+            if usual > CATCH_WINDOW_MS * 0.75:
+                on_status(f"This adapter needs about {usual:.0f} ms per message, and the ECU only listens for about "
+                          f"{CATCH_WINDOW_MS} ms. It may take several tries, or a faster adapter.")
+        time.sleep(CATCH_GAP_S)
+    return False
+
+
 PBL_TRIES = 3
 
 
@@ -308,8 +369,58 @@ def verify_me9(channel, ecu_id, write_offset, data, on_status=None, timeout_ms=2
                 f"Verify failed for 0x{start:X}-0x{end - 1:X}: the flash doesn't match the file")
 
 
+# The ECU's last "software valid" marker. With this word, the first one and the
+# start of the program right, it starts the software without checking anything else.
+ME9_MARKER_2 = 0x1EFFFC
+
+
+def unmark_me9(channel, ecu_id):
+    """Make the ECU stay in its bootloader: erase the 0x1E0000 block, which holds
+    marker 2. Volvo's loader zeroes the marker before that erase. Raises if the
+    marker is still there afterwards."""
+    erase_me9(channel, ecu_id, address=0x1E0000, timeout_s=60, quiet_s=15)
+    set_address(channel, ecu_id, ME9_MARKER_2)
+    if not write_and_check_any(channel, _frame(ecu_id, [0xB4] + _u32(ME9_MARKER_2 + 4)),
+                               [[0xB1, 0xFF], [0xB1, 0x00]]):
+        raise RuntimeError("the marker is still there")
+
+
+FLASH_AGAIN = "Keep the power on and flash again straight away."
+
+
 def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_timeout_ms=20000,
               pause_point=None):
+    """Write and verify (see _write_me9). If that fails, make sure the ECU can't
+    start the damaged software, and say what to do.
+
+    The markers are written with everything else, before the last checksums are
+    checked. So a flash that fails late could already look complete to the ECU:
+    then marker 2 is taken away again.
+    """
+    sent = [False]                     # has marker 2 gone out?
+    try:
+        _write_me9(channel, ecu_id, chunks, progress_cb, on_status, verify_timeout_ms, pause_point, sent)
+    except Exception as exc:
+        safe = True
+        if sent[0]:
+            if on_status:
+                on_status("The flash failed near the end. Marking the software as unfinished, so the ECU "
+                          "won't try to start it...")
+            try:
+                unmark_me9(channel, ecu_id)
+            except Exception:
+                safe = False
+        if safe and "flash again" in str(exc):          # it already says what to do
+            raise
+        if safe:
+            tail = f"The ECU waits in its bootloader and won't start until a flash finishes. {FLASH_AGAIN}"
+        else:
+            tail = (f"NoDiCE couldn't mark the software as unfinished, so the ECU may try to start it. {FLASH_AGAIN} "
+                    "If the ECU doesn't answer then, use Flasher > Wait for power-up.")
+        raise RuntimeError(f"{str(exc).rstrip('.')}. {tail}") from exc
+
+
+def _write_me9(channel, ecu_id, chunks, progress_cb, on_status, verify_timeout_ms, pause_point, sent):
     """Write erased flash with the ME9.0 SBL, honour its busy signal, verify each chunk.
 
     Whole 1 KB pieces that are blank (0xFF) in the file are skipped: the
@@ -331,7 +442,10 @@ def write_me9(channel, ecu_id, chunks, progress_cb=None, on_status=None, verify_
             set_address(channel, ecu_id, write_offset + lo, on_status)
             channel.clear_rx()
             for batch in _write_data_batches(ecu_id, data, lo, hi):
+                at = write_offset + lo + sum(f.data[1] - 0xA8 for f in batch)
+                sent[0] = sent[0] or at > ME9_MARKER_2
                 channel.send_many(batch, 50000)
+                lo = at - write_offset
                 _drain_flow(channel, ecu_id)
                 progress_cb(sum(f.data[1] - 0xA8 for f in batch))
                 if pause_point is not None:
