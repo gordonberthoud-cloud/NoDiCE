@@ -855,6 +855,39 @@ def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
     return {"readings": readings, "errors": errors}
 
 
+def sweep_haldex_ids(device, pins=p1.PINS_DEFAULT, ids=None, on_status=None):
+    """Discover which A6 read-data-by-local-identifier records the DEM answers.
+
+    Read-only: for each local id it sends A6 00 <id> 01 and records whether the
+    DEM replied and the raw payload -- nothing is ever written to the DEM. The
+    P1 record layout differs from the P2 image we analysed, so this makes NO
+    assumption about meaning; it just finds the live ids so their scaling can be
+    worked out against a known driving state. Returns
+    {found: [(id, raw_bytes, known_label_or_None)], empty: [ids], tried: n,
+    errors: [str]}. NEVER TESTED on a car."""
+    from .platforms import haldex_live
+    on_status = on_status or (lambda m: None)
+    if ids is None:
+        ids = haldex_live.SWEEP_IDS
+    found, empty, errors = [], [], []
+    with D2Connection(device, pins) as conn:
+        for local_id in ids:
+            on_status(f"Probing Haldex record A6 00 {local_id:02X}...")
+            request_id, params = haldex_live.live_request(local_id)
+            try:
+                payload = d2.request.process(conn.can, haldex_live.DEM, request_id, params,
+                                             timeout_ms=600, trim=True)
+            except Exception as exc:  # noqa: BLE001 - a no-answer id is expected, not fatal
+                msg = str(exc)
+                if "timeout" in msg.lower():
+                    empty.append(local_id)
+                else:
+                    errors.append(f"A6 00 {local_id:02X}: {msg}")
+                continue
+            found.append((local_id, bytes(payload), haldex_live.KNOWN_IDS.get(local_id)))
+    return {"found": found, "empty": empty, "tried": len(ids), "errors": errors}
+
+
 def _no_answer(label, bus, device=None):
     if bus == "ms" and getattr(device, "hears_body_bus", False):
         return (f"No response from {label} on the body (MS, 125k) bus. It may not be fitted on this car, "

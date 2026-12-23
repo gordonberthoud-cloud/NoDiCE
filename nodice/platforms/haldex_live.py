@@ -42,6 +42,7 @@ class LiveRead:
     local_id: int
     parse: Callable[[bytes], List[Reading]]
     description: str
+    confirmed: bool = True   # False = parse/meaning is a guess, not proven on a P1 car
 
 
 def _s8(b):
@@ -68,12 +69,28 @@ def _wheel_speeds(payload):
 
 LIVE_READS = [
     LiveRead("oil_temp", 0x0002, _oil_temp,
-             "A6 00 02: DEM oil temperature, signed degC (bench-confirmed)."),
+             "A6 00 02: DEM oil temperature, signed degC (bench-confirmed).",
+             confirmed=True),
     LiveRead("wheel_speeds", 0x0006, _wheel_speeds,
-             "A6 00 06: four wheel speeds, x0.0156 km/h, order FR/FL/RR/RL."),
+             "A6 00 06: four wheel speeds, x0.0156 km/h, order FR/FL/RR/RL.",
+             confirmed=True),
 ]
 
 BY_KEY = {r.key: r for r in LIVE_READS}
+
+
+# Record ids to PROBE on the car when discovering what this DEM answers. The P1
+# record layout is NOT the same as the P2 image we reverse-engineered (e.g. in
+# the P2 firmware record 0x02 returns a different, scaled value, whereas on a P1
+# record 0x02 is oil temperature) -- so we never assume a meaning from the P2
+# dump. The sweep just asks each id and reports whether it answered and the raw
+# bytes; `KNOWN_IDS` only annotates the two ids whose P1 meaning is proven.
+SWEEP_IDS = list(range(0x00, 0x40))   # 0x0000..0x003F local ids
+
+KNOWN_IDS = {
+    0x0002: "oil temperature (signed degC) \u2014 P1-confirmed",
+    0x0006: "four wheel speeds (x0.0156 km/h, FR/FL/RR/RL) \u2014 P1-confirmed",
+}
 
 
 def live_request(local_id):

@@ -3777,6 +3777,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self.dtc.show_software(payload)
                 elif kind == "dtc_haldex_live":
                     self.dtc.show_haldex_live(payload)
+                elif kind == "dtc_haldex_sweep":
+                    self.dtc.show_haldex_sweep(payload)
                 elif kind == "carconfig_result":
                     self.carconfig.show(payload)
                 elif kind == "identified":
