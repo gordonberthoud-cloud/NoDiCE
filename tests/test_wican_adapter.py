@@ -64,6 +64,16 @@ class EngineBus(Base):
         self.assertEqual((info["firmware"], info["api"]), ("6.0.0", "04.04"))
         self.assertEqual(self.server.sessions[-1].channels, {})
 
+    def test_haldex_scan_only_asks(self):
+        dem = {b"\xA6\x00\x02\x01": b"\x14", b"\xA6\x00\x06\x01": bytes(range(8)), b"\xA6\x00\x15\x01": b"\x12\x34"}
+        a = self.adapter
+        self.car.modules["hs"][0x1A] = dem
+        res = operations.sweep_haldex_ids(a, ids=[1, 2, 3, 6, 0x15], on_status=self.said.append)
+        self.assertEqual([i for i, _raw, _label in res["found"]], [2, 6, 0x15])
+        self.assertEqual((res["empty"], res["errors"], res["tried"]), ([1, 3], [], 5))
+        self.assertEqual({(d[0] & 0xC0, d[1:4], d[5]) for _b, _i, d, _w in self.car.got if d[1] == 0x1A},
+                         {(0xC0, b"\x1A\xA6\x00", 1)})
+
     def test_obd_codes_with_11_bit_ids(self):
         self.car.obd = {(0x7DF, b"\2\1\0"): [(0x7E8, bytes.fromhex("0641 00FFFFFFFFAA".replace(" ", "")))],
                         (0x7E0, b"\2\1\0"): [(0x7E8, bytes.fromhex("064100FFFFFFFFAA"))]}

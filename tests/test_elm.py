@@ -72,6 +72,16 @@ class Jobs(Base):
         info = operations.identify_adapter(a)
         self.assertEqual((info["firmware"], info["api"]), ("ELM327 v2.2", "04.04"))
 
+    def test_haldex_scan_only_asks(self):
+        dem = {b"\xA6\x00\x02\x01": b"\x14", b"\xA6\x00\x06\x01": bytes(range(8)), b"\xA6\x00\x15\x01": b"\x12\x34"}
+        a = self.adapter()
+        self.car.modules["hs"][0x1A] = dem
+        res = operations.sweep_haldex_ids(a, ids=[1, 2, 3, 6, 0x15], on_status=self.said.append)
+        self.assertEqual([i for i, _raw, _label in res["found"]], [2, 6, 0x15])
+        self.assertEqual((res["empty"], res["errors"], res["tried"]), ([1, 3], [], 5))
+        self.assertEqual({(d[0] & 0xC0, d[1:4], d[5]) for _b, _i, d, _w in self.car.got if d[1] == 0x1A},
+                         {(0xC0, b"\x1A\xA6\x00", 1)})
+
     def test_logging_follows_the_list(self):
         a = self.adapter()
         params = [LogParameter("rpm", 0x7FB1C4, 2, factor=0.25), LogParameter("load", 0x7FAAAA, 2)]

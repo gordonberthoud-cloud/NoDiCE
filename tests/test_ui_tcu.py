@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+from nodice import elm_test
 from nodice.platforms import tcu_aw55 as tcu
 from tests.test_tcu import image
 from tests.test_ui_layout import RealWindow
@@ -152,6 +153,23 @@ class TcuPage(RealWindow):
         self.assertIn("hours", self.boxes.askokcancel.call_args.kwargs["message"])
         time.sleep(0.2); self.pump()
         self.assertIn("matches the Saab method", a.flasher_log.get("1.0", "end"))
+
+    # -- ELM327-type adapters ------------------------------------------------------------
+    def test_an_adapter_that_passed_everything_still_cant_flash_it(self):
+        """The adapter test measures what the engine ECU's fast loader needs, nothing of the TCU's bootloader."""
+        a, picked = self.app, mock.Mock(title="Pretend ELM")
+        a.read_out.insert(0, os.path.join(self.dir, "read.bin"))
+        for level, reads in (("log", False), ("read", True), ("flash", True)):
+            with self.subTest(level), mock.patch.object(a, "selected_elm", lambda: picked), \
+                    mock.patch.object(a, "_elm_result", lambda _a: {"version": elm_test.VERSION, "level": level}), \
+                    mock.patch("nodice.ui.elm_ui.messagebox", mock.Mock()) as said, \
+                    mock.patch.object(a, "_tcu_read") as read:
+                for loader in a.LOADERS:
+                    a.loader_var.set(loader)
+                    self.assertIsNone(self.flash(image()))
+                    self.assertTrue(said.showinfo.called); said.reset_mock()
+                a._on_read()
+                self.assertEqual(read.called, reads)
 
     # -- Logger and Wireless ---------------------------------------------------------------
     def test_logger_channels(self):
