@@ -83,10 +83,14 @@ class ElmMixin:
         return False
 
     def _elm_flash_ok(self):
-        """Before a flash: the two things that these adapters can't do in any case."""
+        """Before a flash: what these adapters can't do in any case."""
         if self.selected_elm() is None:
             return True
-        if not self._fast_loader():
+        if self.tcu_picked():
+            text = ("The gearbox computer (TCU) is flashed through its own bootloader, which NoDiCE's fast loader "
+                    "can't stand in for. The test of this adapter only measured what the fast loader needs.\n\nUse a "
+                    "J2534 adapter or a WiCAN Pro to flash the TCU.")
+        elif not self._fast_loader():
             text = ("Volvo's loader tells NoDiCE to wait while it's still sending. An adapter of this kind "
                     "can't listen while it sends, so it would miss that.\n\nSet Loader to \"NoDiCE fast\" to flash "
                     "with this adapter: that one checks every block and waits for the answer.")

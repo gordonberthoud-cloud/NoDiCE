@@ -23,7 +23,8 @@ def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay
 
     `trim=True` keeps only the valid bytes of each frame: the low nibble of
     the frame's first byte minus 8 (e.g. CB -> 3, 8F -> 7, 4E -> 6) says how
-    many follow; the rest of the 8 bytes is padding. Needed where the reply
+    many follow; the rest of the 8 bytes is padding. (In the middle frames of a
+    long reply that nibble is a counter, and all 7 bytes count.) Needed where the reply
     length varies (the DTC list); left off elsewhere so reads/flashes behave
     exactly as before.
     """
@@ -83,7 +84,7 @@ def process(channel, ecu_id, request_id, params=b"", timeout_ms=1000, send_delay
         else:
             offset = 0
 
-        if trim:
+        if trim and data[0] & 0xC0:          # first or last frame; a middle one is always full
             valid = (data[0] & 0x0F) - 8
             end = 1 + valid if 0 <= valid <= 7 else len(data)
             result.extend(data[offset:max(offset, end)])

@@ -88,7 +88,8 @@ class WirelessMixin(ElmMixin):
         if adapter is None:
             return ("Wireless: the WiCAN keeps the file on its memory card and flashes by itself, so a dropped "
                     "connection doesn't matter. Never tried on a real ECU yet: read first, then flash a spare one.")
-        return f"{adapter.title}: {elm_test.describe(self._elm_result(adapter))}"
+        note = f"{adapter.title}: {elm_test.describe(self._elm_result(adapter))}"
+        return note + (" It can't flash the TCU, whatever its test says." if self.tcu_picked() else "")
 
     def _show_wireless_list(self):
         labels = self.settings.sort_labels("wireless", [a.label for a in self.wireless])

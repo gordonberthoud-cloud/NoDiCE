@@ -47,13 +47,14 @@ def enable_communication():
 def read_data_by_address(ecu_id, addr, size):
     """Read `size` bytes at `addr` from `ecu_id` (0xB4 21 34 ...).
 
-    Direct port of createReadDataByAddrMsg().
+    The old tool's createReadDataByAddrMsg() sends 21 34 as decimal numbers, a
+    typo: its TF80 gearbox reader sends the same request in hex.
     """
     b1 = (addr >> 24) & 0xFF
     b2 = (addr >> 16) & 0xFF
     b3 = (addr >> 8) & 0xFF
     b4 = addr & 0xFF
-    return encode_request(ecu_id, [0xB4, 21, 34], [b1, b2, b3, b4, size & 0xFF])
+    return encode_request(ecu_id, [0xB4, 0x21, 0x34], [b1, b2, b3, b4, size & 0xFF])
 
 
 def read_data_by_offset(ecu_id, offset, size):

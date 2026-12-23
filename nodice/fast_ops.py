@@ -23,6 +23,8 @@ READ_BACK_LIMIT = 8
 
 
 def _session(device, ecu_addr, pins, kind, on_status, max_frames=None):
+    if ecu_addr != p1.ECM_ADDRESS:          # it's ME9.0 code: never load it into another module
+        raise ValueError(f"The NoDiCE fast loader is only for the engine ECU (0x7A), not 0x{ecu_addr:02X}.")
     rec = _new_recorder(kind, max_frames=max_frames)
     return rec, noting(rec, on_status)
 
