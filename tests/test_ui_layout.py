@@ -3,7 +3,9 @@ discarding a log and what a flash is given. Skipped where there is no screen."""
 
 import os
 import shutil
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -11,15 +13,51 @@ from nodice import checksums, presets
 from nodice.logging_params import LogParameter, save_parameters
 from tests.test_checksums import make_image
 
+
+def start_tk(make, tries=3, wait=2.0):
+    """make(), again if Tcl/Tk couldn't read its own files. GitHub's Windows
+    machine now and then fails to read one that is there. Any other error, and one
+    that stays, comes straight out."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return make()
+        except tk.TclError as exc:
+            if not left or "Can't find a usable" not in str(exc):
+                raise
+            print(f"Tcl/Tk didn't start, trying again: {exc}", file=sys.stderr)
+            time.sleep(wait)
+
+
 try:
     import tkinter as tk
     import customtkinter  # noqa: F401
     import matplotlib  # noqa: F401
     from PIL import ImageTk  # noqa: F401
-    tk.Tk().destroy()
+    start_tk(tk.Tk).destroy()
     SCREEN = True
-except Exception:  # noqa: BLE001 - no display, or a part isn't installed
+except Exception as exc:  # noqa: BLE001 - no display, or a part isn't installed
+    if sys.platform == "win32" and type(exc).__name__ == "TclError":
+        raise                       # Windows always has a screen: don't skip these tests unseen
     SCREEN = False
+
+
+@unittest.skipUnless(SCREEN, "needs a screen")
+class StartTk(unittest.TestCase):
+    UNREADABLE = "Can't find a usable init.tcl in the following directories: ..."
+
+    def start(self, *results):
+        make = mock.Mock(side_effect=results)
+        with mock.patch("sys.stderr"):
+            try:
+                return start_tk(make, wait=0), make.call_count
+            except tk.TclError as exc:
+                return str(exc), make.call_count
+
+    def test_only_an_unreadable_tcl_is_tried_again(self):
+        bad = tk.TclError(self.UNREADABLE)
+        self.assertEqual(self.start(bad, bad, "window"), ("window", 3))
+        self.assertEqual(self.start(bad, bad, bad, "window"), (self.UNREADABLE, 3))
+        self.assertEqual(self.start(tk.TclError("bad option"), "window"), ("bad option", 1))
 
 
 @unittest.skipUnless(SCREEN, "needs a screen")
@@ -40,7 +78,7 @@ class RealWindow(unittest.TestCase):
         for p in cls.patches:
             p.start()
         cls.errors = []
-        cls.app = app_mod.NoDiceApp()
+        cls.app = start_tk(app_mod.NoDiceApp)
         cls.app.report_callback_exception = lambda *e: cls.errors.append(e)
         cls.app.geometry("1260x840+0+0")
         cls.pump()
