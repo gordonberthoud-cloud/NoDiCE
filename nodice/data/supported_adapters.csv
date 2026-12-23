@@ -1,0 +1,17 @@
+List,Adapter,Connection,Tested on a car,Logging,Reading,Flashing,Body modules,Notes
+Kinds,J2534 adapter,USB,"Yes, two so far",Yes,Yes,Yes,Some,"Any adapter with a 32-bit J2534 04.04 driver for Windows. Install the maker's driver and it shows up under Wired. The body modules need one that can also open pins 3+11."
+Kinds,WiCAN Pro,Bluetooth or Wi-Fi,Not yet,Expected,Expected,Expected,Expected,"Shows up under Wireless. It flashes the P1 engine ECU by itself, so that goes on if the connection drops."
+Kinds,ELM327 type over Bluetooth,Bluetooth,Not yet,The test decides,The test decides,The test decides,No,"Test connection measures the adapter on the car and NoDiCE allows what it passed. Good ones log and may read. Flashing needs a fast one and uses the NoDiCE fast loader."
+Kinds,ELM327 type over USB,USB,Not yet,The test decides,The test decides,The test decides,No,"The same test as over Bluetooth. Shows up under Wired as a USB OBD2 adapter with its COM port."
+Kinds,OBDLink type (ELM327 plus more),USB or Bluetooth,Not yet,The test decides,The test decides,The test decides,The test decides,"OBDLink, vLinker and others that also know OBDLink's ST commands. The ones with MS-CAN also reach the body bus on pins 3+11, one bus at a time. NoDiCE uses it once the dash answered in the test."
+Added by name,MongoosePro JLR,USB (J2534),Yes,Yes,Yes,Yes,Sends only,The adapter NoDiCE was developed with.
+Added by name,Tactrix Openport 2.0,USB (J2534),Yes,Expected,Yes,Yes,No,Engine bus only.
+Added by name,WiCAN Pro,Bluetooth or Wi-Fi,Not yet,Expected,Expected,Expected,Expected,Has its own support in NoDiCE.
+Added by name,Veepeak OBDCheck BLE,Bluetooth,Not yet,Expected,The test decides,Unlikely,No,Disconnect it from your phone first: it only takes one connection.
+Added by name,OBDLink EX,USB,Not yet,Expected,The test decides,The test decides,The test decides,
+Added by name,OBDLink MX+,Bluetooth Classic,Not yet,Expected,The test decides,The test decides,The test decides,Pair it once in Windows' Bluetooth settings.
+Added by name,OBDLink CX,Bluetooth LE,Not yet,Expected,The test decides,The test decides,No,Has no body bus.
+Added by name,vLinker FS,USB or Bluetooth,Not yet,Expected,The test decides,The test decides,The test decides,
+Added by name,OBDX Pro FT,USB (J2534),Not yet,Expected,Expected,Expected,Not known,Install its 32-bit J2534 driver.
+Tested and confirmed,MongoosePro JLR,USB (J2534),Yes,Yes,Yes,Yes,Sends only,"On a P1 with ME9.0: Read VIN, Identify, live logging, full 2 MB read with both loaders, full flash with the Volvo loader (about 4:25), waking the buses. It can send on the body bus but hears nothing there."
+Tested and confirmed,Tactrix Openport 2.0,USB (J2534),Yes,Not recorded,Yes,Yes,No,"On a P1 with ME9.0: full 2 MB read with the NoDiCE fast loader (1:30, identical to the file), full flash with the Volvo loader (5:25). It can't open the body bus."
