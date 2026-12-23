@@ -119,6 +119,7 @@ class DtcPage(ctk.CTkFrame):
         # Shown where the platform has a Haldex (DEM, 0x1A) module to ask.
         if platforms.protocol(plat) == "d2" and any(addr == 0x1A for addr, _l, _b in platforms.dtc_modules(plat)):
             more.append(("Haldex (AWD) live data", self._read_haldex_live))
+            more.append(("Haldex (AWD): discover live records", self._sweep_haldex))
         self._more_btn.menu_entries = more
 
     def _read(self):
@@ -225,6 +226,20 @@ class DtcPage(ctk.CTkFrame):
             app._post("dtc_haldex_live", out)
         app._run(work, log="dtc")
 
+    def _sweep_haldex(self):
+        """Probe the DEM's A6 records to discover which it answers. Read-only."""
+        app = self.app
+        device, pins = app.selected_device(), app.selected_pins()
+
+        def work():
+            out = {}
+            try:
+                out.update(operations.sweep_haldex_ids(device, pins, on_status=app._cb_status()))
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = str(exc)
+            app._post("dtc_haldex_sweep", out)
+        app._run(work, log="dtc")
+
     # -- results ------------------------------------------------------------------
     def log(self, text):
         """Errors from the worker land in the detail box."""
@@ -302,10 +317,40 @@ class DtcPage(ctk.CTkFrame):
                 lines.append(f"  {label:<18}{value:g} {unit}".rstrip())
         else:
             lines.append("  (no values returned)")
+        lines += ["", "These are the records with a proven P1 meaning. To find more live "
+                  "records this DEM answers, use \u201cHaldex (AWD): discover live records\u201d."]
         if errors:
             lines += ["", "Reads that didn't answer:"] + [f"  {e}" for e in errors]
         self._set(self._detail, "\n".join(lines))
         self.app._status(f"Haldex live: {len(readings)} value(s).")
+
+    def show_haldex_sweep(self, out):
+        """Show the Haldex record-id discovery sweep (A6 00 <id>). Read-only."""
+        if out.get("error"):
+            self._set(self._detail, f"Haldex record sweep: {out['error']}")
+            self.app._status("Haldex sweep failed.")
+            return
+        found = out.get("found") or []
+        empty = out.get("empty") or []
+        errors = out.get("errors") or []
+        tried = out.get("tried", 0)
+        lines = ["Haldex (AWD / DEM) live-record discovery \u2014 read-only, never tested on a car:",
+                 f"Probed {tried} record id(s); {len(found)} answered.", ""]
+        if found:
+            for local_id, raw, known in found:
+                hexb = " ".join(f"{b:02X}" for b in raw) or "(no data)"
+                tag = f"  [{known}]" if known else "  [meaning UNCONFIRMED]"
+                lines.append(f"  A6 00 {local_id:02X}: {hexb}{tag}")
+        else:
+            lines.append("  (no records answered \u2014 is the DEM awake? ignition in position II)")
+        lines += ["",
+                  "Only the tagged ids have a proven P1 meaning; the rest are live but "
+                  "their meaning/scaling isn't confirmed. Note the value against a known "
+                  "driving state (stationary, oil warm, etc.) to work it out."]
+        if errors:
+            lines += ["", "Odd replies:"] + [f"  {e}" for e in errors]
+        self._set(self._detail, "\n".join(lines))
+        self.app._status(f"Haldex sweep: {len(found)} of {tried} record(s) answered.")
 
     def show(self, res):
         self.tree.delete(*self.tree.get_children())
