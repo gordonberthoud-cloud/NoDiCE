@@ -9,6 +9,7 @@
  *   SIM_FLASH      file with the starting 2 MB flash contents (default: blank)
  *   SIM_FLASH_OUT  where the flash is saved when the ECU resets
  *   SIM_MARKER     address of the "software valid" marker (default 0x1FFFFC)
+ *   SIM_CMF        file with the CPU's internal flash at 0x400000 (default: zeros)
  *   SIM_MARKER2    address of the 0x1E0000 block's marker (default 0x1EFFFC)
  *   SIM_REORDER    1 = hand back buffered frames out of order (like the 13
  *                  receive buffers can on the real chip)
@@ -247,6 +248,12 @@ int main(void)
         FILE *f = fopen(path, "rb");
         if (!f) { perror(path); return 2; }
         if (fread(flash, 1, FLASH_SIZE, f) == 0) { fclose(f); return 2; }
+        fclose(f);
+    }
+    if ((s = getenv("SIM_CMF"))) {
+        FILE *f = fopen(s, "rb");
+        if (!f) { perror(s); return 2; }
+        if (fread(cmf, 1, CMF_SIZE, f) == 0) { fclose(f); return 2; }
         fclose(f);
     }
     if ((s = getenv("SIM_MARKER"))) marker = (uint32_t)strtoul(s, NULL, 0);

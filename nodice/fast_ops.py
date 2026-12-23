@@ -83,6 +83,55 @@ def fast_read(device, ecu_addr, out_path, regions=(FULL,), pins=p1.PINS_DEFAULT,
     return len(image)
 
 
+# P1 ME9.0 "EEPROM" data (VIN-side settings, Bosch records, adaptations) is
+# not a separate chip: bFlash's .bdc carries it as 1 KB tagged with address
+# 0x400000 -- the start of the CPU's internal flash, which Volvo's loader
+# never erases (its erase starts at 0x404000). Volvo's loader can't read it
+# (its 0x9C window ends at 0x1FFFFF); NoDiCE's loader can.
+EEPROM_AREA = (0x400000, 0x400400)
+
+
+def fast_read_eeprom(device, ecu_addr, out_path, pins=p1.PINS_DEFAULT,
+                     on_status=None, on_progress=None, should_stop=None):
+    """Read the 1 KB EEPROM data into its own file (bFlash's .bdc layout,
+    without the tag). Read-only. Returns the number of bytes saved."""
+    on_status = on_status or (lambda m: None)
+    on_progress = on_progress or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+    lo, hi = EEPROM_AREA
+    rec, on_status = _session(device, ecu_addr, pins, "EEPROM", on_status)
+    step = _Steps(on_status, 5)
+    try:
+        with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+            try:
+                loader = _enter(conn, ecu_addr, step, on_status)
+                step(f"Reading the EEPROM data (0x{hi - lo:X} bytes at 0x{lo:X})")
+                data = loader.read(lo, hi - lo, on_progress, should_stop)
+                if len(data) != hi - lo:
+                    raise fl.FastLoaderError("Stopped before the EEPROM data was read -- nothing saved.")
+                # The engine software reads its calibration at file+0x400000, so the
+                # main flash may also appear at 0x400000. If these bytes are just the
+                # start of the main flash, they are not the EEPROM data: say so.
+                if data == loader.read(0, hi - lo):
+                    raise fl.FastLoaderError(
+                        "The bytes at 0x400000 are a copy of the start of the main flash, not the "
+                        "EEPROM data -- nothing saved. Please send the CAN log so this can be fixed.")
+                with open(out_path, "wb") as fh:
+                    fh.write(data)
+                on_status(f"Saved {len(data)} bytes of EEPROM data to {out_path}")
+            finally:
+                step("Waking the network")
+                _wake_buses(conn, on_status)
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
+    return hi - lo
+
+
 def load_full_image(path):
     """A full 2 MB .bin, as bytes (a bFlash .bdc's trailer is dropped)."""
     with open(path, "rb") as fh:
