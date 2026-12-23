@@ -202,6 +202,153 @@ class Window(RealWindow):
             a.platform_var.set("P1"); a.baud_var.set("")
             a.link_var.set(self.mod.WIRED); a._apply_link()
 
+    def test_eeprom_is_read_through_the_wican_too(self):
+        a = self.app
+        a.link_var.set(self.mod.WIRELESS)
+        a.loader_var.set(a.LOADERS[1])
+        try:
+            self.assertTrue(a.wican_does_it())
+            with mock.patch.object(a, "_through_wican", return_value=True) as through, \
+                    mock.patch.object(self.mod.fast_ops, "fast_read_eeprom", return_value=1024) as read:
+                with mock.patch.object(a, "selected_wireless", lambda: "the WiCAN"), \
+                        mock.patch.object(a, "_battery_ok_to_start", lambda _job: True):
+                    a._read_eeprom("the WiCAN", None, 0x7A, "out.bin")
+                through.call_args[0][0]()
+            self.assertEqual((read.call_args[0][0], through.call_args[0][2]), ("the WiCAN", "read"))
+        finally:
+            a.loader_var.set(a.LOADERS[0])
+            a.link_var.set(self.mod.WIRED); a._apply_link()
+
+    # -- other Bluetooth adapters: what the test allows ------------------------------
+    def elm(self, boot=None, **how):
+        """Pick a pretend Bluetooth adapter. Returns it and the list of popups."""
+        from nodice import operations, fast_ops
+        from tests.elm_host import PretendElm, adapter
+        from tests.test_elm import car
+        a = self.app
+        self.pretend = PretendElm(car(boot), **how)
+        picked = adapter(self.pretend)
+        a.wireless = [picked]
+        a.link_var.set(self.mod.WIRELESS); a._apply_link()
+        a.conn_log.delete("1.0", "end")
+
+        def back():
+            a.link_var.set(self.mod.WIRED); a.wireless = []; a._apply_link()
+            a.loader_var.set(a.LOADERS[0]); a._on_loader()
+        self.addCleanup(back)
+        asked = []
+
+        def yes(title, *_a, **k):
+            asked.append((title, k.get("message", ""))); return True
+        for name in ("askyesno", "askokcancel", "showinfo", "showwarning"):
+            p = mock.patch("nodice.ui.dialogs." + name, yes); p.start(); self.addCleanup(p.stop)
+        for mod in (operations, fast_ops):
+            p = mock.patch.object(mod, "_new_recorder", lambda *x, **k: None); p.start(); self.addCleanup(p.stop)
+        return picked, asked
+
+    def test_bluetooth_adapter_is_tested_first_and_a_good_one_does_it_all(self):
+        from nodice.platforms import p1
+        from tests.fastloader_sim import SimEcu, build_sim
+        from tests.test_fastloader import make_image as random_image
+        a = self.app
+        image = random_image()
+        ecu = None
+        if build_sim():
+            ecu = SimEcu(image); self.addCleanup(ecu.close)
+        picked, asked = self.elm(ecu)
+        self.assertEqual(a.selected_device(), picked)
+        self.assertFalse(a.wican_does_it())
+        self.assertIn("Not tested yet", a._elm_line.cget("text"))
+        self.assertTrue(a._elm_line.winfo_manager())
+        self.press(a._on_identify)                       # only asks: works without the test
+        self.assertEqual(asked, [])
+        self.press(a.dtc._read)                          # needs it: asks, and does it at once
+        self.assertEqual([t for t, _m in asked], ["Test this adapter first"])
+        text = a.conn_log.get("1.0", "end")
+        self.assertIn("YES  Flashing", text)
+        self.assertIn("reading and flashing", a._elm_line.cget("text"))
+        self.assertTrue(a.selected_device().count_answers)
+        asked.clear()
+        got = {}
+        with mock.patch.object(a.dtc, "show", lambda r: got.update(all=r)):
+            self.press(a.dtc._read)
+        self.assertIn("volvo", got["all"])
+        self.press(a._on_wakeup)
+        self.assertTrue(any(d[:2] == b"\xFF\xC8" for _b, _i, d, _w in self.pretend.car.got))
+        # Flashing: only with NoDiCE's loader, and never the boot area.
+        self.assertEqual(asked, [])
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
+        a._on_flash()
+        self.assertIn("NoDiCE fast", asked.pop()[1])
+        a.loader_var.set(a.LOADERS[1]); a._on_loader()
+        a.allow_boot_var.set(True)
+        a._on_flash()
+        self.assertIn("boot area", asked.pop()[1])
+        a.allow_boot_var.set(False)
+        with mock.patch.object(a, "_fast_flash") as flash:
+            a.settings.set("flash_warning", False)
+            try:
+                a._on_flash()
+            finally:
+                a.settings.set("flash_warning", True)
+        self.assertTrue(flash.called)
+        if ecu is None:
+            return
+        out = os.path.join(self.dir, "read.bin")
+        with mock.patch.object(a, "_read_area", lambda: (0x20000, 0x22000)):
+            a.read_out.delete(0, "end"); a.read_out.insert(0, out)
+            self.pretend.volts = "10.9V"
+            with mock.patch.object(a, "_ask_low_battery", return_value=True) as low:
+                self.press(a._on_read)
+        self.assertEqual(low.call_args[0], ("read", 10.9))
+        self.assertIn("With this adapter the read should take", asked[0][1])
+        with open(out, "rb") as fh:
+            self.assertEqual(fh.read()[0x20000:0x22000], image[0x20000:0x22000], a.flasher_log.get("1.0", "end"))
+        self.assertEqual(p1.PINS_DEFAULT, a.selected_pins())
+
+    def test_weak_bluetooth_adapter_only_logs(self):
+        from nodice import elm_test, fastloader
+        a = self.app
+        picked, asked = self.elm(loses=lambda n: n == 90)
+        a._show("connection")
+        self.press(a._on_test)
+        self.assertEqual(asked, [])
+        self.assertIn("NO   Reading the ECU", a.conn_log.get("1.0", "end"))
+        self.assertIn("No reading", a._elm_line.cget("text"))
+        for button in (a._on_read, a._on_compare, a._on_flash):
+            button()
+            self.assertFalse(a.busy)
+            title, why = asked.pop()
+            self.assertIn("off for this adapter", title)
+            self.assertIn("1 of 100 answers", why)
+        self.assertFalse(a._run(lambda: self.fail("must not run"), kind="flash")); asked.clear()
+        old = a.params
+        try:
+            a.params = self.rows()
+            a._toggle_connection(); self.assertTrue(a._connected)
+            self.until(lambda: a._logger_session.polls > 2)
+            a._toggle_connection(); self.until(lambda: not a._logger_thread.is_alive())
+        finally:
+            a._connected = False; a._logger_disconnected(); a.params = old
+        self.assertEqual(asked, [])
+
+        # The result is still there after a restart; a job that shows it's worse lowers it.
+        self.assertEqual(elm_test.level(a.settings.get("elm_tests")[picked.address]), "log")
+        a._keep_elm_result(picked, dict(a._elm_result(picked), level="flash", why=[]))
+
+        def fails():
+            raise fastloader.TooFast("This adapter can't keep up")
+        self.press(lambda: a._run(fails, kind="read"))
+        self.assertEqual(elm_test.level(a._elm_result(picked)), "log")
+        # Another platform: nothing measured for reading there.
+        a._keep_elm_result(picked, dict(a._elm_result(picked), level="flash", why=[]))
+        a.platform_var.set("P3")
+        try:
+            self.assertTrue(a._elm_allows("log"))
+            self.assertFalse(a._elm_allows("read"))
+        finally:
+            a.platform_var.set("P1")
+
     # -- dragged heights ----------------------------------------------------------
     def test_message_heights_drag_clamp_remember_and_reset(self):
         a = self.app

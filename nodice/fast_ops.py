@@ -35,7 +35,9 @@ def _enter(conn, ecu_addr, step, on_status):
     step(f"Entering the bootloader of ECU 0x{ecu_addr:02X}")
     d2.bootloader.start_pbl(conn.can, ecu_addr, on_status)
     step("Uploading NoDiCE's fast loader")
-    return fl.start(conn.can, ecu_addr, on_status)
+    loader = fl.start(conn.can, ecu_addr, on_status)
+    loader.small_pieces = getattr(conn.device, "small_pieces", False)
+    return loader
 
 
 def fast_read(device, ecu_addr, out_path, regions=(FULL,), pins=p1.PINS_DEFAULT,

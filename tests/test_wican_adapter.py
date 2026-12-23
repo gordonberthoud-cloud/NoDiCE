@@ -326,7 +326,8 @@ class FakeBleak:
         self.services = self
 
     def get_characteristic(self, uuid):
-        return types.SimpleNamespace(uuid=uuid, max_write_without_response_size=self.UNIT)
+        return types.SimpleNamespace(uuid=uuid, properties=["write-without-response"],
+                                     max_write_without_response_size=self.UNIT)
 
     async def start_notify(self, out, callback):
         def send(data):

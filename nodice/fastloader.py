@@ -91,6 +91,10 @@ class FastLoaderError(RuntimeError):
     code = None         # the loader's error code, when it answered with one
 
 
+class TooFast(FastLoaderError):
+    """The adapter loses frames even in the smallest pieces."""
+
+
 def _u32(v):
     return [(v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF]
 
@@ -118,6 +122,7 @@ class FastLoader:
         self.on_status = on_status or (lambda m: None)
         self.timeout_ms = timeout_ms
         self.resends = 0
+        self.small_pieces = False        # True: an adapter that may not keep up, see _read_small()
         self.block_timeout_ms = 8000     # programming 4 KB takes well under a second
 
     # ---- low level ----------------------------------------------------
@@ -215,6 +220,11 @@ class FastLoader:
         """Read [addr, addr+length). length: whole 256-byte units."""
         progress_cb = progress_cb or (lambda n: None)
         should_stop = should_stop or (lambda: False)
+        if self.small_pieces:
+            return self._read_small(addr, length, progress_cb, should_stop)
+        return self._read_run(addr, length, progress_cb, should_stop, block_tries)
+
+    def _read_run(self, addr, length, progress_cb, should_stop, block_tries):
         out = bytearray()
         self.can.clear_rx()
         self._cmd(C_READ, _u32(addr) + _units(length))
@@ -226,6 +236,8 @@ class FastLoader:
                 if data is not None:
                     break
                 self.resends += 1
+                if block_tries == 1:
+                    continue                         # _read_small() asks for less
                 self.on_status(f"Block at 0x{addr + len(out):X} came in damaged ({why}); asking again")
                 self.can.clear_rx()
                 self._cmd(C_READ_ACK, [(block >> 8) & 0xFF, block & 0xFF, 0])
@@ -240,6 +252,33 @@ class FastLoader:
                 return bytes(out)
             self._cmd(C_READ_ACK, [(block >> 8) & 0xFF, block & 0xFF, 1])
             block = (block + 1) & 0xFFFF
+        return bytes(out)
+
+    SMALL_TRIES = 6
+
+    def _read_small(self, addr, length, progress_cb, should_stop):
+        """The same for an adapter with little memory of its own: the loader
+        sends a block as fast as the bus goes, so ask for no more at a time than
+        gets through. Starts with 256 bytes and finds out."""
+        out, size, most, good, failed = bytearray(), UNIT, BLOCK, 0, 0
+        while len(out) < length and not should_stop():
+            n = min(size, length - len(out))
+            try:
+                out += self._read_run(addr + len(out), n, lambda _n: None, lambda: False, 1)
+            except FastLoaderError as exc:
+                if exc.code is not None:
+                    raise                            # the loader refused: asking for less won't help
+                good, failed = 0, failed + 1
+                if n > UNIT:
+                    most = size = max(UNIT, n // 2 // UNIT * UNIT)
+                elif failed >= self.SMALL_TRIES:
+                    raise TooFast("This adapter can't keep up with the ECU: even 256 bytes at a time don't come "
+                                  "through whole. Nothing was changed on the ECU. Use another adapter to read.") from exc
+                continue
+            progress_cb(n)
+            good, failed = good + 1, 0
+            if good >= 4 and size < most:
+                size, good = min(size * 2, most), 0
         return bytes(out)
 
     def _abort(self):
