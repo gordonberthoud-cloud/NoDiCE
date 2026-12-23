@@ -263,7 +263,20 @@ class CatchAtPowerUp(unittest.TestCase):
     def test_caught(self):
         ecu, body = PoweredOn(), PoweredOn(on_after=1)
         self.assertTrue(bl.catch_at_power_up(ecu, [body], 0x7A, 5))
-        self.assertGreaterEqual(body.sleeps, 1)
+        self.assertGreaterEqual(body.sleeps, 6)              # before, and once it's caught
+
+    def test_body_bus_sleeps_with_the_engine_bus_all_along(self):
+        order = []
+        class Bus:
+            def __init__(self, name): self.name = name
+            def send(self, frame, timeout_ms=200): order.append((self.name, timeout_ms))
+            def receive(self, n=16, timeout_ms=100): return []
+        bl.catch_at_power_up(Bus("hs"), [Bus("ms")], 0x7A, 1.1)
+        self.assertEqual(order[0][0], "hs")
+        ms = [t for name, t in order if name == "ms"]
+        self.assertEqual(ms[:3], [100] * 3)
+        self.assertGreaterEqual(len(ms), 6)
+        self.assertEqual(set(ms[3:]), {0})                   # never holds up the engine bus
 
     def test_missed_and_stopped(self):
         self.assertIs(bl.catch_at_power_up(PoweredOn(window_s=-1), [], 0x7A, 0.3), False)

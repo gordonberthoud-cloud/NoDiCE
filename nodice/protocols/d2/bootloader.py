@@ -126,6 +126,7 @@ def wake_up(channels):
 
 CATCH_GAP_S = 0.004        # between two sleep messages
 CATCH_ASK_S = 0.1          # between two "are you in your bootloader?"
+CATCH_BODY_S = 0.25        # between two sleep messages on the body bus
 CATCH_WINDOW_MS = 20       # how long the ME9 listens after power-up (worked out from its code, not measured)
 
 
@@ -139,14 +140,31 @@ def catch_at_power_up(can, others, ecu_id, seconds, on_status=None, should_stop=
     False = time's up.
 
     With the ECU off there may be nobody on the bus to confirm a message, so
-    failed sends are normal here. `others` (the body bus) hears it only once the
-    ECU is caught: until then nothing may hold up the engine bus.
+    failed sends are normal here. `others` (the body bus) is put to sleep right
+    after the engine bus, and kept asleep: switching the ignition on wakes it.
+    Those repeats don't wait (timeout 0), so they don't hold up the engine bus.
     """
     on_status = on_status or (lambda m: None)
     should_stop = should_stop or (lambda: False)
     sleep = CanFrame(D2_CAN_ID, bytes([0xFF, 0x86, 0, 0, 0, 0, 0, 0]), extended=True)
     end = time.monotonic() + seconds
     ask_at = 0.0
+
+    def body(timeout_ms):
+        for ch in others:
+            try:
+                ch.send(sleep, timeout_ms)
+            except Exception:
+                pass                        # no body bus, as on the bench
+
+    for _ in range(5):                      # the engine bus first: the body bus never sleeps alone
+        try:
+            can.send(sleep, 20)
+        except Exception:
+            pass
+    for _ in range(3):
+        body(100)
+    body_at = time.monotonic() + CATCH_BODY_S
     last_ok, gaps, told = None, [], False
     while time.monotonic() < end:
         if should_stop():
@@ -169,12 +187,12 @@ def catch_at_power_up(can, others, ecu_id, seconds, on_status=None, should_stop=
         except Exception:
             pass
         if there:
-            for ch in others * 3:
-                try:
-                    ch.send(sleep, 100)
-                except Exception:
-                    pass                    # no body bus, as on the bench
+            for _ in range(3):
+                body(100)
             return True
+        if now >= body_at:
+            body_at = now + CATCH_BODY_S
+            body(0)
         if not told and len(gaps) >= 200:
             told = True
             usual = sorted(gaps)[len(gaps) * 9 // 10] * 1000
