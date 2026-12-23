@@ -159,21 +159,25 @@ class TcuPage(RealWindow):
         a, picked = self.app, mock.Mock(title="Pretend ELM")
         a.read_out.insert(0, os.path.join(self.dir, "read.bin"))
         a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
-        for level, feeds, reads, flashes in (("log", 200, False, False), ("read", 200, True, False),
-                                             ("flash", 10, True, False), ("flash", 30, True, True),
+        for level, feeds, reads, flashes in (("log", 200, False, False), ("read", 200, True, False), ("flash", 30, True, True),
+                                             ("flash", 10, True, True),
                                              (None, 0, False, False)):
             result = level and {"version": elm_test.VERSION, "level": level, "feeds": feeds, "protocol": "d2"}
             with self.subTest(level, feeds=feeds), mock.patch.object(a, "selected_elm", lambda: picked), \
                     mock.patch.object(a, "_elm_result", lambda _a: result), \
-                    mock.patch("nodice.ui.elm_ui.messagebox", mock.Mock()) as said, \
+                    mock.patch("nodice.ui.limits.messagebox", mock.Mock()) as said, \
                     mock.patch.object(a, "_tcu_read") as read, mock.patch.object(a, "_tcu_flash") as flash:
-                said.askyesno.return_value = False
+                said.askyesno.return_value, said.askaction.return_value = False, True
                 for loader in a.LOADERS:
                     a.loader_var.set(loader)
                     a._on_flash()
                     self.assertEqual(flash.called, flashes)
                     self.assertEqual(said.showinfo.called or said.askyesno.called, not flashes)
-                    said.showinfo.reset_mock(); said.askyesno.reset_mock(); flash.reset_mock()
+                    self.assertEqual(said.askaction.called, feeds == 10)     # slow: warned, not stopped
+                    if feeds == 10:
+                        self.assertIn("Nobody knows whether this control unit gives up",
+                                      said.askaction.call_args.kwargs["message"])
+                    said.askaction.reset_mock(); said.showinfo.reset_mock(); said.askyesno.reset_mock(); flash.reset_mock()
                 a._on_read()
                 self.assertEqual(read.called, reads)
 

@@ -109,10 +109,10 @@ def askyesnocancel(title=None, message=None, parent=None, **_kw):
                 [("Cancel", None, "plain"), ("No", False, "plain"), ("Yes", True, "affirm")], 0)
 
 
-def askaction(title=None, message=None, parent=None, action="OK", **_kw):
+def askaction(title=None, message=None, parent=None, action="OK", kind="affirm", **_kw):
     """Cancel / <action>: True if the action button was clicked. Closing = Cancel."""
     return _run(parent, title, message,
-                [("Cancel", False, "plain"), (action, True, "affirm")], 0)
+                [("Cancel", False, "plain"), (action, True, kind)], 0)
 
 
 def askchoice(title=None, message=None, parent=None, choices=(), **_kw):

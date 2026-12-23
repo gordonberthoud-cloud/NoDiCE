@@ -2020,6 +2020,24 @@ def me9_read_loader(ecu_addr, regions, sbl_path=None):
     return sbl.chunks
 
 
+# How much of the start of a flash counts as boot area where NoDiCE doesn't know
+# the ECU: a careful guess (ME7 has its boot code there, Infineon TriCore more of it).
+BOOT_GUESS, BOOT_GUESS_TRICORE = 0x8000, 0x20000
+
+
+def boot_area_in(platform, ecu_addr, regions):
+    """The first part of these [start, end) regions that is, or may be, the ECU's boot area, or None."""
+    if platform == registry.DEFAULT and ecu_addr == 0x7A:
+        areas = [(0, 0x20000), (0x90000, 0xA0000)]
+    else:
+        areas = [(0, BOOT_GUESS)] + [(a, a + BOOT_GUESS_TRICORE) for a in (0x80000000, 0xA0000000)]
+    for lo, hi in regions:
+        for a, b in areas:
+            if lo < b and hi > a:
+                return max(lo, a), min(hi, b)
+    return None
+
+
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
     """Check a flash before anything touches the car.
 

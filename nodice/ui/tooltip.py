@@ -1,4 +1,4 @@
-"""A small hover tooltip for any widget."""
+"""A small hover tooltip for any widget. Without a text it stays away."""
 
 import tkinter as tk
 
@@ -19,13 +19,18 @@ class Tooltip:
 
     def _show(self):
         self._after = None
-        x = self.widget.winfo_rootx() + 10
-        y = self.widget.winfo_rooty() - 30
+        if not self.text:
+            return
         self._tip = tip = tk.Toplevel(self.widget)
         tip.wm_overrideredirect(True)
+        tk.Label(tip, text=self.text, background="#333333", foreground="#ffffff", justify="left",
+                 wraplength=int(tip.winfo_fpixels("4i")), padx=8, pady=4, font=("Segoe UI", 9)).pack()
+        x = self.widget.winfo_rootx() + 10            # over it, or under it where there's no room
+        y = self.widget.winfo_rooty() - tip.winfo_reqheight() - 6
+        if y < tip.winfo_vrooty():
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        x = max(0, min(x, tip.winfo_vrootx() + tip.winfo_vrootwidth() - tip.winfo_reqwidth()))
         tip.wm_geometry(f"+{x}+{y}")
-        tk.Label(tip, text=self.text, background="#333333", foreground="#ffffff",
-                 padx=8, pady=4, font=("Segoe UI", 9)).pack()
 
     def _hide(self, _e=None):
         if self._after is not None:

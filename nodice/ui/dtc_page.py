@@ -41,15 +41,20 @@ class DtcPage(ctk.CTkFrame):
         ctk.CTkLabel(top, text="Module").pack(side="left")
         self._module_var = tk.StringVar(value=ENGINE_FULL)
         self._module_map = {}   # dropdown label -> (addr, label, bus); engine-full is absent
-        self._module_om = ctk.CTkOptionMenu(top, variable=self._module_var, values=[ENGINE_FULL], width=230)
+        self._module_om = ctk.CTkOptionMenu(top, variable=self._module_var, values=[ENGINE_FULL], width=230,
+                                            command=lambda _v: app._gates_soon())
         self._module_om.pack(side="left", padx=(6, 12))
-        ctk.CTkButton(top, text="Read codes", width=120, height=32,
-                      command=self._read).pack(side="left")
-        ctk.CTkButton(top, text="Clear codes…", width=120, height=32, fg_color=theme.RED,
-                      hover_color=theme.RED_HOVER, command=self._clear).pack(side="right")
+        read = ctk.CTkButton(top, text="Read codes", width=120, height=32, command=self._read)
+        read.pack(side="left")
+        clear = ctk.CTkButton(top, text="Clear codes…", width=120, height=32, fg_color=theme.RED,
+                              hover_color=theme.RED_HOVER, command=self._clear)
+        clear.pack(side="right")
+        for btn in (read, clear):
+            app._gate(btn, self._need)
         # Read-only asks of the module picked on the left; filled in by refresh_modules().
         self._more_btn = menu_button(top, "More reads", [], width=120, height=32)
         self._more_btn.pack(side="left", padx=8)
+        app._gate(self._more_btn, "log")
         self._mil = ctk.CTkLabel(top, text="", font=ctk.CTkFont(size=15, weight="bold"))
         self._mil.pack(side="left", padx=14)
         self.refresh_modules()
@@ -95,6 +100,11 @@ class DtcPage(ctk.CTkFrame):
         box.configure(state="disabled")
 
     # -- actions ------------------------------------------------------------------
+    def _need(self):
+        """What the adapter has to be good for: some modules are on the body bus (ui/limits.py)."""
+        mod = self._module_map.get(self._module_var.get())
+        return "body" if mod is not None and mod[2] == "ms" else "log"
+
     def refresh_modules(self):
         """Populate the module dropdown for the selected platform. The engine
         gets the full OBD-II report; body modules (Haldex/DEM, CEM, SRS, ...)
@@ -131,7 +141,7 @@ class DtcPage(ctk.CTkFrame):
             def work_mod():
                 res = operations.read_module_dtcs(device, pins, mod, app._cb_status())
                 app._post("dtc_module_result", res)
-            app._run(work_mod, log="dtc")
+            app._run(work_mod, log="dtc", need=self._need())
             return
 
         def work():
@@ -164,7 +174,7 @@ class DtcPage(ctk.CTkFrame):
                 except Exception as exc:  # noqa: BLE001
                     out["error"] = str(exc)
                 app._post("dtc_module_cleared", out)
-            app._run(work_mod, log="dtc")
+            app._run(work_mod, log="dtc", need=self._need())
             return
         if not messagebox.askyesno(
                 "Clear the codes?", parent=self.app,
@@ -210,7 +220,7 @@ class DtcPage(ctk.CTkFrame):
             except Exception as exc:  # noqa: BLE001
                 out["error"] = str(exc)
             app._post("dtc_software_result", out)
-        app._run(work, log="dtc")
+        app._run(work, log="dtc", need=self._need())
 
     def _read_haldex_live(self):
         """Read the Haldex (AWD) live data over D2 (A6 local ids). Read-only."""

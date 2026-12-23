@@ -230,6 +230,7 @@ class ElmBus(BodyBus):
         self._exact = False       # short frames go out as they are
         self._filter = None
         self._got = 0             # frames heard since
+        self._most = 0            # the most it got for the same request
         self._whole = False       # the answer has come in to its end
 
     # -- opening ------------------------------------------------------------------
@@ -534,7 +535,9 @@ class ElmBus(BodyBus):
     def _before(self, can_id, data, d2):
         """Get ready for the answer to this request. Returns the digit to add to it."""
         self._quiet()
-        before = (self._sent, self._got) if self._whole else (None, 0)
+        again = data == self._sent
+        self._most = max(self._most if again else 0, self._got)      # (one may have got lost last time)
+        count = again and self._whole and self._most
         if self._asked is not None and not self._got:
             self._ids.pop(self._asked[0], None)      # silence: perhaps we listened for the wrong id
         self._asked, self._module = None, self._module if data[0] & 0xF8 == 0x48 else None
@@ -545,5 +548,5 @@ class ElmBus(BodyBus):
                 only = self._ids.get(self._asked[0])
         self._let_through(*(self._everything() if only is None else (only, ALL_BITS)))
         self._sent, self._got, self._whole, self._asked_at = data, 0, False, time.perf_counter()
-        # The same question as before: it needn't wait for more answers than last time.
-        return f"{before[1]:X}" if self.count_answers and before[0] == data and before[1] < 16 else ""
+        # The same question as before: it needn't wait for more answers than it got then.
+        return f"{count:X}" if self.count_answers and 0 < count < 16 else ""

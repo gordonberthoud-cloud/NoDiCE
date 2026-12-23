@@ -6,13 +6,20 @@ So "Test connection" measures each one, only ever asking the engine ECU for
 data, and NoDiCE then allows what it passed:
 
     log     Logger, fault codes, VIN and everything else in small questions
-    read    reading the ECU too: a mistake is noticed and harmless
-    flash   writing too: this one has to be quick as well, because an ECU that
-            is half written doesn't start the car
+    read    reading too: 100 answers without a loss, and long ones come in whole
+    flash   writing too: not one of 1,000 answers may get lost
 
-Volvo's loader and the TCU's bootloader can say "wait" while they're being fed,
-so the adapter has to listen after every frame. How fast it is that way is
-measured too: `feeds()`.
+A flash is some 300,000 messages. No test that ends can promise that none of
+them gets lost, but this one finds an adapter that loses one in a few hundred.
+A loss it doesn't find isn't silent: Volvo's loader is asked for a checksum of
+every 64 KB, so the flash fails and has to be done again. NoDiCE's own loader
+sends a damaged block again by itself, so for that one "read" is enough.
+
+How fast it sends doesn't forbid anything (Gordon, 2026-12-23): a slow one gets
+a strong warning before a flash, with the time it should take, and the user
+decides. Two speeds are measured, because Volvo's loader and the TCU's
+bootloader can say "wait" while they're being fed, so there the adapter has to
+listen after every frame.
 
 A car that isn't a D2 one (P1, P2, P80) gets the same questions in its own
 protocol. What is measured there says nothing about a D2 car and the other way
@@ -43,16 +50,18 @@ ECM, DIM = 0x7A, 0x51
 TRIES = 6                        # to get a first answer out of the car
 ASKS = 100                       # the question whose answers are compared
 MAX_WRONG = 2                    # of those, for logging
+MANY = 900                       # more of them before it may flash
 SENDS = 60
 LONG_LIST = 60                   # values in the long answer: 240 bytes, about one piece of a read
 LONG_TIMES = 6
 RAM = 0x7FB000                   # the ME9.0's own memory, where the Logger's channels are
 LONG_ENOUGH = 8                  # frames in a row it has to take in for a read to make sense
-FLASH_PER_S = 100                # frames a second: a whole flash in under an hour
-FLASH_FRAMES = 0x1D0000 // 7
-FEED_FRAMES = {"engine": 0x1D0000 // 6,
-               "tcu": (tcu_aw55.IMAGE_SIZE - tcu_aw55.BOOT_END) // 6}     # Volvo's way: 6 bytes in each
-FEED_MINUTES = 60                # the longest that may take
+FLASH_BYTES = 0x1D0000           # what a whole P1 engine flash writes
+TCU_BYTES = tcu_aw55.IMAGE_SIZE - tcu_aw55.BOOT_END
+# How a flash is sent: (which speed counts, bytes in a frame, frames a second that are quick enough)
+WAYS = {"fast": ("sends", 7, 100),                 # NoDiCE's loader and UDS: 100/s is 45 minutes for a P1
+        "listen": ("feeds", 6, 88)}                # Volvo's loaders: an hour for a P1
+SLOW_MINUTES = 60                # a smaller flash isn't slow when it's done by then
 
 
 class NoAnswer(RuntimeError):
@@ -80,37 +89,37 @@ def fits(result, platform):
     return bool(result) and result.get("protocol") == registry.protocol(platform)
 
 
-def feed_minutes(result, what):
-    """How long writing the "engine" ECU with Volvo's loader or the "tcu" takes with it."""
-    return FEED_FRAMES[what] / max(result.get("feeds") or 0, 0.1) / 60
+def flash_minutes(result, nbytes, way):
+    speed, per_frame, _enough = WAYS[way]
+    return nbytes / per_frame / max(result.get(speed) or 0, 0.1) / 60
 
 
-def feeds(result, what):
-    """Is it quick enough for that when it listens after every frame?"""
-    return allows(result, "flash") and feed_minutes(result, what) <= FEED_MINUTES
+def slow(result, nbytes, way):
+    """Is a flash of that size worth the strong warning?"""
+    speed, _per_frame, enough = WAYS[way]
+    return (result.get(speed) or 0) < enough and (way == "fast" or flash_minutes(result, nbytes, way) > SLOW_MINUTES)
 
 
-def _time(minutes):
-    return f"{minutes / 60:.1f} hours" if minutes >= 90 else f"{minutes:.0f} minutes"
-
-
-def why_not_fed(result, what):
-    if "feeds" not in result:
-        return "The test didn't measure what this needs"
-    return (f"It sends {result['feeds']:.0f} frames a second when it has to listen after each one, so this would take "
-            f"about {_time(feed_minutes(result, what))}")
+def time_text(minutes):
+    return f"{minutes / 60:.1f} hours" if minutes >= 90 else f"{max(minutes, 1):.0f} minutes"
 
 
 def describe(result):
-    if level(result) == "flash" and result.get("protocol") == "d2" and not feeds(result, "engine"):
-        return ("Tested: logging, fault codes, reading, and flashing with the NoDiCE fast loader only."
-                + (" Reaches the dash too." if result.get("body") else ""))
-    return ({None: "Not tested yet: press Test connection with the ignition on.",
+    text = {None: "Not tested yet: press Test connection with the ignition on.",
             "none": "Tested: NoDiCE can't use this adapter.",
             "log": "Tested: logging and fault codes. No reading, no flashing.",
-            "read": "Tested: logging, fault codes and reading. No flashing.",
+            "read": "Tested: logging, fault codes and reading. " + (
+                "Flashing with NoDiCE fast only." if result and result.get("protocol") == "d2" else "No flashing."),
             "flash": "Tested: logging, fault codes, reading and flashing."}[level(result)]
-            + (" Reaches the dash too." if level(result) in LEVELS and result.get("body") else ""))
+    if allows(result, "read"):
+        if result.get("protocol") == "d2":
+            for way, loader, need in (("fast", "NoDiCE fast", "read"), ("listen", "Volvo's loader", "flash")):
+                if allows(result, need) and slow(result, FLASH_BYTES, way):
+                    text += (f" Slow with {loader}: about {time_text(flash_minutes(result, FLASH_BYTES, way))} "
+                             "for a whole flash.")
+        elif allows(result, "flash") and slow(result, FLASH_BYTES, "fast"):
+            text += " Slow for flashing."
+    return text + (" Reaches the dash too." if level(result) in LEVELS and result.get("body") else "")
 
 
 def lower(result, to, why):
@@ -257,7 +266,7 @@ def _run(lib, platform, pins, say, stopping, result):
         result["why"].append("Reading and flashing: NoDiCE can't do that on this platform yet")
         return
 
-    if bus.stn:
+    if bus.stn and car.d2:
         say("Asking the dash on the body bus...")
         result["body"] = _body_answers(lib, car, check)
 
@@ -287,12 +296,23 @@ def _run(lib, platform, pins, say, stopping, result):
         return
     result["level"] = "read"
 
-    if result["sends"] < FLASH_PER_S:
-        long = _time(FLASH_FRAMES / max(result["sends"], 0.1) / 60)
-        result["why"].append(f"Flashing: it sends {result['sends']:.0f} frames a second, so a whole flash would take "
-                             f"about {long}, and the car doesn't start until it's finished")
-        return
-    result["level"] = "flash"
+    minutes = time_text(MANY * result["answer_ms"] / 60000)
+    n = lost = 0
+    while n < MANY and lost <= MAX_WRONG:              # (by then it's clear)
+        if n % 50 == 0:
+            say(f"The long test, about {minutes}: {n} of {MANY}, {lost} lost...")
+        check()
+        n += 1
+        try:
+            lost += tuple(car.ask()) != right
+        except J2534Error:
+            lib.check_link()
+            lost += 1
+    result.update(long_asked=n, long_wrong=lost)
+    if lost:
+        result["why"].append(f"Flashing: {lost} of {n} answers were lost or damaged in the long test")
+    else:
+        result["level"] = "flash"
 
 
 def _body_answers(lib, car, check):
@@ -400,25 +420,30 @@ def report(result):
     if "answer_ms" in result:
         out.append(f"  Answers:    {result['asked'] - result['wrong']} of {result['asked']} right, "
                    f"{result['answer_ms']:.0f} ms each (up to {1000 / max(result['answer_ms'], 1):.0f} a second)")
+    if "long_asked" in result:
+        out.append(f"  Long test:  {result['long_asked'] - result['long_wrong']} of {result['long_asked']} right")
     if "longest" in result:
         out.append(f"  In a row:   {result['longest']} frames" + ("" if result["whole"] else ", but not all came in"))
     if "sends" in result:
         out.append(f"  Sending:    {result['sends']:.0f} frames a second" + (
             f", {result['feeds']:.0f} when it listens after each one" if "feeds" in result else ""))
-    can = [(allows(result, "log"), "Logging, fault codes, VIN"), (allows(result, "read"), "Reading the ECU")]
+    can = [("log", "Logging, fault codes, VIN", 0, ""), ("read", "Reading the ECU", 0, "")]
     if result.get("protocol") == "d2":
-        can += [(allows(result, "flash"), "Flashing with the NoDiCE fast loader"),
-                (feeds(result, "engine"), "Flashing with Volvo's loader"), (feeds(result, "tcu"), "Flashing the TCU")]
+        can += [("read", "Flashing with NoDiCE fast", FLASH_BYTES, "fast"),
+                ("flash", "Flashing with Volvo's loader", FLASH_BYTES, "listen"),
+                ("flash", "Flashing the TCU", TCU_BYTES, "listen")]
     else:
-        can.append((allows(result, "flash"), "Flashing"))
-    out += [f"  {'YES' if yes else 'NO ':3}  {text}" for yes, text in can]
+        can.append(("flash", "Flashing", 0, ""))
+    for need, text, nbytes, way in can:
+        ok = allows(result, need)
+        if ok and way:
+            text += f": about {time_text(flash_minutes(result, nbytes, way))} for a whole flash"
+            text += " (SLOW: a faster adapter is much better)" if slow(result, nbytes, way) else ""
+        out.append(f"  {'YES' if ok else 'NO ':3}  {text}")
     if "body" in result:
         out.append(f"  {'YES' if result['body'] else 'NO ':3}  Dash clock and other body modules"
                    + ("" if result["body"] else " (the dash didn't answer)"))
     out += [f"  Why: {why}." for why in result.get("why", ())]
-    if result.get("protocol") == "d2" and allows(result, "flash"):
-        out += [f"  Why: {name}: {why_not_fed(result, what)}." for what, name in
-                (("engine", "Volvo's loader"), ("tcu", "TCU")) if not feeds(result, what)]
     return out
 
 
