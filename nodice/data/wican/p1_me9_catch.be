@@ -34,9 +34,20 @@ def caught()
   return false
 end
 
+# Each message on the body bus takes up to 0.6 s, too long while the ECU may be
+# coming up. So that bus is told before and after, always after the engine bus:
+# it must never sleep alone. On the bench nobody answers there.
+def body_sleep()
+  try
+    for i: 1..2 can_send('ms', ID, SLEEP.tohex(), false, true) end
+  except .. end
+end
+
 def main()
   try flash_file_write('/sd/nodice/asleep', bytes('30')) except .. end
   flash_phase('wait for power-up')
+  for i: 1..5 tx(SLEEP) end
+  body_sleep()
   var until = millis() + flash_param('seconds') * 1000
   while millis() < until
     for i: 1..20
@@ -44,10 +55,7 @@ def main()
       sleep_ms(4)
     end
     if caught()
-      # Each message on the body bus takes up to 0.6 s, so only now.
-      try
-        for i: 1..3 can_send('ms', ID, SLEEP.tohex(), false, true) end
-      except .. end
+      body_sleep()
       flash_phase('caught')
       return
     end

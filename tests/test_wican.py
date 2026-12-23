@@ -430,7 +430,7 @@ class ScriptTest(unittest.TestCase):
     def test_catch_that_misses(self):
         w, car = self.catch(on_after=10 ** 9, seconds=3)
         self.assertEqual(w.phases[-1], "missed")
-        self.assertEqual(car.body_sleeps, 0)
+        self.assertEqual((car.asleep, car.body_asleep, car.body_alone), (True, True, False))   # NoDiCE wakes both
 
     def test_stock_loader_frame_that_does_not_go_out(self):
         ecu, w = self.stock(0x1E0000, new=changed(0x1E0010, old=TINY_OLD))

@@ -1958,6 +1958,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                         "3. Switch the ECU's power on.\n\n"
                         "If it isn't caught, switch the power off and on again while NoDiCE keeps trying. Once it is, "
                         "leave the power on and flash a good file.\n\n"
+                        "In the car, the dash goes dark or shows warning lights until that flash has finished.\n\n"
                         "This hasn't been tried on a real ECU yet."):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()

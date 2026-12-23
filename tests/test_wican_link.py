@@ -333,7 +333,7 @@ class WholeWayTest(unittest.TestCase):
         got, car = self.catch(False)
         self.assertFalse(got)
         self.assertIn("didn't answer", self.said[-1])
-        self.assertFalse(car.asleep)
+        self.assertEqual((car.asleep, car.body_asleep, car.body_alone), (False, False, False))
         got, car = self.catch(False, stop=lambda: True, seconds=10 ** 6)
         self.assertFalse(got)
         self.assertEqual(self.said[-1], "Stopped.")
