@@ -62,12 +62,12 @@ class Raise(Exception):
 
 class Car:
     """Puts a pretend ECU in a car: the other modules chatter on its bus until
-    they're told to sleep, and the central module says who it is when asked.
+    they're told to sleep.
     In a real car the dash is dark while `asleep`. `body` is its other bus
     (pins 3 and 11), with nothing on it but sleep and wake."""
 
-    def __init__(self, ecu, vin_reply="8F50F9FB59563100", lose=0):
-        self.asleep, self.sleeps, self.wakes, self.asked = False, 0, 0, 0
+    def __init__(self, ecu):
+        self.asleep, self.sleeps, self.wakes = False, 0, 0
         self.body_asleep, self.body_sleeps, self.body_wakes = False, 0, 0
         self.body_alone = False             # was the body bus ever the only one asleep?
         ecu.car = self
@@ -85,10 +85,6 @@ class Car:
             elif not self.asleep:
                 add(0x01234567, "0000000000000000")
                 add(0x0110483C, "7A00000000000000")      # starts like the ECU's own answers
-                if data[:4] == b"\xCB\x50\xB9\xFB":
-                    self.asked += 1
-                    if self.asked > lose:
-                        add(0x00800003, vin_reply)
             self.body_alone |= self.body_asleep and not self.asleep
             return real(frame, *a, **k)
         ecu.send = send
