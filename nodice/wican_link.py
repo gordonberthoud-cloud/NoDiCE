@@ -182,10 +182,11 @@ class WifiLink:
 
 class TcpStream:
     CONNECT_S = 10.0
+    WHERE = "Wi-Fi"
+    CLOSED = "the WiCAN closed the connection"
 
     def __init__(self, host, port, on_data, on_lost):
-        self._sock = socket.create_connection((host, port), timeout=self.CONNECT_S)
-        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._sock = self._dial(host, port)
         self._closed = False
         self._on_data, self._on_lost = on_data, on_lost
         try:
@@ -196,11 +197,16 @@ class TcpStream:
         self._sock.settimeout(None)
         threading.Thread(target=self._read, daemon=True).start()
 
+    def _dial(self, host, port):
+        sock = socket.create_connection((host, port), timeout=self.CONNECT_S)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return sock
+
     def _begin(self):
         """What comes before the stream itself."""
 
     def _read(self):
-        why = "the WiCAN closed the connection"
+        why = self.CLOSED
         try:
             while chunk := self._sock.recv(65536):
                 self._got(chunk)
@@ -216,7 +222,7 @@ class TcpStream:
         try:
             self._sock.sendall(data)
         except OSError as exc:
-            raise LinkError(f"the Wi-Fi connection dropped ({exc or type(exc).__name__})") from exc
+            raise LinkError(f"the {self.WHERE} connection dropped ({exc or type(exc).__name__})") from exc
 
     def close(self):
         self._closed = True
@@ -347,20 +353,10 @@ def _wifi_id(host):
         return None
 
 
-def find(known=(), seconds=5.0):
-    """Look for WiCANs. `known` are device ids seen before.
-
-    Returns (list of WirelessAdapter, note): the note says why Bluetooth
-    couldn't be searched, or is "".
-    """
-    ids, note = [], ""
-    if ble_http.available():
-        try:
-            ids = ble_http.scan(seconds)
-        except LinkError as exc:
-            note = str(exc)
-    else:
-        note = "Bluetooth support isn't part of this copy of NoDiCE"
+def find(known=(), nearby=()):
+    """The WiCANs among what ble_http.nearby() found, and those on Wi-Fi.
+    `known` are device ids seen before. Returns a list of WirelessAdapter."""
+    ids = sorted(filter(None, (ble_http.wican_id(name) for _address, name, _uuids in nearby)))
     out = [WirelessAdapter("ble", i) for i in ids]
     seen = set()
     for host in [f"wican_{i}.local" for i in dict.fromkeys([*ids, *known])] + [ACCESS_POINT]:
@@ -368,7 +364,7 @@ def find(known=(), seconds=5.0):
         if device_id is not None and device_id not in seen:
             seen.add(device_id)
             out.append(WirelessAdapter("wifi", device_id, host))
-    return out, note
+    return out
 
 
 class Wican:

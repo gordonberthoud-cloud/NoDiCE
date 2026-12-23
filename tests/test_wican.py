@@ -254,8 +254,21 @@ class ScriptTest(unittest.TestCase):
         ecu, rnd = self.ecu(), random.Random(3)
         w = PretendWican(ecu, wican.build_read_job())
         # Any frame but those that say what the bootloader and HELLO want.
-        w.on_reply = lambda d: "lose" if (d[0] < 0x70 or d[1] in (0x74, 0x76)) and rnd.random() < 0.004 else None
-        w.on_send = lambda d: "lose" if d[:2] in (b"\x7A\x34", b"\x7A\x36") and rnd.random() < 0.05 else None
+        # At most 4 of the script's 6 tries at a piece lose something: which frames the dice
+        # hit depends on timing, and now and then they'd hit all 6.
+        asked = {}
+
+        def lossy():
+            return not asked or max(asked.values()) <= 4
+
+        def on_send(d):
+            if d[:2] == b"\x7A\x34":                   # read this piece
+                tries = asked.get(d[2:6], 0) + 1
+                asked.clear(); asked[d[2:6]] = tries
+            return "lose" if d[:2] in (b"\x7A\x34", b"\x7A\x36") and lossy() and rnd.random() < 0.05 else None
+        w.on_send = on_send
+        w.on_reply = lambda d: "lose" if ((d[0] < 0x70 or d[1] in (0x74, 0x76)) and lossy()
+                                          and rnd.random() < 0.004) else None
         self.assertTrue(w.run(mode="read", regions=[[0x40000, 0x48000]], out="/sd/read"), w.log)
         self.assertEqual(w.sd["/sd/read.0"], SMALL_OLD[0x40000:0x48000])
         self.assertNotIn("(0 pieces", w.log[-1])

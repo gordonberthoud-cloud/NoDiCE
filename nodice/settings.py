@@ -16,7 +16,8 @@ DEFAULTS = {
     "link": "Wired",         # Connection: Wired | Wireless
     "device": "",
     "wireless": "",
-    "wireless_seen": [],     # the WiCANs found last time
+    "wireless_seen": [],     # the wireless adapters found last time
+    "elm_tests": {},         # {address: what elm_test.py found out about that Bluetooth adapter}
     "pins": "",
     "ecu": "",
     "platform": "",

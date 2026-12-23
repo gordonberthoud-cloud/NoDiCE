@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from nodice import ble_http as bh
-from nodice import operations, wican, wican_link
+from nodice import elm_link, operations, wican, wican_link
 from nodice.wican_link import LinkError, PasswordNeeded, Wican, WicanError, WifiLink, WirelessAdapter
 
 from tests.fastloader_sim import SimEcu, build_sim
@@ -138,10 +138,10 @@ class WicanTest(unittest.TestCase):
     def test_find(self):
         with mock.patch.object(wican_link, "ACCESS_POINT", self.server.host), \
                 mock.patch.object(bh, "available", lambda: True), \
-                mock.patch.object(bh, "scan", lambda s: [DEVICE_ID]), \
+                mock.patch.object(bh, "nearby", lambda s: [("AA:BB:CC:DD:EE:01", "WiC_" + DEVICE_ID, [])]), \
                 mock.patch.object(wican_link, "_wifi_id", lambda h, real=wican_link._wifi_id:
                                   real(h) if h == self.server.host else None):
-            found, note = wican_link.find()
+            found, note = elm_link.find()
         self.assertEqual([a.label for a in found], ["WiCAN Pro E349 (Bluetooth)", "WiCAN Pro E349 (Wi-Fi)"])
         self.assertEqual(note, "")
         for a in found:
@@ -152,8 +152,8 @@ class WicanTest(unittest.TestCase):
         def broken(_s):
             raise LinkError("Bluetooth is off")
         with mock.patch.object(wican_link, "ACCESS_POINT", self.server.host), \
-                mock.patch.object(bh, "available", lambda: True), mock.patch.object(bh, "scan", broken):
-            found, note = wican_link.find()
+                mock.patch.object(bh, "available", lambda: True), mock.patch.object(bh, "nearby", broken):
+            found, note = elm_link.find()
         self.assertEqual([a.kind for a in found], ["wifi"])
         self.assertIn("Bluetooth is off", note)
 

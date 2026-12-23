@@ -160,6 +160,7 @@ class SimEcu(CanChannel):
 
 class FakeConn:
     """Stands in for operations.D2Connection with a SimEcu on HS."""
+    device = None
 
     def __init__(self, ecu):
         self.can = ecu

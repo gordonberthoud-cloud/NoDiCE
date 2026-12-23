@@ -1,0 +1,195 @@
+"""The Flasher page with the gearbox computer (TCU) picked, in NoDiCE's own window."""
+
+import os
+import time
+import unittest
+from unittest import mock
+
+from nodice import elm_test
+from nodice.platforms import tcu_aw55 as tcu
+from tests.test_tcu import image
+from tests.test_ui_layout import RealWindow
+
+
+class TcuPage(RealWindow):
+    def setUp(self):
+        super().setUp()
+        a = self.app
+        a._show("connection"); a.platform_var.set("P1"); a._on_platform_change()
+        self.boxes = mock.Mock()
+        self.boxes.askokcancel.return_value = self.boxes.askyesno.return_value = True
+        self.boxes.askaction.return_value = True
+        for where in ("nodice.ui.tcu.messagebox", "nodice.ui.app.messagebox"):
+            p = mock.patch(where, self.boxes); p.start(); self.addCleanup(p.stop)
+        a.ecu_var.set("TCM 0x6E")
+
+        def back():
+            a._show("connection"); a.ecu_var.set(self.mod.ECU_PRESETS[0][0])
+            for e in (a.flash_fw, a.read_out):
+                e.delete(0, "end")
+            a.loader_var.set(a.LOADERS[0]); a._on_loader()
+        self.addCleanup(back)
+
+    def pick(self, data, name="tcu.bin"):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        self.app.flash_fw.delete(0, "end"); self.app.flash_fw.insert(0, path)
+        self.app._update_flash_file_info()
+        return path
+
+    def warnings(self):
+        return [c.args[0] for c in self.boxes.showwarning.call_args_list]
+
+    # -- popups ------------------------------------------------------------------
+    def test_popup_each_time_the_page_is_opened_with_the_tcu(self):
+        a = self.app
+        a._show("flasher"); self.pump()
+        self.assertEqual(self.warnings(), ["TCU: untested ever before"])
+        text = self.boxes.showwarning.call_args.kwargs["message"]
+        self.assertIn("UNTESTED", text); self.assertIn("Saab", text)
+        a._show("flasher"); self.pump()                    # already on it
+        self.assertEqual(len(self.warnings()), 1)
+        a._show("logger"); a._show("flasher"); self.pump()
+        self.assertEqual(len(self.warnings()), 2)
+
+    def test_no_popup_for_the_engine_ecu(self):
+        self.app.ecu_var.set(self.mod.ECU_PRESETS[0][0])
+        self.app._show("flasher"); self.pump()
+        self.assertEqual(self.warnings(), [])
+
+    # -- what the page offers -------------------------------------------------------
+    def test_only_tcu_choices(self):
+        a = self.app
+        a.loader_var.set(a.LOADERS[1]); a._on_loader()
+        a._show("flasher"); self.pump()
+        self.assertFalse(a._fast_loader())
+        for w in (a._loader_row, a._fast_note, a._boot_box, a._compare_btn):
+            self.assertFalse(w.winfo_manager())
+        self.assertEqual(a.read_area_om.cget("values")[0], "Whole TCU flash (512 KB file)")
+        self.assertEqual(len(a._flash_start_om.cget("values")), 1)
+        self.assertEqual(a._flash_btn.cget("text"), "Flash TCU (writes)")
+        a.ecu_var.set(self.mod.ECU_PRESETS[0][0])
+        self.assertTrue(a._loader_row.winfo_manager()); self.assertTrue(a._compare_btn.winfo_manager())
+        self.assertEqual(a._read_area(), "whole")
+        self.assertEqual(a._flash_btn.cget("text"), "Flash ECU (writes)")
+
+    def test_file_info(self):
+        info = lambda: self.app._flash_info.cget("text")
+        good = image()
+        self.pick(good); self.assertIn("matches the Saab method", info())
+        self.pick(good[:0x7FFF0] + bytes(16)); self.assertIn("doesn't match the Saab method", info())
+        self.pick(good[:1000]); self.assertIn("512 KB", info())
+
+    # -- flash -------------------------------------------------------------------------
+    def flash(self, data, choice=None):
+        """Press Flash; returns the (path's bytes, kwargs) flash_firmware got, or None."""
+        self.pick(data)
+        self.boxes.askchoice.return_value = choice
+        got = []
+
+        def fake(device, ecu, path, **kw):
+            with open(path, "rb") as fh:
+                got.append((ecu, fh.read(), kw))
+            return {"bytes": 0x78000}
+
+        def run(work, **kw):
+            work(); return True
+        with mock.patch.object(self.mod.operations, "flash_firmware", fake), \
+                mock.patch.object(self.app, "_run", run), \
+                mock.patch.object(self.app, "_battery_ok_to_start", return_value=True):
+            self.app._on_flash()
+        return got[0] if got else None
+
+    def test_flash_asks_untested_first_and_a_no_stops_it(self):
+        self.boxes.askaction.return_value = False
+        self.assertIsNone(self.flash(image()))
+        self.assertEqual(self.boxes.askaction.call_args.args[0], "TCU: untested ever before")
+        self.assertIn("Saab", self.boxes.askaction.call_args.kwargs["message"])
+        self.assertFalse(self.boxes.askyesno.called)
+
+    def test_good_file_flashes_as_it_is(self):
+        data = image()
+        ecu, sent, kw = self.flash(data)
+        self.assertEqual((ecu, sent, kw["platform"]), (0x6E, data, "P1"))
+        self.assertFalse(self.boxes.askchoice.called)
+        self.assertIn("Never confirmed for Volvo", self.boxes.askyesno.call_args.kwargs["message"])
+
+    def test_wrong_checksum_is_your_choice(self):
+        bad = image()[:0x7FFF4] + b"\x12\x34\x56\x78" + image()[0x7FFF8:]
+        self.assertIsNone(self.flash(bad, None))
+        self.assertEqual(self.flash(bad, False)[1], bad)
+        sent = self.flash(bad, True)[1]
+        self.assertTrue(tcu.checksum(sent).ok)
+        self.assertEqual(sent[0x8000:], tcu.corrected(bad)[0x8000:])
+        with open(self.app.flash_fw.get(), "rb") as fh:
+            self.assertEqual(fh.read(), bad, "the user's file must not change")
+
+    def test_wrong_files_and_other_cars_are_refused(self):
+        self.assertIsNone(self.flash(image() * 4))
+        self.assertIn("Can't flash this file", self.warnings())
+        self.app.platform_var.set("P2")
+        self.assertIsNone(self.flash(image()))
+        self.assertEqual(self.boxes.showinfo.call_args.args[0], "Not for this car")
+        self.app.platform_var.set("P1")
+
+    # -- read ----------------------------------------------------------------------------
+    def test_read_goes_to_the_tcu_reader(self):
+        a, data = self.app, image()
+        out = os.path.join(self.dir, "read.bin")
+        a.read_out.insert(0, out)
+
+        def fake(device, regions, path, image_size, **kw):
+            with open(path, "wb") as fh:
+                fh.write(data)
+            return {"bytes": len(data), "path": path, "complete": True}
+
+        def run(work, **kw):
+            work(); return True
+        with mock.patch.object(self.mod.operations, "read_tcu", side_effect=fake) as read, \
+                mock.patch.object(a, "_run", run), mock.patch.object(a, "_battery_ok_to_start", return_value=True):
+            a._on_read(); self.pump()
+        self.assertEqual(read.call_args.args[1:4], ([(0, 0x80000)], out, 0x80000))
+        self.assertIn("hours", self.boxes.askokcancel.call_args.kwargs["message"])
+        time.sleep(0.2); self.pump()
+        self.assertIn("matches the Saab method", a.flasher_log.get("1.0", "end"))
+
+    # -- ELM327-type adapters ------------------------------------------------------------
+    def test_an_adapter_that_passed_everything_still_cant_flash_it(self):
+        """The adapter test measures what the engine ECU's fast loader needs, nothing of the TCU's bootloader."""
+        a, picked = self.app, mock.Mock(title="Pretend ELM")
+        a.read_out.insert(0, os.path.join(self.dir, "read.bin"))
+        for level, reads in (("log", False), ("read", True), ("flash", True)):
+            with self.subTest(level), mock.patch.object(a, "selected_elm", lambda: picked), \
+                    mock.patch.object(a, "_elm_result", lambda _a: {"version": elm_test.VERSION, "level": level}), \
+                    mock.patch("nodice.ui.elm_ui.messagebox", mock.Mock()) as said, \
+                    mock.patch.object(a, "_tcu_read") as read:
+                for loader in a.LOADERS:
+                    a.loader_var.set(loader)
+                    self.assertIsNone(self.flash(image()))
+                    self.assertTrue(said.showinfo.called); said.reset_mock()
+                a._on_read()
+                self.assertEqual(read.called, reads)
+
+    # -- Logger and Wireless ---------------------------------------------------------------
+    def test_logger_channels(self):
+        a, old = self.app, self.app.params
+        try:
+            a.params = []; a._tcu_add()
+            self.assertEqual(len(a.params), len(tcu.CHANNELS))
+            a._tcu_add(); self.assertEqual(len(a.params), len(tcu.CHANNELS))
+            self.assertIsNone(a._param_problem())
+            from nodice.logging_params import LogParameter
+            a.params.append(LogParameter(name="rpm", addr=0x7FB1C4))
+            self.assertIn("on their own", a._param_problem())
+            self.assertIn("Transmission (TCU) channels, automatics", [e[0] for e in a._add_btn.menu_entries if e])
+            a.platform_var.set("P2"); a._on_platform_change()
+            self.assertNotIn("Transmission (TCU) channels, automatics",
+                             [e[0] for e in a._add_btn.menu_entries if e])
+        finally:
+            a.platform_var.set("P1"); a._on_platform_change()
+            a.params = old; a._refill_tree()
+
+
+if __name__ == "__main__":
+    unittest.main()

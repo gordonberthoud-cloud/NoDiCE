@@ -75,6 +75,7 @@ class WicanLibrary:
     `client` (a Wican that is connected already) that connection is used and
     left open at the end."""
 
+    NAME = "The WiCAN"
     ANSWER_S = 10.0
     RENEW_S = 3600.0             # well within wican_link.AWAKE_S
 
@@ -266,7 +267,7 @@ class WicanChannel:
     def use_pins(self, pins):
         if self._pins is not None:
             if pins != self._pins:
-                raise J2534Error("The WiCAN can't change a channel's pins", code=0x13)
+                raise J2534Error(f"{self._lib.NAME} can't change a channel's pins", code=0x13)
             return
         if pins == PINS_ENGINE:
             self.channel_id = self._lib._engine_bus(self, self._flags, self.baudrate)
@@ -289,7 +290,7 @@ class WicanChannel:
             if key == c.J1962_PINS:
                 self.use_pins(value)
             elif key == c.DATA_RATE and value != self.baudrate:
-                raise J2534Error("The WiCAN can't change a channel's speed", code=0x19)
+                raise J2534Error(f"{self._lib.NAME} can't change a channel's speed", code=0x19)
             self._config[key] = value
 
     def get_config(self, parameter):
@@ -297,7 +298,7 @@ class WicanChannel:
             return self._pins
         if parameter in self._config:
             return self._config[parameter]
-        raise J2534Error("The WiCAN doesn't tell this", code=0x01)
+        raise J2534Error(f"{self._lib.NAME} doesn't tell this", code=0x01)
 
     def start_pass_filter(self, mask, pattern):
         self._ready()
@@ -336,7 +337,7 @@ class WicanChannel:
             left = max(0.0, end - time.monotonic())
             if self._chip is not None:
                 if not self._heard:
-                    self._chip.listen()
+                    self._chip.listen(self)
                 left = min(left, self.SLICE_S)       # it may stop printing: then it's told again
             with self._news:
                 self._news.wait_for(lambda: self._heard or self._lib._lost, left)
@@ -391,6 +392,7 @@ class BodyBus:
     prints what it hears for a moment; `ATMA` prints everything until the next
     character. Words that write to the chip's own memory are never used."""
 
+    NAME = "The WiCAN's second CAN chip"
     SLOT = "B"                    # the chip's user slot for this bus
     TRANSCEIVER = "MS_CAN"
     DIVISORS = {500000: 1, 250000: 2, 125000: 4}
@@ -478,11 +480,13 @@ class BodyBus:
             digits = 3 if len(text) % 2 else 8       # an 11-bit id is three digits, a 29-bit one eight
             if digits <= len(text) <= digits + 16 and self._channel is not None:
                 self._frames += 1
-                self._channel.heard(int(text[:digits], 16), bytes.fromhex(text[digits:]),
-                                    time.perf_counter_ns() // 1000 & 0xFFFFFFFF)
+                self._frame(int(text[:digits], 16), bytes.fromhex(text[digits:]))
                 self._news.notify_all()
             return
         self._words.append(text)
+
+    def _frame(self, can_id, data):
+        self._channel.heard(can_id, data, time.perf_counter_ns() // 1000 & 0xFFFFFFFF)
 
     def _gone(self, why="the connection dropped"):
         with self._news:
@@ -499,7 +503,7 @@ class BodyBus:
         with self._news:
             ok = self._news.wait_for(lambda: self._lost or ready(), seconds)
         if self._lost:
-            raise J2534Error(f"Lost the WiCAN's second CAN chip: {self._lost}")
+            raise J2534Error(f"Lost {self.NAME[0].lower() + self.NAME[1:]}: {self._lost}")
         return ok
 
     def _quiet(self):
@@ -510,7 +514,7 @@ class BodyBus:
         self._type(" ")
         if not self._wait(lambda: self._done, self.WORD_S):
             self._done = True                        # it may have missed the command
-            raise J2534Error("The WiCAN's second CAN chip doesn't answer. Is another app using it?")
+            raise J2534Error(f"{self.NAME} doesn't answer. Is another app using it?")
 
     def _start(self, text, hearing=False):
         self._quiet()
@@ -524,9 +528,9 @@ class BodyBus:
         self._start(word)
         if not self._wait(lambda: self._done, self.WORD_S):
             self._quiet()
-            raise J2534Error(f"The WiCAN's second CAN chip doesn't answer ({word})")
+            raise J2534Error(f"{self.NAME} doesn't answer ({word})")
         if "OK" not in self._words:
-            raise J2534Error(f"The WiCAN's second CAN chip refused {word}: {' '.join(self._words) or 'no answer'}")
+            raise J2534Error(f"{self.NAME} refused {word}: {' '.join(self._words) or 'no answer'}")
 
     # -- the bus ------------------------------------------------------------------------
     def send(self, can_id, data, wide):
@@ -555,7 +559,7 @@ class BodyBus:
                              code=0x09)
         raise J2534Error(f"The WiCAN couldn't send on pins 3 + 11: {said or 'no answer'}")
 
-    def listen(self):
+    def listen(self, _channel):
         """Print every frame from now on, unless it's still printing answers."""
         with self.lock:
             if self._done:

@@ -120,6 +120,45 @@ class LiveRead(unittest.TestCase):
         self.assertTrue(any("wheel_speeds" in e for e in out["errors"]))
 
 
+class Sweep(unittest.TestCase):
+    def _patch(self, channel):
+        self._orig = operations.D2Connection
+        operations.D2Connection = lambda *a, **k: _FakeD2Connection(channel)
+        self.addCleanup(lambda: setattr(operations, "D2Connection", self._orig))
+
+    def test_sweep_reports_answered_and_empty(self):
+        # Two ids answer, the rest of the small range time out.
+        chan = _FakeChannel({
+            0x0002: bytes([13]),
+            0x0006: bytes([0, 64, 0, 64, 0, 64, 0, 64]),
+        })
+        self._patch(chan)
+        out = operations.sweep_haldex_ids(None, None, ids=[0x00, 0x02, 0x06, 0x07])
+        answered = {lid: raw for lid, raw, _known in out["found"]}
+        self.assertEqual(set(answered), {0x02, 0x06})
+        self.assertEqual(answered[0x02], bytes([13]))
+        self.assertIn(0x00, out["empty"])
+        self.assertIn(0x07, out["empty"])
+        self.assertEqual(out["tried"], 4)
+
+    def test_sweep_annotates_known_ids_only(self):
+        chan = _FakeChannel({0x0002: bytes([13]), 0x0003: bytes([1, 2])})
+        self._patch(chan)
+        out = operations.sweep_haldex_ids(None, None, ids=[0x02, 0x03])
+        known = {lid: lbl for lid, _raw, lbl in out["found"]}
+        self.assertIsNotNone(known[0x0002])          # 0x02 has a proven meaning
+        self.assertIsNone(known[0x0003])             # 0x03 is live but unconfirmed
+
+    def test_sweep_default_range_is_read_only_and_bounded(self):
+        # No table -> nothing answers; the default range is probed and all empty.
+        chan = _FakeChannel({})
+        self._patch(chan)
+        out = operations.sweep_haldex_ids(None, None)
+        self.assertEqual(out["found"], [])
+        self.assertEqual(out["tried"], len(haldex_live.SWEEP_IDS))
+        self.assertEqual(len(out["empty"]), len(haldex_live.SWEEP_IDS))
+
+
 class Software(unittest.TestCase):
     def test_read_module_software_decodes_part_numbers(self):
         chan = _FakeChannel({"sw": bytes([0x30, 0x64, 0x17, 0x55])})

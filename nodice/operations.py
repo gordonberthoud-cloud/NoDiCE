@@ -25,7 +25,7 @@ import time
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
 from . import checksums, j2534, obd
-from .platforms import p1, generic, registry
+from .platforms import p1, generic, registry, tcu_aw55
 from .protocols import d2, isotp
 from .protocols import uds as uds_proto
 from .protocols import kwp as kwp_proto
@@ -765,7 +765,7 @@ def parse_volvo_dtcs(raw, prefix="ECM"):
 
 
 # D2 code prefix shown per module address, the way VIDA labels them.
-_DTC_PREFIX = {0x7A: "ECM", 0x1A: "DEM", 0x50: "CEM", 0x58: "SRS", 0x29: "CCM", 0x51: "DIM"}
+_DTC_PREFIX = {0x7A: "ECM", 0x6E: "TCM", 0x1A: "DEM", 0x50: "CEM", 0x58: "SRS", 0x29: "CCM", 0x51: "DIM"}
 
 
 def read_module_dtcs(device, pins, module, on_status=None):
@@ -853,6 +853,39 @@ def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
                 continue
             readings.extend(lr.parse(payload))
     return {"readings": readings, "errors": errors}
+
+
+def sweep_haldex_ids(device, pins=p1.PINS_DEFAULT, ids=None, on_status=None):
+    """Discover which A6 read-data-by-local-identifier records the DEM answers.
+
+    Read-only: for each local id it sends A6 00 <id> 01 and records whether the
+    DEM replied and the raw payload -- nothing is ever written to the DEM. The
+    P1 record layout differs from the P2 image we analysed, so this makes NO
+    assumption about meaning; it just finds the live ids so their scaling can be
+    worked out against a known driving state. Returns
+    {found: [(id, raw_bytes, known_label_or_None)], empty: [ids], tried: n,
+    errors: [str]}. NEVER TESTED on a car."""
+    from .platforms import haldex_live
+    on_status = on_status or (lambda m: None)
+    if ids is None:
+        ids = haldex_live.SWEEP_IDS
+    found, empty, errors = [], [], []
+    with D2Connection(device, pins) as conn:
+        for local_id in ids:
+            on_status(f"Probing Haldex record A6 00 {local_id:02X}...")
+            request_id, params = haldex_live.live_request(local_id)
+            try:
+                payload = d2.request.process(conn.can, haldex_live.DEM, request_id, params,
+                                             timeout_ms=600, trim=True)
+            except Exception as exc:  # noqa: BLE001 - a no-answer id is expected, not fatal
+                msg = str(exc)
+                if "timeout" in msg.lower():
+                    empty.append(local_id)
+                else:
+                    errors.append(f"A6 00 {local_id:02X}: {msg}")
+                continue
+            found.append((local_id, bytes(payload), haldex_live.KNOWN_IDS.get(local_id)))
+    return {"found": found, "empty": empty, "tried": len(ids), "errors": errors}
 
 
 def _no_answer(label, bus, device=None):
@@ -1501,16 +1534,73 @@ class HaldexLoggerSession(LoggerSession):
         return values
 
 
-def _is_haldex_params(parameters):
-    """True when every enabled parameter is a passive-CAN (Haldex) channel."""
+class TcuLoggerSession(LoggerSession):
+    """Live values of the automatic gearbox computer (TCM 0x6E), read-only: asks
+    for each value with A5 <id> 01. See platforms/tcu_aw55.py. NEVER TESTED."""
+
+    SLOW_S = 1.0          # how often to ask for slow values (fluid temperature)
+
+    def __init__(self, device, parameters, pins=p1.PINS_DEFAULT, on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._say = on_status or (lambda m: None)
+        self._replies = {}    # A5 id -> its last reply
+        self._asked = {}      # A5 id -> when
+        self._last_raw = {}   # parameter name -> last known raw number
+
+    @staticmethod
+    def _ask(can, local_id):
+        request_id, params = tcu_aw55.live_request(local_id)
+        return d2.request.process(can, tcu_aw55.TCM, request_id, params, timeout_ms=500, trim=True)
+
+    def _register(self, can):
+        """Nothing to register; find out which values this TCU answers, so one
+        it doesn't know can't end the whole log."""
+        known = [p for p in self.parameters if p.name in tcu_aw55.BY_NAME]
+        missing, why = set(), None
+        self._replies.clear(); self._asked.clear()
+        for local_id in dict.fromkeys(i for p in known for i in tcu_aw55.BY_NAME[p.name].ids):
+            try:
+                self._replies[local_id] = self._ask(can, local_id)
+            except (RuntimeError, d2.errors.D2Error) as exc:
+                missing.add(local_id); why = exc
+        kept = [p for p in known if not missing.intersection(tcu_aw55.BY_NAME[p.name].ids)]
+        if not kept:
+            raise RuntimeError("The gearbox computer (TCM) didn't answer any of these values. Is this an automatic, "
+                               f"with the ignition on? (Last error: {why})")
+        dropped = [p.name for p in self.parameters if p not in kept]
+        if dropped:
+            self._say("This TCU doesn't have: " + ", ".join(dropped) + ". Logging the rest.")
+        self.parameters = kept
+
+    def _poll(self, can):
+        now = time.monotonic()
+        for local_id in dict.fromkeys(i for p in self.parameters for i in tcu_aw55.BY_NAME[p.name].ids):
+            if local_id in tcu_aw55.SLOW_IDS and now - self._asked.get(local_id, -1e9) < self.SLOW_S:
+                continue
+            self._replies[local_id] = self._ask(can, local_id)
+            self._asked[local_id] = now
+        values = []
+        for p in self.parameters:
+            channel = tcu_aw55.BY_NAME[p.name]
+            raw = channel.extract(*(self._replies[i] for i in channel.ids))
+            if raw is not None:
+                self._last_raw[p.name] = raw
+            values.append(self._last_raw.get(p.name, 0))
+        return values
+
+
+def _all_of_kind(parameters, kind):
+    """True when every enabled parameter is of this kind ("can" = Haldex, "tcu")."""
     enabled = [p for p in parameters if p.enabled]
-    return bool(enabled) and all(getattr(p, "kind", "mem") == "can" for p in enabled)
+    return bool(enabled) and all(getattr(p, "kind", "mem") == kind for p in enabled)
 
 
 def logger_session(device, parameters, pins, platform=None, on_status=None):
     """The right Logger session for the selected platform."""
-    if _is_haldex_params(parameters):
+    if _all_of_kind(parameters, "can"):
         return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if _all_of_kind(parameters, "tcu"):
+        return TcuLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
@@ -1664,6 +1754,9 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     On a UDS/KWP platform (`platform` set to a non-D2 one) the read instead
     uses the standard upload service -- NEVER TESTED on a car.
     """
+    if ecu_addr == tcu_aw55.TCM:             # read while it runs, never through a bootloader
+        return read_tcu(device, regions, out_path, image_size, pins=pins, on_status=on_status,
+                        on_progress=on_progress, should_stop=should_stop, platform=platform)["bytes"]
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
@@ -1738,6 +1831,118 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     return len(image)
 
 
+TCU_READ_TRIES = 3
+TCU_BLOCKS = (64, 16, 5)      # bigger reads to try; the old tool only ever read 1 byte at a time
+
+
+def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES):
+    """`size` bytes at `addr` from the running TCU (A7)."""
+    params = [(addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, 1, size]
+    for attempt in range(1, tries + 1):
+        # The reply doesn't say its address: never take a late one for this one.
+        can.clear_rx()
+        try:
+            data = d2.request.process(can, tcu_aw55.TCM, [0xA7], params, trim=size > 1)
+            if len(data) < size or (size > 1 and len(data) != size):
+                raise RuntimeError(f"it sent {len(data)} of {size} bytes")
+            return data[:size]
+        except (RuntimeError, d2.errors.D2Error) as exc:
+            if attempt == tries:
+                raise RuntimeError(f"The TCU didn't give the bytes at 0x{addr:X}: {exc}") from exc
+            time.sleep(0.3)
+
+
+def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status):
+    """[lo, hi) from the running TCU, added to the empty bytearray `data` as it
+    comes in. Starts with single bytes, like the old tool; reads bigger pieces
+    once one came back identical to its single bytes."""
+    piece = None                              # None = not decided yet
+    while lo + len(data) < hi and not should_stop():
+        at = lo + len(data)
+        if piece is not None:
+            got = _tcu_read_bytes(can, at, min(piece, hi - at))
+        else:
+            n = min(TCU_BLOCKS[0], hi - at)
+            got = bytearray()
+            while len(got) < n and not should_stop():
+                got += _tcu_read_bytes(can, at + len(got), 1)
+            if len(got) == TCU_BLOCKS[0] and len(set(got[:TCU_BLOCKS[-1]])) > 1:   # all-equal bytes prove nothing
+                piece = 1
+                for size in TCU_BLOCKS:
+                    try:
+                        if _tcu_read_bytes(can, at, size, tries=1) == bytes(got[:size]):
+                            piece = size
+                            break
+                    except RuntimeError:
+                        time.sleep(0.3)
+                on_status(f"The TCU gives {piece} byte(s) at a time.")
+        data += got
+        on_progress(len(got))
+
+
+def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
+             on_status=None, on_progress=None, should_stop=None, platform=None):
+    """Read the AW55 gearbox computer's memory to a file. Read-only: the TCU
+    keeps running, no bootloader and no sleeping buses. NEVER TESTED.
+
+    A read that is stopped or fails keeps what it got (it can take hours), under
+    a name that says so. Returns {"bytes" read, "path", "complete"}."""
+    on_progress = on_progress or (lambda n: None)
+    should_stop = should_stop or (lambda: False)
+    _tcu_platform_ok(platform)
+    if any(not 0 <= lo < hi <= 0x1000000 for lo, hi in regions):
+        raise ValueError("The TCU can only be read inside 0x0-0xFFFFFF.")
+    rec = _new_recorder("Read", max_frames=READ_LOG_FRAMES)
+    on_status = noting(rec, on_status or (lambda m: None))
+    wanted, parts = sum(hi - lo for lo, hi in regions), []
+
+    def save():
+        got = sum(len(d) for _, d in parts)
+        path = out_path
+        if got < wanted:
+            stem, ext = os.path.splitext(out_path)
+            path = f"{stem}_INCOMPLETE{ext}"
+        if image_size:
+            image = bytearray(b"\xFF" * image_size)
+            for lo, d in parts:
+                image[lo:lo + len(d)] = d
+        else:
+            image = b"".join(d for _, d in parts)
+        with open(path, "wb") as fh:
+            fh.write(image)
+        on_status(f"Saved 0x{got:X} bytes to {path}"
+                  + ("" if got == wanted else f" (NOT a complete file: 0x{wanted:X} were asked for)"))
+        return {"bytes": got, "path": path, "complete": got == wanted}
+
+    try:
+        try:
+            with D2Connection(device, pins, recorder=rec) as conn:
+                for lo, hi in regions:
+                    if should_stop():
+                        break
+                    on_status(f"Reading 0x{hi - lo:X} bytes from 0x{lo:X} of the TCU")
+                    parts.append((lo, bytearray()))
+                    _tcu_read_region(conn.can, lo, hi, parts[-1][1], on_progress, should_stop, on_status)
+        except Exception:
+            if any(d for _, d in parts):
+                save()                          # then say what went wrong
+            raise
+        return save()
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
+
+
+def _tcu_platform_ok(platform):
+    """AW55 work is only for the P1 cars that speak D2; the later ones' TCU is another one."""
+    if platform is not None and not registry.has_cap(platform, "tcu"):
+        raise ValueError(f"NoDiCE only knows the P1 AW55 gearbox computer, not the one in {registry.label(platform)}.")
+
+
 # ---------------------------------------------------------------------------
 # Flash (writes!) -- with auto-backup first
 # ---------------------------------------------------------------------------
@@ -1774,6 +1979,13 @@ def _generic_plan(firmware_path, base_address, start=None):
     raise ValueError(f"The file has no data at 0x{start:X}.")
 
 
+def _tcu_plan(firmware_path, base_address, start=None, sbl=None):
+    """Blocks to write to the AW55 TCU (never its boot area), or ValueError."""
+    if sbl is not None and sbl.call == p1.ME9_SBL_ADDRESS:
+        raise ValueError("The bootloader under Advanced is the engine ECU's. Clear it to flash the TCU.")
+    return tcu_aw55.flash_chunks(load_firmware(firmware_path, base_address=base_address), base_address, start)
+
+
 def start_choices(ecu_addr, sbl_path=None):
     """(label, address) presets for the Flash start-address dropdown.
 
@@ -1781,6 +1993,8 @@ def start_choices(ecu_addr, sbl_path=None):
     code). For any other bootloader the file decides (address None).
     Custom (a typed address) is always offered by the UI on top of these.
     """
+    if ecu_addr == tcu_aw55.TCM:
+        return [("0x008000 - whole program and maps (boot area left alone)", None)]
     try:
         sbl_path = resolve_sbl(ecu_addr, sbl_path)
         sbl = load_firmware(sbl_path) if sbl_path else None
@@ -1816,7 +2030,9 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)
-    if me9:
+    if ecu_addr == tcu_aw55.TCM:
+        chunks = _tcu_plan(firmware_path, base_address, start, sbl)
+    elif me9:
         chunks = _me9_plan(firmware_path, base_address, start)
     else:
         chunks = _generic_plan(firmware_path, base_address, start)
@@ -1860,6 +2076,10 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
+    if ecu_addr == tcu_aw55.TCM:
+        _tcu_platform_ok(platform)
+        if out_backup_path:
+            raise ValueError("Read the TCU first instead: its flash can't make a backup.")
 
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
@@ -1879,7 +2099,9 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)
     erase_at = d2.bootloader.ME9_ERASE_ALL if start is None else start
-    if me9:
+    if ecu_addr == tcu_aw55.TCM:
+        chunks = _tcu_plan(firmware_path, base_address, start, sbl)
+    elif me9:
         chunks = _me9_plan(firmware_path, base_address, start)  # checks before touching the car
     else:
         chunks = _generic_plan(firmware_path, base_address, start)

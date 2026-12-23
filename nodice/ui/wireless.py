@@ -9,6 +9,8 @@ Whatever works with a wired adapter works through a WiCAN Pro too (Gordon,
   the J2534 adapter (wican_j2534.py): a WirelessAdapter stands in for the
   wired device. New features get this for free.
 
+Other Bluetooth adapters (ELM327 type) are in the same list: see elm_ui.py.
+
 A mixin for NoDiceApp.
 """
 
@@ -17,16 +19,17 @@ import threading
 
 import customtkinter as ctk
 
-from .. import checksums, fast_ops, vbatt, wican, wican_j2534, wican_link, wican_log
+from .. import checksums, elm_link, elm_test, fast_ops, vbatt, wican, wican_j2534, wican_link, wican_log
 from ..platforms import p1
 from ..platforms import registry as platforms
 from . import dialogs as messagebox
+from .elm_ui import ElmMixin
 
 WIRED, WIRELESS = "Wired", "Wireless"
 FLASH, COMPARE = "flash", "compare"
 
 
-class WirelessMixin:
+class WirelessMixin(ElmMixin):
 
     # -- which connection? ----------------------------------------------------
     @property
@@ -36,12 +39,12 @@ class WirelessMixin:
     def selected_wireless(self):
         for a in self.wireless:
             if a.label == self.wireless_var.get():
-                return a
+                return self._elm_with_result(a) if isinstance(a, elm_link.ElmAdapter) else a
         return None
 
     def wican_does_it(self):
         """Is this the ECU that the WiCAN reads, flashes and logs by itself?"""
-        return (self.wireless_on and self.selected_platform() == platforms.DEFAULT
+        return (self.wireless_on and self.selected_elm() is None and self.selected_platform() == platforms.DEFAULT
                 and self.selected_ecu() == wican.ECU_ADDR and self.selected_baud() == p1.BAUDRATE
                 and self.selected_pins() in (p1.PINS_DEFAULT, p1.PINS_6_14))
 
@@ -50,8 +53,8 @@ class WirelessMixin:
         return None if self.selected_pins() == p1.PINS_3_11 else str(self.selected_baud() // 1000)
 
     def _load_wireless(self):
-        """The WiCANs seen before, so one can be picked without searching."""
-        saved = [wican_link.WirelessAdapter.from_saved(d) for d in self.settings.get("wireless_seen")]
+        """The adapters seen before, so one can be picked without searching."""
+        saved = [elm_link.from_saved(d) for d in self.settings.get("wireless_seen")]
         self.wireless = [a for a in saved if a is not None]
 
     def _on_link_change(self, _value=None):
@@ -66,14 +69,27 @@ class WirelessMixin:
     def _apply_link(self):
         """Show what fits the picked connection, on both pages."""
         on = self.wireless_on
-        self._dev_label.configure(text="WiCAN" if on else "Adapter")
         for show, w in ((not on, self._dev_om), (on, self._wl_om)):
             w.grid() if show else w.grid_remove()
         self._refresh_btn.configure(text="Search" if on else "Refresh",
                                     command=self._find_wireless if on else self._refresh_devices)
         self._show_wireless_list()
+        self._on_wireless_pick()
+
+    def _on_wireless_pick(self):
+        """Another adapter: the pages follow what it can do."""
+        self._show_elm_result()
         self._on_loader()
         self._on_device_for_vbatt()
+
+    def _wireless_note(self):
+        """The Flasher page's line about flashing through the picked adapter."""
+        adapter = self.selected_elm()
+        if adapter is None:
+            return ("Wireless: the WiCAN keeps the file on its memory card and flashes by itself, so a dropped "
+                    "connection doesn't matter. Never tried on a real ECU yet: read first, then flash a spare one.")
+        note = f"{adapter.title}: {elm_test.describe(self._elm_result(adapter))}"
+        return note + (" It can't flash the TCU, whatever its test says." if self.tcu_picked() else "")
 
     def _show_wireless_list(self):
         labels = self.settings.sort_labels("wireless", [a.label for a in self.wireless])
@@ -88,12 +104,12 @@ class WirelessMixin:
             return
         self._wl_searching = True
         self._refresh_btn.configure(state="disabled", text="Searching…")
-        self._status("Looking for a WiCAN Pro over Bluetooth and Wi-Fi...")
-        known = [a.device_id for a in self.wireless if a.device_id]
+        self._status("Looking for adapters over Bluetooth and Wi-Fi...")
+        known = [a.device_id for a in self.wireless if getattr(a, "device_id", None)]
 
         def work():
             try:
-                self._post("wireless_found", wican_link.find(known))
+                self._post("wireless_found", elm_link.find(known))
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 self._post("wireless_found", ([], str(exc)))
         threading.Thread(target=work, daemon=True).start()
@@ -107,10 +123,14 @@ class WirelessMixin:
             self._remember("wireless_seen", [a.saved() for a in adapters])
             self._status(f"Found {len(adapters)} wireless connection(s).")
         else:
-            self._status("No WiCAN Pro found.")
-            self._log(self.conn_log, "No WiCAN Pro found. Is it plugged in and powered? For Bluetooth, switch it "
-                                     "on in the WiCAN's own settings and pair it once in Windows' Bluetooth "
-                                     "settings. For Wi-Fi, connect this PC to the WiCAN's network.")
+            self._status("No wireless adapter found.")
+            self._log(self.conn_log, "No wireless adapter found. Is it plugged into the car, and is Bluetooth on "
+                                     "in Windows? If a phone is connected to the adapter, disconnect it there: most "
+                                     "of them only take one connection.")
+            self._log(self.conn_log, "  Older adapters without Bluetooth Low Energy have to be paired once in "
+                                     "Windows' Bluetooth settings.")
+            self._log(self.conn_log, "  WiCAN Pro: switch Bluetooth on in its own settings and pair it once in "
+                                     "Windows. For Wi-Fi, connect this PC to the WiCAN's network.")
         if note:
             self._log(self.conn_log, f"  ({note})")
         self._apply_link()
@@ -185,8 +205,14 @@ class WirelessMixin:
                                   battery_for=kind if kind in ("read", "flash") else None)
 
     def _wireless_check(self, then, log):
-        """See that the WiCAN is ready for something that keeps it open (the
+        """See that the adapter is ready for something that keeps it open (the
         Logger, the CAN bus page), then call then() on the UI thread."""
+        if self.selected_elm() is not None:
+            if self._elm_allows("log"):
+                self._count_use()
+                then()
+            return
+
         def work(client):
             self._not_busy(client)
             self._post("wireless_ask", ("go", None, then))
@@ -225,6 +251,9 @@ class WirelessMixin:
 
     def _wireless_detect(self):
         """Connection page: open it and say what it is and whether it's ready."""
+        if self.selected_elm() is not None:
+            self._elm_detect(); return
+
         def out(text):
             self._post("log", ("conn", text))
 
@@ -319,7 +348,8 @@ class WirelessMixin:
         "\n\nNobody has flashed a real ECU through a WiCAN yet, so have your wired adapter at hand. Proceed?")
 
     STAY_CLOSE_TEXT = (
-        "\n\nThis one runs from this PC, through the WiCAN: keep the PC on and close to it until it's finished.")
+        "\n\nThis one runs from this PC, over the wireless connection: keep the PC on and close to the adapter "
+        "until it's finished.")
 
     def _wireless_stock_flash(self, plan, fixed=()):
         """Flash with Volvo's loader. `plan` is operations.flash_plan()'s, checked,

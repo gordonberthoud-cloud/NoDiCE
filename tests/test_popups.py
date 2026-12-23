@@ -59,6 +59,7 @@ class Popups(layout.RealWindow):
                 a, mode=vbatt_dialog.PRESTART, volts=11.4).show_modal(),
             "ErrorLogDialog": a._on_error_log,
             "CanLogDialog": a._on_can_logs,
+            "AdaptersDialog": a._on_adapters,
             "AxisRangeDialog": lambda: liveplot.AxisRangeDialog(
                 a, "Plot 1: Y1 range", (0, 7000), True, lambda _r: None),
         }

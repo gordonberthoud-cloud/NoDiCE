@@ -64,6 +64,16 @@ class EngineBus(Base):
         self.assertEqual((info["firmware"], info["api"]), ("6.0.0", "04.04"))
         self.assertEqual(self.server.sessions[-1].channels, {})
 
+    def test_haldex_scan_only_asks(self):
+        dem = {b"\xA6\x00\x02\x01": b"\x14", b"\xA6\x00\x06\x01": bytes(range(8)), b"\xA6\x00\x15\x01": b"\x12\x34"}
+        a = self.adapter
+        self.car.modules["hs"][0x1A] = dem
+        res = operations.sweep_haldex_ids(a, ids=[1, 2, 3, 6, 0x15], on_status=self.said.append)
+        self.assertEqual([i for i, _raw, _label in res["found"]], [2, 6, 0x15])
+        self.assertEqual((res["empty"], res["errors"], res["tried"]), ([1, 3], [], 5))
+        self.assertEqual({(d[0] & 0xC0, d[1:4], d[5]) for _b, _i, d, _w in self.car.got if d[1] == 0x1A},
+                         {(0xC0, b"\x1A\xA6\x00", 1)})
+
     def test_obd_codes_with_11_bit_ids(self):
         self.car.obd = {(0x7DF, b"\2\1\0"): [(0x7E8, bytes.fromhex("0641 00FFFFFFFFAA".replace(" ", "")))],
                         (0x7E0, b"\2\1\0"): [(0x7E8, bytes.fromhex("064100FFFFFFFFAA"))]}
@@ -90,6 +100,36 @@ class EngineBus(Base):
         self.assertGreater(len(seen), 5)
         self.assertGreater(seen[-1]["Haldex clutch pressure"], 0)
         self.assertEqual(self.car.got, [], "it only listens")
+
+    def test_the_gearbox_computer_the_wired_way(self):
+        from nodice.platforms import tcu_aw55 as tcu
+        from tests.test_tcu import FakeTcu, image
+        box, usual = FakeTcu(image(1), biggest=64), self.car.frame
+
+        def frame(bus, can_id, data, wide):
+            if bus != "hs" or can_id != 0xFFFFE or not (data[0] == tcu.TCM or data[1] == tcu.TCM):
+                return usual(bus, can_id, data, wide)
+            box.queue.clear(); box.send(CanFrame(can_id, data, extended=True))
+            return [(0x01200021, bytes(d)) for d in box.queue]
+        self.car.frame = frame
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "tcu.bin")
+            res = operations.read_tcu(self.adapter, [(0x8000, 0x8200)], out, platform="P1")
+            with open(res["path"], "rb") as fh:
+                self.assertEqual(fh.read(), bytes(box.mem[0x8000:0x8200]))
+            session = operations.logger_session(self.adapter, tcu.log_parameters(), None, "P1")
+            with session._open() as conn:
+                session._register(conn.can)
+                raw = dict(zip((p.name for p in session.parameters), session._poll(conn.can)))
+            self.assertEqual((raw["TCU gear"], raw["TCU selector"], raw["TCU gear ratio"]), (1, 3, 2600))
+            new = image(2)
+            with open(out, "wb") as fh:
+                fh.write(new)
+            with mock.patch.object(operations.tcu_aw55, "flash_chunks", return_value=[(0x8000, new[0x8000:0x8100])]), \
+                    mock.patch.object(operations, "_wake_buses"):
+                operations.flash_firmware(self.adapter, tcu.TCM, out, platform="P1")
+        self.assertEqual(box.erased, [0x8000])
+        self.assertEqual(bytes(box.mem[0x8000:0x8100]), new[0x8000:0x8100])
 
     def test_big_batches_are_cut_up(self):
         with shared.acquire(self.adapter) as lib:
@@ -326,7 +366,8 @@ class FakeBleak:
         self.services = self
 
     def get_characteristic(self, uuid):
-        return types.SimpleNamespace(uuid=uuid, max_write_without_response_size=self.UNIT)
+        return types.SimpleNamespace(uuid=uuid, properties=["write-without-response"],
+                                     max_write_without_response_size=self.UNIT)
 
     async def start_notify(self, out, callback):
         def send(data):

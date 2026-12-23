@@ -186,29 +186,35 @@ def available():
 
 
 def check_windows_parts():
-    """True when every part of Windows' Bluetooth that bleak uses loads."""
+    """True when every part of Windows' Bluetooth and serial ports that we use loads."""
     try:
         import bleak.backends.winrt.client  # noqa: F401
         import bleak.backends.winrt.scanner  # noqa: F401
+        import serial.tools.list_ports_windows  # noqa: F401
     except Exception:  # noqa: BLE001 - the answer is just "no"
         return False
     return True
 
 
-async def _scan(seconds):
+async def _discover(seconds):
     from bleak import BleakScanner
-    found = {}
-    for device, adv in (await BleakScanner.discover(timeout=seconds, return_adv=True)).values():
-        name = adv.local_name or device.name or ""
-        if name.startswith(NAME_PREFIX):
-            found[name[len(NAME_PREFIX):].lower()] = device
-    return found
+    return [(device, adv.local_name or device.name or "", [str(u).lower() for u in adv.service_uuids or ()])
+            for device, adv in (await BleakScanner.discover(timeout=seconds, return_adv=True)).values()]
 
 
-def scan(seconds=5.0):
-    """The device ids of the WiCANs in Bluetooth range."""
+def wican_id(name):
+    """The device id in a WiCAN's Bluetooth name, or None if it isn't one's."""
+    return name[len(NAME_PREFIX):].lower() if name.startswith(NAME_PREFIX) else None
+
+
+async def _scan(seconds):
+    return {wican_id(name): device for device, name, _uuids in await _discover(seconds) if wican_id(name)}
+
+
+def nearby(seconds=5.0):
+    """Everything in Bluetooth range: [(address, name, [service uuids it tells])]."""
     try:
-        return sorted(asyncio.run(_scan(seconds)))
+        return [(device.address, name, uuids) for device, name, uuids in asyncio.run(_discover(seconds))]
     except Exception as exc:  # noqa: BLE001 - bleak and Windows raise many kinds
         raise LinkError(f"Bluetooth isn't available on this PC ({exc or type(exc).__name__})") from exc
 
@@ -328,6 +334,7 @@ class BleStream:
     def __init__(self, link, client, pipe, out, on_lost):
         self._link, self._client, self._pipe, self._out, self.on_lost = link, client, pipe, out, on_lost
         self._unit = max(20, min(MAX_WRITE, pipe.max_write_without_response_size))
+        self._confirmed = "write-without-response" not in pipe.properties
 
     def send(self, data):
         self._link._call(self._send(data))
@@ -336,7 +343,7 @@ class BleStream:
         if self not in self._link._streams:
             raise LinkError("the Bluetooth connection dropped")
         for i in range(0, len(data), self._unit):
-            await self._client.write_gatt_char(self._pipe, data[i:i + self._unit], response=False)
+            await self._client.write_gatt_char(self._pipe, data[i:i + self._unit], response=self._confirmed)
 
     def close(self):
         async def end():

@@ -10,6 +10,7 @@ env/
 *.csv
 *.log
 !example*.csv
+!nodice/data/*.csv
 
 # Editors / OS
 .vscode/

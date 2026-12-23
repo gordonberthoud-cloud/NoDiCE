@@ -34,7 +34,8 @@ class LogParameter:
     edited: frozenset = frozenset()   # properties you changed by hand (Edit): the A2L never overrides these
     display_unit: str = ""       # "Show as": unit the Logger shows/logs this in ("" = its own unit)
     kind: str = "mem"            # "mem" = read from a RAM address (A6 poll); "can" = decoded from a
-                                 #         broadcast CAN frame (passive listen), e.g. the Haldex channels.
+                                 #         broadcast CAN frame (passive listen), e.g. the Haldex channels;
+                                 #         "tcu" = asked from the gearbox computer (A5 <id>), `addr` = the id.
                                  #         For "can", `addr` holds the CAN identifier, not a memory address.
 
     @property
@@ -86,13 +87,14 @@ def clash(new, existing):
     # CAN-decoded channels (Haldex) are not RAM reads: several legitimately
     # share one broadcast frame id, reading different bytes/bits of it, so the
     # "no RAM logged twice" rule doesn't apply to them.
-    if getattr(new, "kind", "mem") == "can":
+    # The TCU's live values (A5 ids) aren't engine RAM either.
+    if getattr(new, "kind", "mem") != "mem":
         return None
     lo, hi = new.addr, new.addr + max(1, new.size)
     for old in existing:
         if old is new:
             continue
-        if getattr(old, "kind", "mem") == "can":
+        if getattr(old, "kind", "mem") != "mem":
             continue
         if not (old.addr < hi and lo < old.addr + max(1, old.size)):
             continue

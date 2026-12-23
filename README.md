@@ -44,6 +44,17 @@ MongoosePro's) are 32-bit, and a 64-bit program can't load them.
   The WiCAN flashes the P1 engine ECU by itself, so that goes on if the
   connection drops. **Never run on a real WiCAN or ECU:** see
   `firmware/wican/README.md` for the order to test it in.
+- **Other OBD2 adapters (ELM327 type: Veepeak, vLinker, OBDLink ...):**
+  Bluetooth ones are in the same Wireless list, USB ones in the Wired list.
+  They differ a lot, so **Test connection** first measures yours on the car, only asking the engine ECU for data. NoDiCE then
+  allows what it passed: logging and fault codes, reading too, or flashing too
+  (flashing only with the NoDiCE fast loader). Most only reach the engine bus.
+  An OBDLink EX or MX+ or a vLinker FS also reaches the dash and the other body
+  modules, once the dash answered in the test. **Never run on a real one.**
+
+**[Full list of supported adapters](nodice/data/supported_adapters.csv)**: the kinds,
+the ones added by name, and the ones tested on a car. In the app: *Connection →
+Supported adapters*.
 
 ## Platforms
 
@@ -59,7 +70,7 @@ follows the platform.
 
 ## Features
 
-**Connection** — the adapter (or WiCAN) and the car: platform and target ECU.
+**Connection** — the adapter (wired or wireless) and the car: platform and target ECU.
 CAN pins, baud rate and the adapter timing test are under Advanced.
 **Detect adapter** and **Test connection** check the link; **Identify car** reads the VIN, model,
 engine, ECU part numbers and platform (read-only, with optional
@@ -91,6 +102,16 @@ every label up again. Always confirm found values on the car.
 the Logger logs what the AWD module broadcasts, by listening only (wired adapter,
 not mixed with other parameters). *DTCs → More reads* asks it for live data and
 any module for its software numbers.
+
+**Transmission (TCU)**, P1 five-cylinder petrol automatics (Aisin AW55-50/51) and
+**never tested on any TCU** — pick *TCM 0x6E* as the target ECU on the Connection
+page and the Flasher reads its 512 KB while it runs, or flashes `0x8000`-`0x7FFFF`
+(never the boot area). Its checksum is handled like the Saab version of the same
+TCU, which nobody has confirmed for Volvo, so NoDiCE asks before correcting it.
+Flashing it needs a J2534 adapter or a WiCAN Pro, not an ELM327-type one.
+*Add → Transmission (TCU) channels* in the Logger shows gear, selector, fluid
+temperature, ratio, torque and solenoids. Its fault codes are on the DTCs page.
+Try it on a spare TCU first.
 
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
 text, freeze frame, emissions readiness, plus Volvo's D2 code list as numbers)
@@ -132,7 +153,7 @@ Wakeup, in-app updates, and a **full 2 MB ECU read** (stock and fast loader,
 and over Tactrix) byte-identical to the file. A **full stock-loader flash** over
 Tactrix wrote and verified, and the car ran.
 
-Still unproven: fast-loader **write**, wireless (WiCAN) flashing, the PIN
+Still unproven: fast-loader **write**, everything over wireless, the PIN
 cracker, and every non-P1 platform. These are marked in the app and in this
 README; confirm them on a spare ECU or bench before trusting them.
 
@@ -155,6 +176,7 @@ nodice/
   protocols/        per-car ECU languages (d2, uds, ...)
   platforms/        per-car settings (p1.py is the proven one)
   fastloader* wican* NoDiCE's own fast loader and WiCAN support
+  elm_*             ELM327-type adapters, and the test of what they can do
   formats/ logging_params.py  firmware loading + parameter scaling
 tests/              byte-level checks that run on any computer
 ```
