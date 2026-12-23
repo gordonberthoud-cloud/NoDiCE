@@ -1308,7 +1308,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._update_flash_file_info()       # which checksums can be corrected depends on it
 
     def _ask_allow_boot(self):
-        if not self.allow_boot_var.get():
+        if not self.allow_boot_var.get() or not self._boot_area_ok():
             return
         ok = messagebox.askyesno("Allow boot area writes?", parent=self, icon="warning", message=(
             "The boot area (0x0-0x1FFFF) holds the ECU's own bootloader, and the 0x90000 block holds "
@@ -2113,7 +2113,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._run(work, kind="read")
 
     def _on_flash(self):
-        if self._not_built_here() or not self._elm_allows("flash") or not self._elm_flash_ok():
+        if (self._not_built_here() or not self._elm_allows("flash") or not self._elm_flash_ok()
+                or not self._boot_area_ok()):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()

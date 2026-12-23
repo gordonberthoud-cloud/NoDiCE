@@ -88,8 +88,25 @@ class WirelessMixin(ElmMixin):
         if adapter is None:
             return ("Wireless: the WiCAN keeps the file on its memory card and flashes by itself, so a dropped "
                     "connection doesn't matter. Never tried on a real ECU yet: read first, then flash a spare one.")
-        note = f"{adapter.title}: {elm_test.describe(self._elm_result(adapter))}"
-        return note + (" It can't flash the TCU, whatever its test says." if self.tcu_picked() else "")
+        result = self._elm_result(adapter)
+        note = f"{adapter.title}: {elm_test.describe(result)}"
+        if self.tcu_picked() and elm_test.allows(result, "flash"):
+            note += " Fast enough for the TCU." if elm_test.feeds(result, "tcu") else " Too slow for the TCU."
+        return note
+
+    def _boot_area_ok(self):
+        """Boot area writes need a job that goes on when the connection drops: over
+        a cable, or on an adapter that keeps the file and flashes by itself."""
+        if not self.allow_boot_var.get() or not self.wireless_on or self.wican_does_it():
+            return True
+        self.allow_boot_var.set(False)
+        messagebox.showinfo("Not over this connection", parent=self, message=(
+            "If the connection drops while the boot area is being written, the ECU has to be opened and fixed on the "
+            "bench. So over Wireless this needs an adapter that keeps the file and finishes the flash by itself, like "
+            "the WiCAN Pro does for the engine ECU on its normal pins and speed. With the one you picked, this PC "
+            "sends every byte.\n\nThe box is unticked now. The rest of the flash doesn't need it."))
+        self._status("Boot area writes are off: they need an adapter that can finish the flash by itself, or a cable.")
+        return False
 
     def _show_wireless_list(self):
         labels = self.settings.sort_labels("wireless", [a.label for a in self.wireless])

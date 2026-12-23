@@ -10,6 +10,7 @@ import time
 from nodice.ble_http import LinkError
 from nodice.can.frame import CanFrame
 from nodice.elm_link import ElmAdapter
+from nodice.protocols.d2.bootloader import checksum8
 
 from tests.fastloader_sim import SimEcu
 from tests.test_wican_log import LogEcu
@@ -25,11 +26,14 @@ class ElmCar(BusCar):
         self.logger, self.boot = LogEcu(), boot
         self.sleeping = False
         self.long = True                       # does the ECU take the Logger's list?
+        self.uds = None                        # an ECU of another kind of car: UdsEcu
 
     def send(self, can_id, data, wide, bus="hs"):
         """Returns the frames that come back at once."""
         if bus == "ms":
             return self.frame("ms", can_id, data, wide)
+        if self.uds is not None and can_id == self.uds.HEARS:
+            return [(self.uds.SAYS, bytes(d)) for d in self.uds.frame(data)]
         out = self.frame("hs", can_id, data, wide)
         if out is None or can_id != 0xFFFFE:
             return out
@@ -48,6 +52,118 @@ class ElmCar(BusCar):
         if self.boot is None:
             return []
         return [(f.can_id, f.data) for f in self.boot.receive(1000, 0)]
+
+
+class VolvoLoader:
+    """An ECU's bootloader or Volvo's loader for it. Data goes through a buffer
+    of `room` frames that takes `slow` seconds a frame to empty: with two places
+    left it says "wait", at half "go on". What doesn't fit is lost."""
+
+    def __init__(self, module=0x7A, room=32, slow=0.0):
+        self.module, self.room, self.slow = module, room, slow
+        self.mem, self.at, self.write, self.rx = {}, 0, 0, []
+        self.held, self.ready, self.waits, self.lost, self.fullest = [], 0.0, 0, 0, 0
+        self.waiting, self.erased = False, []
+
+    def _say(self, *data):
+        self.rx.append(CanFrame(REPLY_ID, bytes([self.module, *data]).ljust(8, b"\0"), extended=True))
+
+    def _empty(self):
+        now = time.monotonic()
+        while self.held and now >= self.ready + self.slow:
+            self.ready += self.slow
+            data = self.held.pop(0)
+            for b in data:
+                self.mem[self.write] = b
+                self.write += 1
+        if self.waiting and len(self.held) <= self.room // 2:
+            self.waiting = False
+            self._say(0xA9, 0)
+
+    def send(self, frame):
+        d = bytes(frame.data)
+        self._empty()
+        if d[0] != self.module:
+            return
+        cmd, arg = d[1], int.from_bytes(d[2:6], "big")
+        if 0xA9 <= cmd <= 0xAE:
+            if len(self.held) >= self.room:
+                self.lost += 1
+                return
+            if not self.held:
+                self.ready = time.monotonic()
+            self.held.append(d[2:2 + cmd - 0xA8])
+            self.fullest = max(self.fullest, len(self.held))
+            if len(self.held) >= self.room - 2 and not self.waiting:
+                self.waiting, self.waits = True, self.waits + 1
+                self._say(0xA9, 1)
+            return
+        while self.held:                       # (its main loop gets to a command after the data)
+            self._empty()
+        if cmd == 0xC0:
+            self._say(0xC6)
+        elif cmd == 0x9C:
+            self.at = self.write = arg
+            self._say(*d[1:6])
+        elif cmd == 0xA0:
+            self._say(0xA0)
+        elif cmd == 0xF8:
+            self.erased.append(self.at)
+            self._say(0xF9, 1)
+            self._say(0xF9, 0)
+        elif cmd == 0xB4:
+            self._say(0xB1, checksum8([self.mem.get(a, 0xFF) for a in range(self.at, arg)]))
+
+    def receive(self, _most, _timeout):
+        self._empty()
+        out, self.rx = self.rx, []
+        return out
+
+
+class UdsEcu:
+    """The engine ECU of a car that speaks UDS: long messages both ways, in blocks of `block` frames."""
+
+    HEARS, SAYS = 0x18DA10F1, 0x18DAF110
+
+    def __init__(self, vins=9, block=8, silent=()):
+        self.vins, self.block, self.silent = vins, block, silent     # how many VINs it says at once
+        self.message, self.left, self.count, self.out = b"", 0, 0, []
+        self.written, self.asked = bytearray(), []
+
+    def frame(self, d):
+        kind = d[0] >> 4
+        if kind == 0:
+            return self._answer(d[1:1 + d[0]])
+        if kind == 1:
+            self.message, self.left, self.count = d[2:], ((d[0] & 15) << 8 | d[1]) - 6, 0
+            return [bytes([0x30, self.block, 0, 0, 0, 0, 0, 0])]
+        if kind == 3:
+            out, self.out = self.out, []
+            return out
+        self.message, self.left, self.count = self.message + d[1:], self.left - 7, self.count + 1
+        if self.left <= 0:
+            return self._answer(self.message[:self.left or None])
+        if self.block and self.count % self.block == 0:
+            return [bytes([0x30, self.block, 0, 0, 0, 0, 0, 0])]
+        return []
+
+    def _answer(self, ask):
+        self.asked.append(bytes(ask))
+        sid = ask[0]
+        if sid in self.silent:
+            return []
+        said = {0x10: ask[1:2], 0x27: ask[1:2] + bytes(3), 0x34: b"\x20\x01\x02", 0x37: b""}.get(sid)
+        if sid == 0x22 and ask == b"\x22" + b"\xF1\x90" * (len(ask) // 2) and len(ask) // 2 <= self.vins:
+            said = b"\xF1\x90YV1MW682X72123456" * (len(ask) // 2)
+        if sid == 0x36:
+            self.written += ask[2:]
+            said = ask[1:2]
+        said = bytes([0x7F, sid, 0x31]) if said is None else bytes([sid + 0x40]) + said
+        if len(said) < 8:
+            return [bytes([len(said)]) + said.ljust(7, b"\0")]
+        self.out = [bytes([0x20 | n % 16]) + said[i:i + 7].ljust(7, b"\0")
+                    for n, i in enumerate(range(6, len(said), 7), 1)]
+        return [bytes([0x10 | len(said) >> 8, len(said) & 0xFF]) + said[:6]]
 
 
 class PretendElm:
@@ -260,4 +376,4 @@ def adapter(elm, title="VEEPEAK", silent=0):
     return TestAdapter("elm-ble", address, title)
 
 
-__all__ = ["ElmCar", "PretendElm", "REPLY_ID", "SimEcu", "adapter"]
+__all__ = ["ElmCar", "PretendElm", "REPLY_ID", "SimEcu", "UdsEcu", "VolvoLoader", "adapter"]

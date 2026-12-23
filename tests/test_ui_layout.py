@@ -219,6 +219,20 @@ class Window(RealWindow):
             a.loader_var.set(a.LOADERS[0])
             a.link_var.set(self.mod.WIRED); a._apply_link()
 
+    def test_boot_area_over_wireless_needs_an_adapter_that_goes_on_by_itself(self):
+        a, mod = self.app, self.mod
+        a.link_var.set(mod.WIRELESS); a._apply_link()
+        try:
+            with mock.patch("nodice.ui.dialogs.showinfo") as said:
+                for by_itself in (True, False):           # the WiCAN, on its own or only as a way through
+                    a.allow_boot_var.set(True)
+                    with mock.patch.object(a, "wican_does_it", lambda: by_itself):
+                        self.assertEqual(a._boot_area_ok(), by_itself)
+                    self.assertEqual((a.allow_boot_var.get(), said.called), (by_itself, not by_itself))
+        finally:
+            a.allow_boot_var.set(False)
+            a.link_var.set(mod.WIRED); a._apply_link()
+
     # -- other Bluetooth adapters: what the test allows ------------------------------
     def elm(self, boot=None, **how):
         """Pick a pretend Bluetooth adapter. Returns it and the list of popups."""
@@ -275,16 +289,31 @@ class Window(RealWindow):
         self.assertIn("volvo", got["all"])
         self.press(a._on_wakeup)
         self.assertTrue(any(d[:2] == b"\xFF\xC8" for _b, _i, d, _w in self.pretend.car.got))
-        # Flashing: only with NoDiCE's loader, and never the boot area.
+        # Flashing: the test decides about Volvo's loader too.
         self.assertEqual(asked, [])
         a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
+        result = a._elm_result(picked)
+        self.assertTrue(a._elm_flash_ok())
+        a._keep_elm_result(picked, dict(result, feeds=20))
         a._on_flash()
-        self.assertIn("NoDiCE fast", asked.pop()[1])
+        self.assertIn("20 frames a second", asked.pop()[1])
+        self.assertIn("fast loader only", a._elm_line.cget("text"))
         a.loader_var.set(a.LOADERS[1]); a._on_loader()
+        # The boot area: not over Bluetooth, where this PC has to send every byte.
         a.allow_boot_var.set(True)
         a._on_flash()
-        self.assertIn("boot area", asked.pop()[1])
-        a.allow_boot_var.set(False)
+        self.assertIn("keeps the file", asked.pop()[1])
+        self.assertFalse(a.allow_boot_var.get())
+        a.allow_boot_var.set(True); a._on_allow_boot()
+        self.assertIn("keeps the file", asked.pop()[1])
+        self.assertFalse(a.allow_boot_var.get())
+        # Another kind of car: tested there first, for reading and flashing.
+        with mock.patch.object(a, "selected_platform", lambda: "P3"), mock.patch.object(a, "_elm_test") as test:
+            self.assertTrue(a._elm_allows("log"))
+            self.assertFalse(test.called)
+            self.assertFalse(a._elm_allows("flash"))
+            self.assertTrue(test.called)
+        self.assertEqual(asked.pop()[0], "Test this adapter first")
         with mock.patch.object(a, "_fast_flash") as flash:
             a.settings.set("flash_warning", False)
             try:
@@ -327,9 +356,11 @@ class Window(RealWindow):
         self.assertIn("reading and flashing", a._wl_note.cget("text"))
         self.press(a.dtc._read)
         self.assertEqual(asked, [])
-        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
-        a._on_flash()
-        self.assertIn("NoDiCE fast", asked.pop()[1])
+        self.assertTrue(a._elm_flash_ok())
+        # The boot area: over a cable it's the user's choice, as with a J2534 adapter.
+        a.allow_boot_var.set(True)
+        self.assertTrue(a._boot_area_ok() and a.allow_boot_var.get())
+        a.allow_boot_var.set(False)
         with mock.patch.object(a, "_through_wican", side_effect=AssertionError):
             self.press(a._on_wakeup)
 

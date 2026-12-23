@@ -155,19 +155,25 @@ class TcuPage(RealWindow):
         self.assertIn("matches the Saab method", a.flasher_log.get("1.0", "end"))
 
     # -- ELM327-type adapters ------------------------------------------------------------
-    def test_an_adapter_that_passed_everything_still_cant_flash_it(self):
-        """The adapter test measures what the engine ECU's fast loader needs, nothing of the TCU's bootloader."""
+    def test_the_adapters_own_test_decides(self):
         a, picked = self.app, mock.Mock(title="Pretend ELM")
         a.read_out.insert(0, os.path.join(self.dir, "read.bin"))
-        for level, reads in (("log", False), ("read", True), ("flash", True)):
-            with self.subTest(level), mock.patch.object(a, "selected_elm", lambda: picked), \
-                    mock.patch.object(a, "_elm_result", lambda _a: {"version": elm_test.VERSION, "level": level}), \
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
+        for level, feeds, reads, flashes in (("log", 200, False, False), ("read", 200, True, False),
+                                             ("flash", 10, True, False), ("flash", 30, True, True),
+                                             (None, 0, False, False)):
+            result = level and {"version": elm_test.VERSION, "level": level, "feeds": feeds, "protocol": "d2"}
+            with self.subTest(level, feeds=feeds), mock.patch.object(a, "selected_elm", lambda: picked), \
+                    mock.patch.object(a, "_elm_result", lambda _a: result), \
                     mock.patch("nodice.ui.elm_ui.messagebox", mock.Mock()) as said, \
-                    mock.patch.object(a, "_tcu_read") as read:
+                    mock.patch.object(a, "_tcu_read") as read, mock.patch.object(a, "_tcu_flash") as flash:
+                said.askyesno.return_value = False
                 for loader in a.LOADERS:
                     a.loader_var.set(loader)
-                    self.assertIsNone(self.flash(image()))
-                    self.assertTrue(said.showinfo.called); said.reset_mock()
+                    a._on_flash()
+                    self.assertEqual(flash.called, flashes)
+                    self.assertEqual(said.showinfo.called or said.askyesno.called, not flashes)
+                    said.showinfo.reset_mock(); said.askyesno.reset_mock(); flash.reset_mock()
                 a._on_read()
                 self.assertEqual(read.called, reads)
 

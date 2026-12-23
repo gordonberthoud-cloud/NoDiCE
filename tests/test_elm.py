@@ -22,8 +22,9 @@ from nodice.j2534 import shared
 from nodice.j2534.errors import J2534Error
 from nodice.logging_params import LogParameter
 from nodice.platforms import p1
+from nodice.protocols.d2 import bootloader as bl
 
-from tests.elm_host import ElmCar, PretendElm, adapter
+from tests.elm_host import ElmCar, PretendElm, UdsEcu, VolvoLoader, adapter
 from tests.fastloader_sim import SimEcu, build_sim
 from tests.test_fastloader import make_image as random_image
 
@@ -249,6 +250,123 @@ class Loader(Base):
                 self.assertEqual(told[-1], b"\xFF\xC8")
 
 
+class VolvosWay(Base):
+    """Volvo's loader and the TCU's: they say "wait" while they're being fed."""
+
+    def feed(self, loader, write, **how):
+        a = self.adapter(car(loader), **how)
+        with elm_j2534.ElmLibrary(a) as lib:
+            _ch, can = p1.open_d2_channel(lib)
+            write(can)
+        return bytes(loader.mem[i] for i in sorted(loader.mem))
+
+    def test_it_waits_when_it_is_told_to(self):
+        data = bytes(range(256)) * 5
+        for how in ({}, {"stn": STN}):
+            for module, write in ((0x7A, lambda can: bl.write_me9(can, 0x7A, [(0x20000, data)])),
+                                  (0x6E, lambda can: bl.transfer_data(can, 0x6E, [(0x8000, data)]))):
+                loader = VolvoLoader(module, slow=0.02)
+                self.assertEqual(self.feed(loader, write, **how), data)
+                self.assertTrue(loader.waits)
+                self.assertEqual((loader.lost, loader.fullest), (0, 30))
+
+    def test_a_quick_loader_never_has_to(self):
+        loader = VolvoLoader()
+        data = bytes(range(250)) * 4
+        self.feed(loader, lambda can: bl.write_me9(can, 0x7A, [(0x20000, data)]))
+        self.assertEqual(loader.waits, 0)
+        sent = [w for w in self.elm.words if w.startswith("7AAE")]
+        self.assertEqual(len(sent), len(data) // 6)
+        self.assertLess(len(self.elm.words) - len(sent), 40, "nothing in between")
+        self.assertNotIn("ATMA", self.elm.words[self.elm.words.index(sent[0]):self.elm.words.index(sent[-1])])
+
+    def test_the_go_on_got_lost(self):
+        loader, data = VolvoLoader(slow=0.004), bytes(range(256)) * 2
+        say = loader._say
+        loader._say = lambda *d: None if d == (0xA9, 0) else say(*d)
+        with mock.patch.object(elm_j2534.ElmBus, "HOLD_S", 0.3):
+            self.assertEqual(self.feed(loader, lambda can: bl.write_me9(can, 0x7A, [(0x20000, data)])), data)
+
+    def test_refused(self):
+        loader = VolvoLoader()
+        send = loader.send
+        loader.send = lambda f: loader._say(0xA9, 2) if 0xA9 <= f.data[1] <= 0xAE else send(f)
+        with self.assertRaisesRegex(RuntimeError, "refused to write"):
+            self.feed(loader, lambda can: bl.write_me9(can, 0x7A, [(0x20000, bytes(100))]))
+
+    def test_whole_flash_with_volvos_loader(self):
+        image = bytearray(b"\xFF" * 0x200000)
+        image[0x20000:0x20900] = bytes(range(256)) * 9
+        image[0x1D0000:0x1D0010] = b"NoDiCE was here!"
+        loader = VolvoLoader(slow=0.002)
+        a = self.adapter(car(loader))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bl, "ME9_VERIFY_STEP", 0x10000):
+            path = os.path.join(tmp, "tune.bin")
+            with open(path, "wb") as fh:
+                fh.write(image)
+            res = operations.flash_firmware(a, 0x7A, path, on_status=self.said.append, platform="P1")
+        self.assertTrue(res["written"])
+        self.assertEqual(loader.erased, [0x20000])
+        self.assertEqual(bytes(loader.mem.get(i, 0xFF) for i in range(0x20000, 0x200000)), bytes(image[0x20000:]))
+        self.assertEqual(self.car.got[-1][2][:2], b"\xFF\xC8")
+
+    def test_reading_two_questions_at_once(self):
+        loader = VolvoLoader()
+        loader.mem = {0x20000 + i: b for i, b in enumerate(b"\0\xFF\x12NoDiCE\0")}
+        got = []
+        self.feed(loader, lambda can: got.append(bl._fast_block(can, 0x7A, 0x20000, 0x2000A)))
+        self.assertEqual(got, [b"\0\xFF\x12NoDiCE\0"])
+
+
+class OtherCars(Base):
+    """UDS over one of these adapters."""
+
+    def uds_car(self, **how):
+        the_car = car()
+        the_car.obd = {(0x7DF, b"\2\1\0"): [(0x7E8, bytes.fromhex("064100FFFFFFFFAA"))]}
+        the_car.uds = UdsEcu(**how)
+        return the_car
+
+    def test_a_good_one_may_do_everything(self):
+        r = self.measure(self.adapter(self.uds_car()), "P3")
+        self.assertEqual((r["level"], r["why"], r["whole"], r["protocol"]), ("flash", [], True, "uds"), r)
+        self.assertGreater(r["longest"], elm_test.LONG_ENOUGH)
+        self.assertTrue(elm_test.fits(r, "SPA") and not elm_test.fits(r, "P1") and not elm_test.fits(None, "P1"))
+        self.assertIn("  YES  Flashing", elm_test.report(r))
+        self.assertEqual({a[0] for a in self.car.uds.asked}, {0x22}, "it only asks")
+
+    def test_what_it_is_not_good_for(self):
+        for level, why, how in (("log", "loses part of an answer", dict(room=6)),
+                                ("read", "Flashing: it sends", dict(lag=0.012))):
+            with self.subTest(level):
+                r = self.measure(self.adapter(self.uds_car(), **how), "P3")
+                self.assertEqual(r["level"], level, r)
+                self.assertIn(why, r["why"][0])
+
+    def test_an_ecu_that_says_little(self):
+        r = self.measure(self.adapter(self.uds_car(vins=1)), "P3")
+        self.assertEqual((r["level"], r["longest"]), ("log", 2), r)
+        self.assertIn("no answer long enough", r["why"][0])
+
+    def test_a_platform_without_reading(self):
+        r = self.measure(self.adapter(self.uds_car()), "Ford_S197")
+        self.assertEqual(r["level"], "log", r)
+        self.assertIn("can't do that on this platform yet", r["why"][0])
+
+    def test_flash(self):
+        for block in (0, 8, 7):
+            data = os.urandom(0x500)
+            a = self.adapter(self.uds_car(block=block))
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "tune.bin")
+                with open(path, "wb") as fh:
+                    fh.write(data)
+                t = time.monotonic()
+                operations.flash_firmware(a, 0x10, path, on_status=self.said.append, platform="P3")
+            self.assertEqual(self.car.uds.written, data)
+            self.assertLess(time.monotonic() - t, 6, "it doesn't wait where nobody answers")
+
+
 STN = "STN2232 v5.10.3"
 
 
@@ -401,6 +519,21 @@ class CapabilityTest(Base):
         self.assertEqual(self.car.logger.list, [], "the ECU's list is empty again")
         # It only ever asks.
         self.assertEqual({d[2] for _b, _i, d, _w in self.car.got}, {0xB9, 0xAA, 0xA6})
+        self.assertTrue(elm_test.feeds(r, "tcu"), r)
+
+    def test_volvos_way_is_measured_too(self):
+        r = {"version": elm_test.VERSION, "level": "flash", "protocol": "d2", "why": [], "asked": 1, "wrong": 0,
+             "answer_ms": 9, "sends": 150, "longest": 35, "whole": True}
+        for feeds, engine, tcu in ((120, True, True), (60, False, True), (10, False, False), (None, False, False)):
+            r["feeds"] = feeds
+            if feeds is None:
+                del r["feeds"]
+            self.assertEqual((elm_test.feeds(r, "engine"), elm_test.feeds(r, "tcu")), (engine, tcu))
+            lines = "\n".join(elm_test.report(r))
+            self.assertIn(f"{'YES' if tcu else 'NO ':3}  Flashing the TCU", lines)
+            self.assertIn("YES  Flashing with the NoDiCE fast loader", lines)
+            self.assertEqual("fast loader only" in elm_test.describe(r), not engine)
+        self.assertFalse(elm_test.feeds(dict(r, feeds=500, level="read"), "tcu"))
 
     def test_a_slow_one_may_not_flash(self):
         r = self.measure(self.adapter(lag=0.012))
@@ -465,13 +598,6 @@ class CapabilityTest(Base):
             elm_test.run(a, "P1", on_status=lambda t: t.startswith("Asking 1") and self.elm.link.drop())
         with self.assertRaises(elm_test.Stopped):
             self.measure(a, should_stop=lambda: True)
-
-    def test_other_cars(self):
-        a = self.adapter()
-        self.car.obd = {(0x7DF, b"\2\1\0"): [(0x7E8, bytes.fromhex("064100FFFFFFFFAA"))]}
-        r = self.measure(a, "P3")
-        self.assertEqual(r["level"], "log", r)
-        self.assertIn("only be measured on a P1", r["why"][0])
 
     def test_results(self):
         self.assertIsNone(elm_test.level(None))

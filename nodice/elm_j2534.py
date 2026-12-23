@@ -10,6 +10,8 @@ done. Three things follow from that:
 
 * One frame per line, and the next only after the ">". So sending is slow, and
   it hears nothing between a frame that needs no answer and the next line.
+  Volvo's loaders may say "wait" while they're being fed: after each frame of
+  that kind it listens for a moment (`_is_loader_data`).
 * What it hears goes through a small buffer (256 characters in ELM's own
   chip). When the bus is faster than Bluetooth it says BUFFER FULL and frames
   are gone. So it's told to pass on only the answers of the module that was
@@ -22,6 +24,7 @@ done. Three things follow from that:
 Words that write to the adapter's own memory (ATSP, ATPP, ATBRD ...) are never used.
 """
 
+import contextlib
 import re
 import threading
 import time
@@ -146,16 +149,30 @@ class ElmChannel(WicanChannel):
         return number
 
     def write_many(self, frames, timeout=200):
-        """A batch is data for the ECU: nothing answers in the middle of it."""
+        """A batch is data for the ECU: nothing answers in the middle of it.
+        But an address and the question about it can go out together too."""
         self._ready()
-        for can_id, payload, extended in frames:
-            self._chip.send(self, can_id, bytes(payload), bool(self.tx_flags or extended), len(frames) == 1)
+        asks = len(frames) == 1 or len(frames) == 2 and is_address(frames[0][1]) and frames[1][1][1:2] == b"\xB4"
+        for n, (can_id, payload, extended) in enumerate(frames, 1):
+            self._chip.send(self, can_id, bytes(payload), bool(self.tx_flags or extended), asks and n == len(frames))
+
+    def read_timed(self, max_msgs=64, timeout=100):
+        """A look between two batches doesn't start it listening: it has done that after each frame."""
+        if not timeout and self._chip is not None and self._chip.feeding and not self._heard:
+            self._ready()
+            return []
+        return super().read_timed(max_msgs, timeout)
 
 
 def wants_answer(data):
     """May this D2 frame be answered? Not a message to everybody (sleep, wake),
     nor a part of a request that goes on in the next frame."""
     return not (data[0] == 0xFF or data[0] & 0xF8 == 0x08 or data[0] & 0xC0 == 0x80)
+
+
+def is_address(data):
+    """Does this tell a bootloader or loader where the data that follows goes?"""
+    return data[0] < 0x80 and data[1:2] == b"\x9C"
 
 
 def answer_id(can_id):
@@ -177,6 +194,9 @@ class ElmBus(BodyBus):
                     (True, 125000, True): "52", (False, 125000, True): "51"}
     TURN_S = 0.4                  # how long it listens to one bus before the other gets its turn
     WAIT = "32"                   # x 4 ms: how long it goes on listening after the last answer
+    WAIT_BOOT = "FF"              # the same for a bootloader, which may have to count or erase first
+    WAIT_DATA = "01"              # and after each frame of data for a loader: its "wait" comes at once
+    HOLD_S = 5.0                  # how long to wait for the "go on" (_drain_flow's)
     WORD_S = 4.0
     ASIDE_S = 2.0                 # after a question, so long only its answers matter
     VOLTS_S = 10.0                # how old the battery reading may get
@@ -201,6 +221,12 @@ class ElmBus(BodyBus):
         self._sent = None         # that request
         self._asked_at = 0.0
         self._answers = True      # ATR1
+        self._waits = None        # ATST
+        self.feeding = None       # the module whose loader was given an address, and gets data now
+        self._hold = False        # it said "wait"
+        self._left = 0            # bytes to go in a long ISO 15765 message
+        self._block = [0, 0]      # and frames: until it wants to say something, sent since
+        self.rehearsing = False   # send everything as if it were data for a loader (elm_test)
         self._exact = False       # short frames go out as they are
         self._filter = None
         self._got = 0             # frames heard since
@@ -286,8 +312,9 @@ class ElmBus(BodyBus):
             raise J2534Error("This adapter can't run at this speed", code=0x19)
         with self.lock:
             if not self._ready:
-                for word in ("ATH1", "ATCAF0", "ATAT0", "ATST" + self.WAIT):
+                for word in ("ATH1", "ATCAF0", "ATAT0"):
                     self._say(word)
+                self._wait_for_more(self.WAIT)
                 self.try_word("ATAL")
                 self.try_word("ATCFC0")              # a loader's data can look like something to answer
                 self.try_word("ATCSM0")              # acknowledge what it hears: when all others sleep, nobody else does
@@ -331,6 +358,20 @@ class ElmBus(BodyBus):
             self.try_word("STFPA00,00")              # (it compares as many digits as it gets)
         self._let_through(*self._everything())
 
+    @contextlib.contextmanager
+    def rehearsal(self):
+        """For the test: every frame goes out as if it were data for Volvo's
+        loader. What the car says to it isn't passed on, so it doesn't count."""
+        with self.lock:
+            self._quiet()
+            self._let_through(0, ALL_BITS)
+            self.rehearsing = True
+        try:
+            yield
+        finally:
+            self.rehearsing = False
+            self.widen(self._channel)
+
     # -- which frames it passes on -----------------------------------------------------
     def _everything(self):
         """(id, mask) that lets through what the channel asked for."""
@@ -368,8 +409,18 @@ class ElmBus(BodyBus):
                 self.widen(channel)
             super().listen(channel)
 
+    def _wait_for_more(self, time):
+        if self._waits != time:
+            self._say("ATST" + time)
+            self._waits = time
+
     def _frame(self, can_id, data):
         self._got += 1
+        if self.feeding is not None and data[:2] == bytes([self.feeding, 0xA9]) and data[2:3] in (b"\0", b"\1"):
+            self._hold = data[2] == 1                # "wait" and "go on": seen to in send()
+            return
+        if data[0] >> 4 == 3 and len(data) > 2 and self._id is not None and can_id == answer_id(self._id):
+            self._block = [data[1], 0]               # flow control: so many frames, then it speaks again
         if self._asked is not None and any(data.startswith(b) for b in self._asked[1]):
             self._ids[self._asked[0]] = can_id
         if can_id == self._ids.get(self._asked and self._asked[0]):
@@ -396,13 +447,33 @@ class ElmBus(BodyBus):
             self.lost_frames += 1
 
     # -- the bus ------------------------------------------------------------------------
+    def _is_loader_data(self, data, d2):
+        """Data for Volvo's loader (or a bootloader)? That may say "wait" after any frame."""
+        return self.rehearsing or d2 and data[0] == self.feeding and 0xA8 <= data[1] <= 0xAF
+
+    def _is_middle(self, can_id, data):
+        """Part of a long message with more to follow, so nobody answers yet?"""
+        kind = data[0] >> 4
+        if answer_id(can_id) is None:                # VAG's TP 2.0: it says so itself
+            return can_id >> 8 == 7 and kind == 2
+        if kind == 1 and len(data) > 1:
+            self._left = ((data[0] & 0x0F) << 8 | data[1]) - 6
+        elif kind == 2:
+            self._left -= 7
+            self._block[1] += 1
+            return self._left > 0 and self._block[0] != self._block[1]
+        return False
+
     def send(self, channel, can_id, data, wide, alone=True):
         if not data:
             raise J2534Error("This adapter can't send an empty frame", code=0x0A)
         d2 = wide and can_id == D2_CAN_ID and len(data) == 8
-        answered = alone and (not d2 or wants_answer(data))
         sleep = d2 and data[:2] == b"\xFF\x86"
         with self.lock:
+            feeding = self._is_loader_data(data, d2)
+            answered = alone and not feeding and (wants_answer(data) if d2 else not self._is_middle(can_id, data))
+            if not feeding:
+                self.feeding, self._hold = data[0] if d2 and answered and is_address(data) else None, False
             self._activate(channel)
             if wide != self._wide:
                 self._select(wide)
@@ -416,21 +487,32 @@ class ElmBus(BodyBus):
             if len(data) < 8 and not self._exact:
                 self._say("ATV1")
                 self._exact = True
-            if answered != self._answers:
-                self._say(f"ATR{int(answered)}")
-                self._answers = answered
+            if (answered or feeding) != self._answers:
+                self._say(f"ATR{int(answered or feeding)}")
+                self._answers = answered or feeding
             text = data.hex().upper()
             if d2 and data[0] & 0xC0 == 0x80:
                 self._module = data[1], data[2]
-            if answered:
+            if feeding:
+                self._wait_for_more(self.WAIT_DATA)
+                only = self._ids.get((self.feeding, "boot"))
+                if only is not None:                 # others on the bus would keep it listening
+                    self._let_through(only, ALL_BITS)
+                self._asked, self._sent, self._got = None, None, 0
+            elif answered:
+                self._wait_for_more(self.WAIT_BOOT if d2 and data[0] < 0x80 and data[1] in BOOT_ANSWERS else self.WAIT)
                 text += self._before(can_id, data, d2)
             for left in range(0 if sleep and channel.body in self._asleep else self.TRIES - 1, -1, -1):
                 self._start(text, hearing=True)
                 if not self._wait(lambda: self._done or answered and self._got, self.WORD_S):
                     raise J2534Error("This adapter stopped answering")
                 said = " ".join(self._words)
-                if self._got or not said or "NODATA" in said:
+                if self._got and (answered or data[0] == 0xFF) or not said or "NODATA" in said:
                     (self._asleep.add if sleep else self._asleep.discard)(channel.body)
+                    if self._hold:
+                        self._start("ATMA", hearing=True)
+                        self._wait(lambda: not self._hold, self.HOLD_S)
+                        self._hold = False
                     return
                 if sleep and channel.body in self._asleep and "CANERROR" in said:
                     return                           # nobody is awake any more to acknowledge it

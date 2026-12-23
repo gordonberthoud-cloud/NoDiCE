@@ -1,7 +1,7 @@
 List,Adapter,Connection,Tested on a car,Logging,Reading,Flashing,Body modules,Notes
 Kinds,J2534 adapter,USB,"Yes, two so far",Yes,Yes,Yes,Some,"Any adapter with a 32-bit J2534 04.04 driver for Windows. Install the maker's driver and it shows up under Wired. The body modules need one that can also open pins 3+11."
 Kinds,WiCAN Pro,Bluetooth or Wi-Fi,Not yet,Expected,Expected,Expected,Expected,"Shows up under Wireless. It flashes the P1 engine ECU by itself, so that goes on if the connection drops."
-Kinds,ELM327 type over Bluetooth,Bluetooth,Not yet,The test decides,The test decides,The test decides,No,"Test connection measures the adapter on the car and NoDiCE allows what it passed. Good ones log and may read. Flashing needs a fast one and uses the NoDiCE fast loader."
+Kinds,ELM327 type over Bluetooth,Bluetooth,Not yet,The test decides,The test decides,The test decides,No,"Test connection measures the adapter on the car and NoDiCE allows what it passed. Good ones log and may read. Flashing needs a fast one: the test says with which loader, and whether it's quick enough for the TCU."
 Kinds,ELM327 type over USB,USB,Not yet,The test decides,The test decides,The test decides,No,"The same test as over Bluetooth. Shows up under Wired as a USB OBD2 adapter with its COM port."
 Kinds,OBDLink type (ELM327 plus more),USB or Bluetooth,Not yet,The test decides,The test decides,The test decides,The test decides,"OBDLink, vLinker and others that also know OBDLink's ST commands. The ones with MS-CAN also reach the body bus on pins 3+11, one bus at a time. NoDiCE uses it once the dash answered in the test."
 Added by name,MongoosePro JLR,USB (J2534),Yes,Yes,Yes,Yes,Sends only,The adapter NoDiCE was developed with.

@@ -59,22 +59,20 @@ class ElmMixin:
         if adapter is None:
             return True
         result = self._elm_result(adapter)
-        if elm_test.level(result) is None:
+        if elm_test.level(result) is None or need != "log" and not elm_test.fits(result, self.selected_platform()):
             if messagebox.askyesno("Test this adapter first", parent=self, message=(
                     f"Adapters of this kind differ a lot, so NoDiCE first finds out what {adapter.title} can safely do: "
-                    "logging, reading or flashing.\n\nThe test only asks the engine ECU for data and changes nothing. "
-                    "Turn the ignition on, engine off.\n\nTest it now?")):
+                    "logging, reading or flashing. That's measured for each kind of car.\n\nThe test only asks the "
+                    "engine ECU for data and changes nothing. Turn the ignition on, engine off.\n\nTest it now?")):
                 self._show("connection")
                 self._elm_test()
             else:
-                self._status("Not started: this adapter hasn't been tested yet (Connection page → Test connection).")
+                self._status("Not started: this adapter hasn't been tested on this kind of car yet "
+                             "(Connection page → Test connection).")
             return False
-        if need != "log" and platforms.protocol(self.selected_platform()) != "d2":
-            why = ["NoDiCE can only measure what reading and flashing need on a P1 so far"]
-        elif elm_test.allows(result, need):
+        if elm_test.allows(result, need):
             return True
-        else:
-            why = result.get("why") or ["The test didn't get that far"]
+        why = result.get("why") or ["The test didn't get that far"]
         messagebox.showinfo(f"{WHAT[need]} is off for this adapter", parent=self, message=(
             f"{adapter.title} can't do this safely:\n\n  • " + "\n  • ".join(why)
             + "\n\nUse a J2534 adapter or a WiCAN Pro for this. If you think the test was unlucky, press "
@@ -83,24 +81,21 @@ class ElmMixin:
         return False
 
     def _elm_flash_ok(self):
-        """Before a flash: what these adapters can't do in any case."""
-        if self.selected_elm() is None:
+        """Volvo's loader and the TCU's need more of the adapter than NoDiCE's fast one: was it quick enough?"""
+        adapter = self.selected_elm()
+        if adapter is None or platforms.protocol(self.selected_platform()) != "d2":
             return True
-        if self.tcu_picked():
-            text = ("The gearbox computer (TCU) is flashed through its own bootloader, which NoDiCE's fast loader "
-                    "can't stand in for. The test of this adapter only measured what the fast loader needs.\n\nUse a "
-                    "J2534 adapter or a WiCAN Pro to flash the TCU.")
-        elif not self._fast_loader():
-            text = ("Volvo's loader tells NoDiCE to wait while it's still sending. An adapter of this kind "
-                    "can't listen while it sends, so it would miss that.\n\nSet Loader to \"NoDiCE fast\" to flash "
-                    "with this adapter: that one checks every block and waits for the answer.")
-        elif self.allow_boot_var.get():
-            text = ("This flash runs from this PC. If the connection drops while the boot area is being written, the ECU "
-                    "has to be opened and fixed on the bench.\n\nUntick \"Allow boot area writes\", or use a J2534 "
-                    "adapter or a WiCAN Pro for the boot area.")
-        else:
+        what = "tcu" if self.tcu_picked() else "engine"
+        result = self._elm_result(adapter)
+        if what == "engine" and self._fast_loader() or elm_test.feeds(result, what):
             return True
-        messagebox.showinfo("Not with this adapter", parent=self, message=text)
+        loader = "The gearbox computer's (TCU's) own bootloader" if what == "tcu" else "Volvo's loader"
+        messagebox.showinfo("Too slow for this loader", parent=self, message=(
+            f"{loader} may say \"wait\" at any time, so the adapter has to listen after every frame it sends. "
+            f"{adapter.title} was too slow at that in its test:\n\n  • {elm_test.why_not_fed(result, what)}\n\n"
+            + ("Use a faster adapter for the TCU." if what == "tcu" else
+               "Set Loader to \"NoDiCE fast\" to flash with this adapter, or use a faster one.")
+            + " If you think the test was unlucky, press Test connection on the Connection page to run it again."))
         self._status("Flash not started -- see the message.")
         return False
 

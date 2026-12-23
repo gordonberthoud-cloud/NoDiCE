@@ -46,9 +46,12 @@ MongoosePro's) are 32-bit, and a 64-bit program can't load them.
   `firmware/wican/README.md` for the order to test it in.
 - **Other OBD2 adapters (ELM327 type: Veepeak, vLinker, OBDLink ...):**
   Bluetooth ones are in the same Wireless list, USB ones in the Wired list.
-  They differ a lot, so **Test connection** first measures yours on the car, only asking the engine ECU for data. NoDiCE then
-  allows what it passed: logging and fault codes, reading too, or flashing too
-  (flashing only with the NoDiCE fast loader). Most only reach the engine bus.
+  They differ a lot, so **Test connection** first measures yours on the car, only
+  asking the engine ECU for data. NoDiCE then allows what it passed: logging and
+  fault codes, reading too, or flashing too (with the NoDiCE fast loader, and
+  with Volvo's loader or the TCU's if it's quick enough for those). Reading and
+  flashing are measured for each kind of car. Boot area writes need a cable, or
+  an adapter that finishes the flash by itself. Most only reach the engine bus.
   An OBDLink EX or MX+ or a vLinker FS also reaches the dash and the other body
   modules, once the dash answered in the test. **Never run on a real one.**
 
@@ -108,7 +111,7 @@ any module for its software numbers.
 page and the Flasher reads its 512 KB while it runs, or flashes `0x8000`-`0x7FFFF`
 (never the boot area). Its checksum is handled like the Saab version of the same
 TCU, which nobody has confirmed for Volvo, so NoDiCE asks before correcting it.
-Flashing it needs a J2534 adapter or a WiCAN Pro, not an ELM327-type one.
+An ELM327-type adapter can flash it too if its own test found it quick enough.
 *Add → Transmission (TCU) channels* in the Logger shows gear, selector, fluid
 temperature, ratio, torque and solenoids. Its fault codes are on the DTCs page.
 Try it on a spare TCU first.
