@@ -19,7 +19,7 @@ COLUMNS = (("Connection", 160), ("Tested on a car", 130), ("Logging", 125), ("Re
 HEADINGS = {adapter_list.KINDS: "Kinds of adapters",
             adapter_list.BY_NAME: "Added by name",
             adapter_list.CONFIRMED: "Tested and confirmed on a car"}
-HINT = ("\"Expected\" and \"The test decides\" mean that nobody has tried it on a car yet. "
+HINT = ("\"Expected\", \"The test decides\" and \"Not known\" mean that nobody has tried it on a car yet. "
         "Logging includes fault codes, and the body modules include the dash clock. Click an adapter to read more about it.")
 
 

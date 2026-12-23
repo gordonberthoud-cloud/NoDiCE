@@ -13,5 +13,8 @@ Added by name,OBDLink MX+,Bluetooth Classic,Not yet,Expected,The test decides,Th
 Added by name,OBDLink CX,Bluetooth LE,Not yet,Expected,The test decides,The test decides,No,Has no body bus.
 Added by name,vLinker FS,USB or Bluetooth,Not yet,Expected,The test decides,The test decides,The test decides,
 Added by name,OBDX Pro FT,USB (J2534),Not yet,Expected,Expected,Expected,Not known,Install its 32-bit J2534 driver.
+Added by name,Scanmatik 2 Pro,USB (J2534),Not yet,Expected,Expected,Not known,Not known,"Needs a 32-bit J2534 04.04 driver, and the maker's guide doesn't say whether its driver is one. It has pins 6+14 and 3+11, but it isn't confirmed that both work at the same time. Its driver also offers Bluetooth: use USB to flash."
+Added by name,Scanmatik 3,USB (J2534),Not yet,Expected,Expected,Not known,Not known,"The same open questions as the Scanmatik 2 Pro. Its driver also offers Wi-Fi: use USB to flash."
+Added by name,Volvo DiCE,USB (J2534),Not yet,Expected,Expected,Not known,No,"Engine bus only in NoDiCE: its body bus probably needs a DiCE-only way in that NoDiCE doesn't have. The Tactrix also flashes over the engine bus alone, but nobody has tried that with a DiCE. Copies vary in quality."
 Tested and confirmed,MongoosePro JLR,USB (J2534),Yes,Yes,Yes,Yes,Sends only,"On a P1 with ME9.0: Read VIN, Identify, live logging, full 2 MB read with both loaders, full flash with the Volvo loader (about 4:25), waking the buses. It can send on the body bus but hears nothing there."
 Tested and confirmed,Tactrix Openport 2.0,USB (J2534),Yes,Not recorded,Yes,Yes,No,"On a P1 with ME9.0: full 2 MB read with the NoDiCE fast loader (1:30, identical to the file), full flash with the Volvo loader (5:25). It can't open the body bus."
