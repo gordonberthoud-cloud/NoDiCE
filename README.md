@@ -92,6 +92,15 @@ the Logger logs what the AWD module broadcasts, by listening only (wired adapter
 not mixed with other parameters). *DTCs → More reads* asks it for live data and
 any module for its software numbers.
 
+**Transmission (TCU)**, P1 five-cylinder petrol automatics (Aisin AW55-50/51) and
+**never tested on any TCU** — pick *TCM 0x6E* as the target ECU on the Connection
+page and the Flasher reads its 512 KB while it runs, or flashes `0x8000`-`0x7FFFF`
+(never the boot area). Its checksum is handled like the Saab version of the same
+TCU, which nobody has confirmed for Volvo, so NoDiCE asks before correcting it.
+*Add → Transmission (TCU) channels* in the Logger shows gear, selector, fluid
+temperature, ratio, torque and solenoids. Its fault codes are on the DTCs page.
+Try it on a spare TCU first.
+
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
 text, freeze frame, emissions readiness, plus Volvo's D2 code list as numbers)
 and **Clear codes**. Ignition on, engine off.

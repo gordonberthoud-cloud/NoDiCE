@@ -91,6 +91,36 @@ class EngineBus(Base):
         self.assertGreater(seen[-1]["Haldex clutch pressure"], 0)
         self.assertEqual(self.car.got, [], "it only listens")
 
+    def test_the_gearbox_computer_the_wired_way(self):
+        from nodice.platforms import tcu_aw55 as tcu
+        from tests.test_tcu import FakeTcu, image
+        box, usual = FakeTcu(image(1), biggest=64), self.car.frame
+
+        def frame(bus, can_id, data, wide):
+            if bus != "hs" or can_id != 0xFFFFE or not (data[0] == tcu.TCM or data[1] == tcu.TCM):
+                return usual(bus, can_id, data, wide)
+            box.queue.clear(); box.send(CanFrame(can_id, data, extended=True))
+            return [(0x01200021, bytes(d)) for d in box.queue]
+        self.car.frame = frame
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "tcu.bin")
+            res = operations.read_tcu(self.adapter, [(0x8000, 0x8200)], out, platform="P1")
+            with open(res["path"], "rb") as fh:
+                self.assertEqual(fh.read(), bytes(box.mem[0x8000:0x8200]))
+            session = operations.logger_session(self.adapter, tcu.log_parameters(), None, "P1")
+            with session._open() as conn:
+                session._register(conn.can)
+                raw = dict(zip((p.name for p in session.parameters), session._poll(conn.can)))
+            self.assertEqual((raw["TCU gear"], raw["TCU selector"], raw["TCU gear ratio"]), (1, 3, 2600))
+            new = image(2)
+            with open(out, "wb") as fh:
+                fh.write(new)
+            with mock.patch.object(operations.tcu_aw55, "flash_chunks", return_value=[(0x8000, new[0x8000:0x8100])]), \
+                    mock.patch.object(operations, "_wake_buses"):
+                operations.flash_firmware(self.adapter, tcu.TCM, out, platform="P1")
+        self.assertEqual(box.erased, [0x8000])
+        self.assertEqual(bytes(box.mem[0x8000:0x8100]), new[0x8000:0x8100])
+
     def test_big_batches_are_cut_up(self):
         with shared.acquire(self.adapter) as lib:
             _ch, can = p1.open_d2_channel(lib)

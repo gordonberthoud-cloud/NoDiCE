@@ -55,6 +55,7 @@ from .vbatt_dialog import VoltageDialog, INFO as VB_INFO, PRESTART as VB_PRESTAR
 from .treeutil import autohide as enable_autohide, enable_autosize, fit_all, remember_widths
 from ..wican_link import WirelessAdapter
 from .wireless import COMPARE, FLASH, WIRED, WIRELESS, WirelessMixin
+from .tcu import TCU_READ_AREAS, TcuMixin
 from .icons import icon
 from .icon import apply_main_icon  # noqa: E402  (shared with popups)
 from ..settings import Settings, SORT_USED, SORT_AZ  # noqa: E402
@@ -125,7 +126,7 @@ def _set_windows_app_id():
         pass
 
 
-class NoDiceApp(WirelessMixin, ctk.CTk):
+class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
         ctk.set_appearance_mode(Settings().get("appearance") or theme.APPEARANCE)
@@ -418,6 +419,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         add = [("New parameter…", self._add_param), ("From A2L…", self._add_from_a2l)]
         if platforms.has_cap(plat, "haldex"):
             add += [None, ("Haldex (AWD) channels, listen only", self._haldex_add)]
+        if platforms.has_cap(plat, "tcu"):
+            add += [("Transmission (TCU) channels, automatics", self._tcu_add)]
         if hasattr(self, "_add_btn"):
             self._add_btn.menu_entries = add
         # Security-access inputs only for the non-D2 platforms that need them.
@@ -429,12 +432,15 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 sec_row.pack_forget()
 
     def _show(self, name):
+        opened = name != getattr(self, "_page", None)
         self._page = name
         for f in self.frames.values():
             f.pack_forget()
         for key, btn in self._nav.items():
             btn.configure(fg_color=("gray75", "gray28") if key == name else "transparent")
         self.frames[name].pack(fill="both", expand=True, padx=16, pady=16)
+        if opened and name == "flasher" and self.tcu_picked():
+            self.after_idle(self._tcu_page_warning)      # over the page, once it's drawn
 
     # ---- which adapter / car (shown on the car pages) -------------------------
     def car_chip(self, parent, height=32):
@@ -1180,9 +1186,10 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         brow = ctk.CTkFrame(fl, fg_color="transparent")
         brow.pack(anchor="w", padx=14, pady=(8, 12))
         self._flash_btns = brow
-        ctk.CTkButton(brow, text="Flash ECU (writes)", width=150,
-                      fg_color=theme.RED, hover_color=theme.RED_HOVER,
-                      command=self._on_flash).pack(side="left")
+        self._flash_btn = ctk.CTkButton(brow, text="Flash ECU (writes)", width=150,
+                                        fg_color=theme.RED, hover_color=theme.RED_HOVER,
+                                        command=self._on_flash)
+        self._flash_btn.pack(side="left")
         self._compare_btn = second_button(brow, "Compare ECU to file", self._on_compare, width=160)
 
         # Tools row + Advanced
@@ -1236,9 +1243,27 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         self.flasher_log = self._log_box(pane.bottom)
         self._flash_start_choices = []
         self.flash_sbl.bind("<FocusOut>", lambda _e: self._refresh_start_choices(), add="+")
-        self.ecu_var.trace_add("write", lambda *_a: self._refresh_start_choices())
+        self.ecu_var.trace_add("write", lambda *_a: self._on_target())
+        self._on_target()
+
+    def _read_areas(self):
+        return TCU_READ_AREAS if self.tcu_picked() else self.READ_AREAS
+
+    def _on_target(self):
+        """The target ECU changed: show the choices that fit it."""
         self._refresh_start_choices()
+        areas = [t for t, _ in self._read_areas()]
+        self.read_area_om.configure(values=areas)
+        if self.read_area_var.get() not in areas:
+            self.read_area_var.set(areas[0])
         self._on_read_area()
+        what = "TCU" if self.tcu_picked() else "ECU"
+        self._read_btn.configure(text=f"Read {what}")
+        self._flash_btn.configure(text=f"Flash {what} (writes)")
+        if self.tcu_picked():                   # the loaders are the engine ECU's
+            self._loader_row.pack_forget()
+        else:
+            self._loader_row.pack(fill="x", padx=4, pady=(4, 2), before=self._flasher_cols)
         self._on_loader()
 
     def _toggle_advanced(self):
@@ -1252,7 +1277,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
 
     def _fast_loader(self):
         """True when the Flasher page's Loader is NoDiCE's own fast loader."""
-        return self.loader_var.get() == self.LOADERS[1]
+        return self.loader_var.get() == self.LOADERS[1] and not self.tcu_picked()
 
     def _on_loader(self):
         """Show the choices that fit the loader, the same ones Wired and Wireless."""
@@ -1265,7 +1290,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         else:
             self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
             self.allow_boot_var.set(False)
-        if self.wireless_on:
+        if self.wireless_on and not self.tcu_picked():      # the WiCAN does only the engine ECU by itself
             self._wl_note.pack(anchor="w", padx=14, pady=(2, 0), before=self._flash_info)
         self._update_flash_file_info()
 
@@ -1294,15 +1319,15 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._read_custom.pack_forget()
 
     def _read_area(self):
-        for text, value in self.READ_AREAS:
+        for text, value in self._read_areas():
             if text == self.read_area_var.get():
                 return value
-        return "whole"
+        return self._read_areas()[0][1]
 
     def go_to_read(self):
         """Used by the flash warning's "Go to Read"."""
         self._show("flasher")
-        self.read_area_var.set(self.READ_AREAS[0][0]); self._on_read_area()
+        self.read_area_var.set(self._read_areas()[0][0]); self._on_read_area()
         self.read_out.focus_set()
 
     def _update_flash_file_info(self):
@@ -1314,6 +1339,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 data = fh.read()
         except OSError:
             self._flash_info.configure(text="Can't open that file.", text_color=theme.BAD_TEXT); return
+        if self.tcu_picked():
+            text, color = self._tcu_file_info(path, data)
+            self._flash_info.configure(text=text, text_color=color); return
         if not path.lower().endswith(".bin") or len(data) != checksums.IMAGE_SIZE:
             self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for 2 MB P1 ME9.0 .bin files.)",
                                        text_color=("gray38", "gray60")); return
@@ -1984,6 +2012,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         out = self.read_out.get().strip()
         if not out:
             self._status("Choose where to save the read (Save to)."); return
+        if self.tcu_picked():
+            self._tcu_read(d, p, out); return
         area = self._read_area()
         if area == "eeprom":
             self._read_eeprom(d, p, ecu, out); return
@@ -2079,6 +2109,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             base = int(self.flash_base.get(), 0)
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
+        if self.tcu_picked():
+            self._tcu_flash(d, p, fw, sbl, base); return
         if self.settings.get("flash_warning"):
             choice, dont_show = FlashWarningDialog(self).show()
             if choice is not None and dont_show:
@@ -2313,12 +2345,14 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     def _vbatt_dialog_closed(self):
         self._vbatt_dialog = None
 
-    def _read_time_ok(self, nbytes, fast=False):
-        """Before every read: say it's long (with a measured time where we have one)
-        and strongly recommend a battery charger."""
+    def _read_time_ok(self, nbytes, fast=False, took=None):
+        """Before every read: say it's long (with a measured time where we have one,
+        or `took`) and strongly recommend a battery charger."""
         plat = self.selected_platform()
         mins = None if fast else platforms.estimate_read_minutes(plat, nbytes)
-        if fast:
+        if took:
+            pass
+        elif fast:
             took = ("NoDiCE's fast loader should read the whole ECU in a few minutes, but it hasn't "
                     "been timed on a real car yet, so it may take longer.")
         elif mins is not None:
@@ -2393,10 +2427,13 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     # -- Flash start address ----------------------------------------------------
     def _refresh_start_choices(self):
         sbl = self.flash_sbl.get().strip() or None
-        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl) + [(p1.CUSTOM_LABEL, "custom")]
+        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl)
+        if not self.tcu_picked():               # the TCU is always flashed whole
+            self._flash_start_choices.append((p1.CUSTOM_LABEL, "custom"))
         builtin = self._flash_start_choices[0][1] == 0x020000
         self._flasher_sub.configure(text=f"Read a backup, then flash.  ECU 0x{self.selected_ecu():02X}  •  "
                                          + ("built-in P1 ME9.0 bootloader" if builtin and not sbl else
+                                            "the TCU's own bootloader" if self.tcu_picked() and not sbl else
                                             "bootloader: " + (os.path.basename(sbl) if sbl else "none")))
         labels = [t for t, _ in self._flash_start_choices]
         self._flash_start_om.configure(values=labels)
@@ -3219,8 +3256,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if not self._platform_ok():
             return
         # The WiCAN polls the ECU's memory by itself. Channels that are heard on
-        # the bus (Haldex) and other ECUs go through it like a wired adapter.
-        by_itself = self.wican_does_it() and not any(p.enabled and p.kind == "can" for p in self.params)
+        # the bus (Haldex), the TCU's values and other ECUs go through it like a wired adapter.
+        by_itself = self.wican_does_it() and not any(p.enabled and p.kind != "mem" for p in self.params)
         if self.wireless_on:
             self._wireless_check(lambda: self._connect_logger(device, by_itself), "live"); return
         self._count_use()
@@ -3357,13 +3394,16 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if "can" in kinds and len(kinds) > 1:
             return ("Can't connect: the Haldex (AWD) channels are logged passively on their own. "
                     "Disable the other parameters, or disable the Haldex channels, and connect again.")
+        if "tcu" in kinds and len(kinds) > 1:
+            return ("Can't connect: the transmission (TCU) channels are logged on their own. "
+                    "Disable the other parameters, or disable the TCU channels, and connect again.")
         bad = []
         for p in self.params:
             if not p.enabled:
                 continue
-            if getattr(p, "kind", "mem") == "can":
-                # CAN-decoded channels (Haldex): addr is a 29-bit frame id, not
-                # a RAM address, so the RAM-address limits don't apply.
+            if getattr(p, "kind", "mem") != "mem":
+                # Haldex channels (addr = a 29-bit frame id) and TCU ones (addr =
+                # a value's id): not RAM, so the RAM-address limits don't apply.
                 continue
             if p.addr <= 0:
                 bad.append(f"{p.name}: address is 0x0")
