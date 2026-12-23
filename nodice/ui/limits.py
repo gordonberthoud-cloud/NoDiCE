@@ -23,6 +23,8 @@ DROPS = ("If the connection drops while the boot area is being written, the ECU 
          "bench. So over Wireless this needs an adapter that keeps the file and finishes the flash by itself, like the "
          "WiCAN Pro does for the P1 engine ECU. Here this PC sends every byte.")
 
+CATCH_SENDS = 100       # messages a second that surely put one in the ECU's 20 ms after power-up
+
 
 class LimitsMixin:
 
@@ -124,6 +126,20 @@ class LimitsMixin:
             return True
         self._status("Flash cancelled: this adapter is slow. A faster one is strongly recommended.")
         return False
+
+    def _catch_speed(self):
+        """For the Wait for power-up popup: is the adapter quick enough? It writes nothing, so
+        a slow one may try. (Not tested yet is fine too: the test needs an ECU that answers.)"""
+        adapter = self.selected_elm()
+        if adapter is None:
+            return ""
+        speed = (self._elm_result(adapter) or {}).get("sends") or 0
+        if speed >= CATCH_SENDS:
+            return ""
+        return ((f"{adapter.title} sent {speed:.0f} messages a second in its test" if speed else
+                 f"NoDiCE doesn't know how fast {adapter.title} is")
+                + ", and the ECU only listens for about 20 ms after its power comes on. So it may take many tries. A "
+                  "J2534 adapter or a WiCAN Pro is much more likely to catch it.\n\n")
 
     def _file_why_not(self):
         """Does the file on the Flash card have a boot area that would be written too?"""

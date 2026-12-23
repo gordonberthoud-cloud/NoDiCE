@@ -1956,12 +1956,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         """For an ECU whose software crashes, so that Flash gets no answer."""
         if self.selected_platform() != platforms.DEFAULT or self.tcu_picked():
             self._status("Wait for power-up works on the P1 Bosch ME9.0 engine ECU only."); return
-        if self.selected_elm() is not None:
-            messagebox.showinfo("Not with this adapter", parent=self, message=(
-                "The ECU only listens for about 20 ms after its power comes on. An adapter of this kind is too slow "
-                "to catch that.\n\nUse a J2534 adapter or a WiCAN Pro for this."))
-            self._status("Not started: this adapter is too slow for Wait for power-up."); return
-        if self.wireless_on and not self.wican_does_it():       # from this PC it would be too slow
+        if self.wireless_on and self.selected_elm() is None and not self.wican_does_it():
             self._status("Not started: set CAN pins and speed on the Connection page back to the P1's first."); return
         if not messagebox.askokcancel(
                 "Wait for power-up", parent=self,
@@ -1974,7 +1969,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                         "If it isn't caught, switch the power off and on again while NoDiCE keeps trying. Once it is, "
                         "leave the power on and flash a good file.\n\n"
                         "In the car, the dash goes dark or shows warning lights until that flash has finished.\n\n"
-                        "This hasn't been tried on a real ECU yet."):
+                        + self._catch_speed() + "This hasn't been tried on a real ECU yet."):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         if self.wican_does_it():

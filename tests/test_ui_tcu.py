@@ -58,10 +58,15 @@ class TcuPage(RealWindow):
             run.call_args.args[0]()
             self.assertEqual(job.call_args.args[1], 0x7A)
             job.reset_mock(); run.reset_mock()
-            with mock.patch.object(a, "selected_elm", return_value=object()):
-                a._catch_btn.invoke()                # ELM327 kind: too slow
-            run.assert_not_called()
-            self.assertIn("too slow", self.boxes.showinfo.call_args.kwargs["message"])
+            # ELM327 kind: never refused, but told when it's slow. (An ECU that's dead can't be tested on.)
+            for result, slow in ((None, "doesn't know"), ({"sends": 30}, "30 messages a second"), ({"sends": 200}, None)):
+                with mock.patch.object(a, "selected_elm", return_value=mock.Mock(title="Pretend ELM")), \
+                        mock.patch.object(a, "_elm_result", return_value=result):
+                    a._catch_btn.invoke()
+                run.assert_called_once(); run.reset_mock()
+                text = self.boxes.askokcancel.call_args.kwargs["message"]
+                self.assertEqual("many tries" in text, bool(slow))
+                self.assertIn(slow or "", text)
         with mock.patch.object(a, "wican_does_it", return_value=True), \
                 mock.patch.object(a, "_wireless_run") as wireless:
             a._catch_btn.invoke()

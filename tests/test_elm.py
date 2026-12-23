@@ -76,6 +76,22 @@ class Jobs(Base):
         info = operations.identify_adapter(a)
         self.assertEqual((info["firmware"], info["api"]), ("ELM327 v2.2", "04.04"))
 
+    def test_wait_for_power_up(self):
+        """The ECU's power comes on after 1 s; here it listens long enough for a slow adapter too."""
+        a, start, usual, ecu = self.adapter(), time.monotonic(), self.car.send, {}
+
+        def send(can_id, data, wide, bus="hs"):
+            if bus == "hs" and data[:2] == b"\xFF\x86":
+                ecu["caught"] = ecu.get("caught") or 1 <= time.monotonic() - start < 2
+                return []
+            if bus == "hs" and data[:2] == b"\x7A\xC0":
+                return [(0x00400021, b"\x7A\xC6" + bytes(6))] if ecu.get("caught") else []
+            return usual(can_id, data, wide, bus)
+        self.car.send = send
+        self.assertTrue(operations.wait_for_power_up(a, 0x7A, on_status=self.said.append, seconds=8))
+        self.assertIn("Caught it", self.said[-1])
+        self.assertFalse([d for _b, _i, d, _w in self.car.got if d[:2] == b"\xFF\xC8"], "a wake-up would restart it")
+
     def test_haldex_scan_only_asks(self):
         dem = {b"\xA6\x00\x02\x01": b"\x14", b"\xA6\x00\x06\x01": bytes(range(8)), b"\xA6\x00\x15\x01": b"\x12\x34"}
         a = self.adapter()
