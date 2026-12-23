@@ -30,6 +30,7 @@ import customtkinter as ctk
 
 from .. import __version__
 from .. import checksums
+from .. import elm_test
 from .. import operations
 from .. import fast_ops
 from .. import updater
@@ -198,6 +199,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.baud_var = tk.StringVar(value=self.settings.get("baud") or "")
 
         self._chips = []                 # the "adapter, car    Change" buttons
+        self._gates, self._gates_due = [], None     # buttons some adapters can't do (limits.py)
         # Wired (J2534) or Wireless (WiCAN Pro, other Bluetooth adapters), see wireless.py.
         self.link_var = tk.StringVar(value=WIRELESS if self.settings.get("link") == WIRELESS else WIRED)
         self.wireless_var = tk.StringVar()
@@ -549,6 +551,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._baud_om.grid(row=0, column=3, sticky="we", padx=4, pady=5)
         timing = second_button(self._conn_adv, "Adapter timing test", lambda: self.canbus.timing_test(), width=150)
         timing.pack(anchor="w", padx=12, pady=(6, 4))
+        self._gate(timing, "log")
         self._apply_sort()
 
         self.conn_log = self._log_box(pane.bottom)
@@ -679,6 +682,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if hasattr(self, "dtc"):
             self.dtc.refresh_modules()            # module picker follows the platform
         self._apply_feature_gating()
+        self._gates_soon()
 
     def _platform_ok(self):
         """Gate before any car action. P1 runs as proven. Every other platform
@@ -964,6 +968,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._pin_start_btn = ctk.CTkButton(btns, text="Find PIN", height=36,
                                             command=self._crack_pin)
         self._pin_start_btn.pack(side="left")
+        self._gate(self._pin_start_btn, "log")
         second_button(btns, "Stop", self._on_stop, height=36, width=80).pack(side="left", padx=8)
 
         self.pin_result = ctk.CTkLabel(pane.top, text="", font=ctk.CTkFont(size=14, weight="bold"))
@@ -1198,12 +1203,17 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                         command=self._on_flash)
         self._flash_btn.pack(side="left")
         self._compare_btn = second_button(brow, "Compare ECU to file", self._on_compare, width=160)
+        for widget, need in ((self._read_btn, "read"), (self._flash_btn, "flash"), (self._compare_btn, "read"),
+                             (self._boot_box, "boot")):
+            self._gate(widget, need)
 
         # Tools row + Advanced
         tools = ctk.CTkFrame(pane.top, fg_color="transparent")
         tools.pack(fill="x", padx=4, pady=(4, 2))
         second_button(tools, "Stop", self._on_stop, width=80).pack(side="left")
-        second_button(tools, "Wake buses", self._on_wakeup, width=110).pack(side="left", padx=8)
+        wake = second_button(tools, "Wake buses", self._on_wakeup, width=110)
+        wake.pack(side="left", padx=8)
+        self._gate(wake, "log")
         self._catch_btn = second_button(tools, "Wait for power-up", self._on_wait_for_power_up, width=150)
         self._catch_btn.pack(side="left")
         self._adv_btn = second_button(tools, "Advanced  ▸", self._toggle_advanced, width=120)
@@ -1219,6 +1229,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         a2 = ctk.CTkFrame(self._adv, fg_color="transparent"); a2.pack(fill="x", padx=14, pady=3)
         ctk.CTkLabel(a2, text="Base address (for .bin):", width=190, anchor="w").pack(side="left")
         self.flash_base = ctk.CTkEntry(a2, width=110); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
+        self.flash_base.bind("<FocusOut>", lambda _e: self._gates_soon(), add="+")
+        self.flash_custom.bind("<FocusOut>", lambda _e: self._gates_soon(), add="+")
         self._sec_row_anchor = a2
         # Security access for the non-P1 platforms (NEVER TESTED). Volvo UDS
         # needs the car's 5-digit PIN; VAG needs the ECU's SA2 bytecode file.
@@ -1310,7 +1322,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._update_flash_file_info()       # which checksums can be corrected depends on it
 
     def _ask_allow_boot(self):
-        if not self.allow_boot_var.get():
+        if not self.allow_boot_var.get() or not self._boot_area_ok():
             return
         ok = messagebox.askyesno("Allow boot area writes?", parent=self, icon="warning", message=(
             "The boot area (0x0-0x1FFFF) holds the ECU's own bootloader, and the 0x90000 block holds "
@@ -1342,6 +1354,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.read_out.focus_set()
 
     def _update_flash_file_info(self):
+        self._gates_soon()
         path = self.flash_fw.get().strip()
         if not path:
             self._flash_info.configure(text=""); return
@@ -1425,6 +1438,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                            fg_color=theme.BLUE, hover_color=theme.BLUE_HOVER,
                                            command=self._toggle_connection)
         self._connect_btn.pack(side="left", padx=(0, 10))
+        self._gate(self._connect_btn, "log")
         # Big label, with a small "Space bar" line under it on the button itself.
         from .twoline import TwoLineButton
         self._log_btn = TwoLineButton(ctrl, text="", subtext="Space bar", width=260, height=46,
@@ -1654,11 +1668,12 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
     def _post(self, kind, payload=None):
         self.events.put((kind, payload))
 
-    def _run(self, fn, log="flasher", car=True, kind=None, wireless=False):
+    def _run(self, fn, log="flasher", car=True, kind=None, wireless=False, need=None):
         """Run `fn` on a worker thread. Errors go to the Messages of the page
         that started it (`log` = "conn" | "flasher" | "dash" | "live" | "pin" | "dtc"). Returns False if
         it couldn't start. While Wireless is picked, that adapter is used;
-        `wireless` = this is one of the wireless jobs' own (wireless.py, elm_ui.py)."""
+        `wireless` = this is one of the wireless jobs' own (wireless.py, elm_ui.py).
+        `need`: what the adapter has to be good for, if that isn't `kind` (limits.py)."""
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return False
         if self.selected_device() is None:
@@ -1669,7 +1684,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if car and not wireless and not self._platform_ok():
             return False
         if not wireless and self.selected_elm() is not None:
-            if car and not self._elm_allows(kind or "log"):
+            if car and not self._adapter_allows(need or kind or "log"):
                 return False
             return self._through_elm(fn, log, kind)
         if not wireless and self.wireless_on:
@@ -1981,7 +1996,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 operations.set_clock(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work, log="dash")
+        self._run(work, log="dash", need="body")
 
     def _on_find_body_bus(self):
         d, p = self.selected_device(), self.selected_pins()
@@ -1991,7 +2006,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 operations.find_body_bus(d, p, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work, log="dash")
+        self._run(work, log="dash", need="body")
 
     def _on_listen_body_bus(self):
         if not messagebox.askokcancel(
@@ -2007,7 +2022,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 operations.listen_body_bus(d, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work, log="dash")
+        self._run(work, log="dash", need="body")
 
     def _on_sleep_test(self):
         which = messagebox.askchoice(
@@ -2036,7 +2051,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 operations.dim_action(d, p, action, self._cb_status())
             finally:
                 self._note_traffic_log()
-        self._run(work, log="dash")
+        self._run(work, log="dash", need="body")
 
     def _on_test(self):
         if self.selected_elm() is not None:
@@ -2063,7 +2078,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         return True
 
     def _on_read(self):
-        if self._not_built_here() or not self._elm_allows("read"):
+        if self._not_built_here() or not self._adapter_allows("read"):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         out = self.read_out.get().strip()
@@ -2151,7 +2166,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._run(work, kind="read")
 
     def _on_flash(self):
-        if self._not_built_here() or not self._elm_allows("flash") or not self._elm_flash_ok():
+        if self._not_built_here() or not self._adapter_allows("flash") or not self._boot_area_ok():
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()
@@ -2163,6 +2178,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         except ValueError:
             self._status("Base address must be a number (e.g. 0x0)."); return
         if self.tcu_picked():
+            if not self._slow_flash_ok(elm_test.TCU_BYTES):
+                return
             self._tcu_flash(d, p, fw, sbl, base); return
         if self.settings.get("flash_warning"):
             choice, dont_show = FlashWarningDialog(self).show()
@@ -2177,6 +2194,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 self._status("Flash cancelled."); return
         by_itself = self.wican_does_it()
         if self._fast_loader():
+            if not self._slow_flash_ok(elm_test.FLASH_BYTES):
+                return
             if by_itself:
                 self._wireless_flash(FLASH)
             else:
@@ -2192,6 +2211,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
             self._status("Flash not started -- see the message."); return
+        if why := self._plan_why_not(plan):
+            self._say_why_not("flash", why); return
+        if not self._slow_flash_ok(plan["bytes"]):
+            return
         cs, fixed, image = plan.get("checksum"), [], None
         if cs is not None and not cs["ok"]:
             # Wrong checksums: flash a corrected copy, your file stays as it is.
@@ -2273,7 +2296,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             return None
 
     def _on_compare(self):
-        if not self._elm_allows("read"):
+        if not self._adapter_allows("read"):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
         fw = self.flash_fw.get().strip()

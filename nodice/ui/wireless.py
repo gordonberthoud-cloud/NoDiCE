@@ -24,12 +24,13 @@ from ..platforms import p1
 from ..platforms import registry as platforms
 from . import dialogs as messagebox
 from .elm_ui import ElmMixin
+from .limits import LimitsMixin
 
 WIRED, WIRELESS = "Wired", "Wireless"
 FLASH, COMPARE = "flash", "compare"
 
 
-class WirelessMixin(ElmMixin):
+class WirelessMixin(ElmMixin, LimitsMixin):
 
     # -- which connection? ----------------------------------------------------
     @property
@@ -88,8 +89,20 @@ class WirelessMixin(ElmMixin):
         if adapter is None:
             return ("Wireless: the WiCAN keeps the file on its memory card and flashes by itself, so a dropped "
                     "connection doesn't matter. Never tried on a real ECU yet: read first, then flash a spare one.")
-        note = f"{adapter.title}: {elm_test.describe(self._elm_result(adapter))}"
-        return note + (" It can't flash the TCU, whatever its test says." if self.tcu_picked() else "")
+        result = self._elm_result(adapter)
+        note = f"{adapter.title}: {elm_test.describe(result)}"
+        if self.tcu_picked() and elm_test.allows(result, "flash"):
+            minutes = elm_test.flash_minutes(result, elm_test.TCU_BYTES, "listen")
+            note += f" Flashing the TCU should take about {elm_test.time_text(minutes)}."
+        return note
+
+    def _boot_area_ok(self):
+        """Boot area writes need a job that goes on when the connection drops."""
+        why = self._why_not("boot")
+        if not self.allow_boot_var.get() or not why:
+            return True
+        self.allow_boot_var.set(False)
+        return self._say_why_not("boot", why + "\n\nThe box is unticked now. The rest of the flash doesn't need it.")
 
     def _show_wireless_list(self):
         labels = self.settings.sort_labels("wireless", [a.label for a in self.wireless])
@@ -208,7 +221,7 @@ class WirelessMixin(ElmMixin):
         """See that the adapter is ready for something that keeps it open (the
         Logger, the CAN bus page), then call then() on the UI thread."""
         if self.selected_elm() is not None:
-            if self._elm_allows("log"):
+            if self._adapter_allows("log"):
                 self._count_use()
                 then()
             return
