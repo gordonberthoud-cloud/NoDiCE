@@ -100,6 +100,9 @@ class RealWindow(unittest.TestCase):
 
     def setUp(self):
         self.errors.clear()
+        # A job that fails without the test expecting it. (The Windows build finds it in the real log.)
+        p = mock.patch.object(self.mod, "_write_error_log", lambda exc: self.errors.append(repr(exc)))
+        p.start(); self.addCleanup(p.stop)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
 
@@ -550,8 +553,10 @@ class Window(RealWindow):
         a._keep_elm_result(picked, dict(a._elm_result(picked), level="flash", why=[]))
         a.platform_var.set("P3")
         try:
-            self.assertTrue(a._adapter_allows("log"))
-            self.assertFalse(a._adapter_allows("read"))
+            with mock.patch.object(a, "_elm_test") as test:      # (this car doesn't speak P3)
+                self.assertTrue(a._adapter_allows("log"))
+                self.assertFalse(a._adapter_allows("read"))
+            self.assertTrue(test.called)
         finally:
             a.platform_var.set("P1")
 
