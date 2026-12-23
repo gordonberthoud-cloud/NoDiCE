@@ -296,6 +296,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         from .dtc_page import DtcPage
         self.dtc = DtcPage(self._view, self)
         self.frames["dtc"] = self.dtc
+        from .carconfig_page import CarConfigPage
+        self.carconfig = CarConfigPage(self._view, self)
+        self.frames["carconfig"] = self.carconfig
         from .dash_page import DashPage
         self.dash = DashPage(self._view, self)
         self.frames["dash"] = self.dash
@@ -368,11 +371,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     _NAV_GROUPS = (
         (None, (("connection", "Connection"),)),
         ("Car", (("flasher", "Flasher"), ("logger", "Logger"), ("dtc", "DTCs"),
-                 ("dash", "Dash and buses"), ("pin", "PIN"))),
+                 ("carconfig", "Car config"), ("dash", "Dash and buses"), ("pin", "PIN"))),
         ("Tools", (("canbus", "CAN bus"), ("convert", "Convert"))),
     )
     # Which capability a page needs to be visible (not listed = always).
-    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"), "pin": ("pin",)}
+    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"), "carconfig": ("carconfig",), "pin": ("pin",)}
 
     def _nav_visible(self, key, plat):
         caps = self._NAV_CAP.get(key)
@@ -397,6 +400,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._show("connection")         # current page was hidden
         if hasattr(self, "dash"):
             self.dash.refresh_platform(plat)
+        if hasattr(self, "carconfig"):
+            self.carconfig.refresh_platform(plat)
         # Checksum tools only where NoDiCE knows the tables.
         cs_box = getattr(self, "_cs_box", None)
         if cs_box is not None:
@@ -3702,6 +3707,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     which, text = payload
                     if which == "dtc":
                         self.dtc.log(text.strip())
+                    elif which == "carconfig":
+                        self.carconfig.log(text.strip())
                     else:
                         self._log(self._log_for(which), text)
                 elif kind == "show_messages":
@@ -3741,6 +3748,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self.dtc.show_software(payload)
                 elif kind == "dtc_haldex_live":
                     self.dtc.show_haldex_live(payload)
+                elif kind == "carconfig_result":
+                    self.carconfig.show(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "wireless_found":

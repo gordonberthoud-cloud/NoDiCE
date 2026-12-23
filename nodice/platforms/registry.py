@@ -106,10 +106,14 @@ def estimate_read_minutes(platform, nbytes):
 #   dimclock   set the dashboard clock
 #   dimset     dashboard display settings (units, clock format, tests)
 #   config     read + decode VIN / vehicle configuration from the CEM
+#   carconfig  the Car Config page (full plain-English CEM config decode)
 #   pin        PIN / security-access page
 # The CAN sniffer is always available and is not gated.
+# `carconfig` is D2-only: the full option decode reads the CEM with the D2
+# identity service (B9 FC). The option names are the P1 family's (S40/V50/C30/
+# C70); other D2 Volvos read the same way but can differ, which the page says.
 
-_D2_CAPS = {"read", "flash", "logger", "obd", "d2dtc", "dimclock", "dimset", "config"}
+_D2_CAPS = {"read", "flash", "logger", "obd", "d2dtc", "dimclock", "dimset", "config", "carconfig"}
 _UDS_CAPS = {"read", "flash", "logger", "obd", "config"}
 # The PIN page only appears, and only works, where NoDiCE can actually recover a
 # security PIN: the Volvo UDS platforms (P1_UDS/P2_UDS/P3/SPA). Those use a

@@ -28,6 +28,18 @@ class Platforms(unittest.TestCase):
         self.assertTrue(registry.has_cap("P3", "obd"))
         self.assertFalse(registry.has_cap("P3", "dimclock"))
 
+    def test_carconfig_page_only_on_d2(self):
+        # The Car Config page (full CEM config decode over D2 B9 FC) shows on
+        # the D2 Volvo platforms and nowhere else (UDS reads config a different
+        # way; Ford/VAG have no CEM config block).
+        for p in ("P1", "P2", "P2_250"):
+            self.assertTrue(registry.has_cap(p, "carconfig"), p)
+        # P80 keeps its own narrower cap set (its config block differs), and the
+        # UDS/Ford/VAG platforms don't read a CEM config block this way.
+        for p in ("P80", "P1_UDS", "P2_UDS", "P3", "SPA", "Ford_KWP", "Ford_UDS",
+                  "Ford_S197", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912"):
+            self.assertFalse(registry.has_cap(p, "carconfig"), p)
+
     def test_pin_page_only_on_volvo_uds(self):
         # The PIN page (brute-force the Volvo seed/key PIN) shows ONLY on the
         # Volvo UDS platforms -- never on D2 cars (no seed/key login) and never
