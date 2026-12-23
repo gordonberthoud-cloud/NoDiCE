@@ -365,7 +365,9 @@ class Window(RealWindow):
 
         def fails():
             raise fastloader.TooFast("This adapter can't keep up")
-        self.press(lambda: a._run(fails, kind="read"))
+        # (Not in the real error log: the Windows build takes anything in there for a fault.)
+        with mock.patch("nodice.ui.app._write_error_log", lambda exc: None):
+            self.press(lambda: a._run(fails, kind="read"))
         self.assertEqual(elm_test.level(a._elm_result(picked)), "log")
         # Another platform: nothing measured for reading there.
         a._keep_elm_result(picked, dict(a._elm_result(picked), level="flash", why=[]))
