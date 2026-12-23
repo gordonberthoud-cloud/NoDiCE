@@ -109,6 +109,13 @@ def fast_read_eeprom(device, ecu_addr, out_path, pins=p1.PINS_DEFAULT,
                 data = loader.read(lo, hi - lo, on_progress, should_stop)
                 if len(data) != hi - lo:
                     raise fl.FastLoaderError("Stopped before the EEPROM data was read -- nothing saved.")
+                # The engine software reads its calibration at file+0x400000, so the
+                # main flash may also appear at 0x400000. If these bytes are just the
+                # start of the main flash, they are not the EEPROM data: say so.
+                if data == loader.read(0, hi - lo):
+                    raise fl.FastLoaderError(
+                        "The bytes at 0x400000 are a copy of the start of the main flash, not the "
+                        "EEPROM data -- nothing saved. Please send the CAN log so this can be fixed.")
                 with open(out_path, "wb") as fh:
                     fh.write(data)
                 on_status(f"Saved {len(data)} bytes of EEPROM data to {out_path}")

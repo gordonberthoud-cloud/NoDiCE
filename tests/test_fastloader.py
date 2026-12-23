@@ -208,6 +208,19 @@ class JobsTest(unittest.TestCase):
             self.assertEqual(fh.read(), cmf[:0x400])
         self.assertIn(b"\xFF\xC8", b"".join(d[:2] for d in ecu.sent))   # woke the buses
 
+    def test_eeprom_read_refuses_a_flash_mirror(self):
+        img = make_image(13)
+        ecu = SimEcu(img)
+        self.addCleanup(ecu.close)
+        cmf_path = os.path.join(ecu.tmp, "cmf.bin")
+        with open(cmf_path, "wb") as fh:
+            fh.write(img[:0x80000])                      # 0x400000 shows the main flash
+        ecu.env["SIM_CMF"] = cmf_path
+        path = os.path.join(ecu.tmp, "eeprom.bin")
+        with self.assertRaises(fl.FastLoaderError):
+            self.run_job(ecu, fast_ops.fast_read_eeprom, path)
+        self.assertFalse(os.path.exists(path))
+
     def test_fast_read_job(self):
         img = make_image(11)
         ecu = SimEcu(img)
