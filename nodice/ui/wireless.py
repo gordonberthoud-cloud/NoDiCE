@@ -308,6 +308,10 @@ class WirelessMixin(ElmMixin):
             client.wake_and_set_clock(self._cb_status())
         self._wireless_run(work, "dash" if self._page == "dash" else "flasher", card=False)
 
+    def _wireless_catch(self, client):
+        self._not_busy(client)
+        client.wait_for_power_up(self._cb_status(), self.stop_flag.is_set)
+
     def _wireless_logger_session(self, adapter):
         return wican_log.WicanLoggerSession(adapter, self.params, wican_link.PASSWORDS.get(adapter),
                                             on_status=lambda m: self._post("loggerstatus", m))

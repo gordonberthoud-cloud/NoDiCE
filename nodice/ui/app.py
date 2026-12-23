@@ -1204,6 +1204,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         tools.pack(fill="x", padx=4, pady=(4, 2))
         second_button(tools, "Stop", self._on_stop, width=80).pack(side="left")
         second_button(tools, "Wake buses", self._on_wakeup, width=110).pack(side="left", padx=8)
+        self._catch_btn = second_button(tools, "Wait for power-up", self._on_wait_for_power_up, width=150)
+        self._catch_btn.pack(side="left")
         self._adv_btn = second_button(tools, "Advanced  ▸", self._toggle_advanced, width=120)
         self._adv_btn.pack(side="right")
 
@@ -1934,6 +1936,41 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         d, p = self.selected_device(), self.selected_pins()
         self._run(lambda: operations.wakeup(d, p, self._cb_status()),
                   log="dash" if self._page == "dash" else "flasher")
+
+    def _on_wait_for_power_up(self):
+        """For an ECU whose software crashes, so that Flash gets no answer."""
+        if self.selected_platform() != platforms.DEFAULT or self.tcu_picked():
+            self._status("Wait for power-up works on the P1 Bosch ME9.0 engine ECU only."); return
+        if self.selected_elm() is not None:
+            messagebox.showinfo("Not with this adapter", parent=self, message=(
+                "The ECU only listens for about 20 ms after its power comes on. An adapter of this kind is too slow "
+                "to catch that.\n\nUse a J2534 adapter or a WiCAN Pro for this."))
+            self._status("Not started: this adapter is too slow for Wait for power-up."); return
+        if self.wireless_on and not self.wican_does_it():       # from this PC it would be too slow
+            self._status("Not started: set CAN pins and speed on the Connection page back to the P1's first."); return
+        if not messagebox.askokcancel(
+                "Wait for power-up", parent=self,
+                message="Use this when a flash finished but the engine ECU doesn't answer any more. It catches the ECU's "
+                        "bootloader in the short moment before the software starts. It writes nothing.\n\n"
+                        "1. Switch the ECU's power off: key off for a minute, or its fuse out, or the bench supply off. "
+                        "Leave the adapter powered.\n"
+                        "2. Press OK.\n"
+                        "3. Switch the ECU's power on.\n\n"
+                        "If it isn't caught, switch the power off and on again while NoDiCE keeps trying. Once it is, "
+                        "leave the power on and flash a good file.\n\n"
+                        "This hasn't been tried on a real ECU yet."):
+            return
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        if self.wican_does_it():
+            self._wireless_run(self._wireless_catch, "flasher", card=False)
+            return
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.wait_for_power_up(d, ecu, p, self._cb_status(), self.stop_flag.is_set)
+            finally:
+                self._note_traffic_log()
+        self._run(work)
 
     def _on_set_clock(self):
         d, p = self.selected_device(), self.selected_pins()

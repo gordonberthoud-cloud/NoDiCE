@@ -2,7 +2,9 @@
 
 import os
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from nodice import operations
 from nodice.can.frame import CanFrame
@@ -159,6 +161,128 @@ class Me9Write(unittest.TestCase):
     def test_write_without_erase_is_refused(self):
         with self.assertRaises(RuntimeError):
             bl.write_me9(FakeMe9(), 0x7A, [(0x20000, b"\x01" * 60)])
+
+
+class MarkedEcu(FakeMe9):
+    """Zeroes marker 2 and really erases just the block when told 0x1E0000."""
+
+    def send(self, frame, timeout_ms=200):
+        d = bytes(frame.data)
+        if d[:2] == b"\x7A\xF8" and self.addr == 0x1E0000:
+            kept = {a: b for a, b in self.mem.items() if not 0x1E0000 <= a < 0x1F0000}
+            super().send(frame, timeout_ms)
+            self.mem = kept
+            return
+        super().send(frame, timeout_ms)
+
+    def marker(self):
+        return bytes(self.mem.get(bl.ME9_MARKER_2 + i, 0xFF) for i in range(4))
+
+
+class FailedFlash(unittest.TestCase):
+    DATA = b"\x11" * 0x400 + b"\xFF" * 0x800 + b"\x5A" * 0x400      # ends with marker 2
+    AT = 0x1F0000 - 0x1000
+
+    def flash(self, ecu, data=DATA, at=AT):
+        bl.erase_me9(ecu, 0x7A)
+        with self.assertRaises(RuntimeError) as cm:
+            bl.write_me9(ecu, 0x7A, [(at, data)])
+        return str(cm.exception)
+
+    def test_failed_verify_after_the_marker_unmarks_it(self):
+        ecu = MarkedEcu()
+        real = ecu.send_many
+        lost = []
+        def lose_one(frames, t=200):              # one lost frame early on, unnoticed
+            if not lost:
+                lost.append(frames.pop(3))
+            real(frames, t)
+        ecu.send_many = lose_one
+        text = self.flash(ecu)
+        self.assertIn("Verify failed", text)
+        self.assertIn("Keep the power on and flash again straight away", text)
+        self.assertIn("waits in its bootloader", text)
+        self.assertEqual(ecu.marker(), b"\xFF" * 4)
+
+    def test_says_so_when_it_cannot_be_unmarked(self):
+        ecu = MarkedEcu()
+        real = ecu.send
+        def send(frame, t=200):
+            real(frame, t)
+            if bytes(frame.data[:2]) == b"\x7A\xB4":
+                ecu.queue = [bytes([0x7A, 0xB1, 0x69, 0, 0, 0, 0, 0])]
+        ecu.send = send
+        text = self.flash(ecu)
+        self.assertIn("may try to start it", text)
+        self.assertIn("Keep the power on and flash again straight away", text)
+        self.assertIn("Wait for power-up", text)
+
+    def test_before_the_marker_nothing_more_is_erased(self):
+        ecu = MarkedEcu()
+        real = ecu.send_many
+        ecu.send_many = lambda frames, t=200: real(frames[1:], t)
+        erases = []
+        send = ecu.send
+        def spy(frame, t=200):
+            if frame.data[1] == 0xF8:
+                erases.append(ecu.addr)
+            send(frame, t)
+        ecu.send = spy
+        text = self.flash(ecu, b"\x33" * 0x400, 0x20000)
+        self.assertEqual(erases, [0x20000])
+        self.assertIn("Keep the power on and flash again straight away", text)
+
+
+class PoweredOn:
+    """An ME9 whose software crashes: after `on_after` calls its power comes on,
+    it listens for the sleep message for `window_s`, then it's gone for good."""
+
+    def __init__(self, on_after=30, window_s=0.02):
+        self.n, self.on_after, self.window_s = 0, on_after, window_s
+        self.on_at, self.caught, self.queue, self.sleeps = None, False, [], 0
+
+    def send(self, frame, timeout_ms=200):
+        self.n += 1
+        if self.n < self.on_after:
+            raise RuntimeError("nobody confirmed the message")
+        now = time.monotonic()
+        self.on_at = self.on_at or now
+        d = bytes(frame.data)
+        if d[:2] == b"\xFF\x86":
+            self.sleeps += 1
+            self.caught |= now - self.on_at < self.window_s
+        elif d[:2] == b"\x7A\xC0" and self.caught:
+            self.queue.append(CanFrame(0x1, b"\x7A\xC6" + bytes(6), extended=True))
+
+    def receive(self, max_frames=16, timeout_ms=100):
+        got, self.queue = self.queue, []
+        return got
+
+
+class CatchAtPowerUp(unittest.TestCase):
+    def test_caught(self):
+        ecu, body = PoweredOn(), PoweredOn(on_after=1)
+        self.assertTrue(bl.catch_at_power_up(ecu, [body], 0x7A, 5))
+        self.assertGreaterEqual(body.sleeps, 1)
+
+    def test_missed_and_stopped(self):
+        self.assertIs(bl.catch_at_power_up(PoweredOn(window_s=-1), [], 0x7A, 0.3), False)
+        self.assertIsNone(bl.catch_at_power_up(PoweredOn(), [], 0x7A, 5, should_stop=lambda: True))
+
+    def test_job_wakes_the_car_only_when_not_caught(self):
+        class Conn:
+            ms = ms_error = None
+            def __init__(self, ecu): self.can, self.buses = ecu, [ecu]
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        for window, want in ((0.5, True), (-1, False)):
+            woken, log = [], []
+            with mock.patch.object(operations, "D2Connection", lambda *a, **k: Conn(PoweredOn(window_s=window))), \
+                    mock.patch.object(operations, "_new_recorder", lambda *a, **k: None), \
+                    mock.patch.object(operations, "_wake_buses", lambda *a: woken.append(1)):
+                self.assertIs(operations.wait_for_power_up(None, 0x7A, on_status=log.append, seconds=0.5), want)
+            self.assertEqual(bool(woken), not want)
+            self.assertEqual("Caught it" in log[-1], want)
 
 
 class Me9Plan(unittest.TestCase):

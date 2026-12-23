@@ -37,6 +37,13 @@ def build_sim():
     return SIM
 
 
+POWER_CUT = 5              # the pretend ECU's exit code with SIM_POWER_CUT
+
+
+class PowerCut(Exception):
+    pass
+
+
 class SimEcu(CanChannel):
     def __init__(self, flash=None, env=None, drop_rx=None):
         self.tmp = tempfile.mkdtemp(prefix="nodice-sim-")
@@ -87,6 +94,8 @@ class SimEcu(CanChannel):
                 break
             data = os.read(self.proc.stdout.fileno(), 8 * 256)
             if not data:
+                if self.proc.wait(5) == POWER_CUT:
+                    raise PowerCut("the pretend ECU lost its power")   # don't wait for answers
                 break
             self._buf = getattr(self, "_buf", b"") + data
             while len(self._buf) >= 8:

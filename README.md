@@ -87,6 +87,10 @@ auto-select-platform).
 - **Loaders:** the stock Volvo bootloader, or NoDiCE's own **fast loader**
   (reads all 2 MB, then rewrites only the blocks that differ). Fast **read** is
   proven on a real ME9; fast **write** is experimental — try it on a spare ECU.
+- **If a flash is cut short:** the ECU waits in its bootloader. Keep the power on
+  and flash again. **Wait for power-up** is for an ECU that was flashed but
+  crashes: it catches the bootloader in the moment before the software starts
+  (new, not tried on a real ECU yet).
 - **Advanced → Checksums:** see which blocks of a 2 MB P1 ME9.0 `.bin` are wrong
   and save a corrected copy. File only; nothing is sent to the car.
 
