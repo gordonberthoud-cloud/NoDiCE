@@ -245,7 +245,7 @@ class ElmBus(BodyBus):
             self.volts = float(said) or None
         except ValueError:
             self.volts = None
-        self._volts_at = time.monotonic()
+        self._volts_at = time.perf_counter()
 
     # -- one channel at a time -------------------------------------------------------
     def attach(self, channel, baudrate):
@@ -304,7 +304,7 @@ class ElmBus(BodyBus):
 
     def listen(self):
         with self.lock:
-            if self._done and self._everything()[1] == 0 and time.monotonic() - self._asked_at > self.ASIDE_S:
+            if self._done and self._everything()[1] == 0 and time.perf_counter() - self._asked_at > self.ASIDE_S:
                 self.widen()
             super().listen()
 
@@ -344,7 +344,7 @@ class ElmBus(BodyBus):
         with self.lock:
             if wide != self._wide:
                 self._select(wide)
-            if time.monotonic() - self._volts_at > self.VOLTS_S:
+            if time.perf_counter() - self._volts_at > self.VOLTS_S:
                 self._measure()
             if can_id != self._id:
                 if wide:
@@ -393,6 +393,6 @@ class ElmBus(BodyBus):
             if self._everything()[1]:                # (somebody who asked for every frame gets them all)
                 only = self._ids.get(self._asked[0])
         self._let_through(*(self._everything() if only is None else (only, ALL_BITS)))
-        self._sent, self._got, self._whole, self._asked_at = data, 0, False, time.monotonic()
+        self._sent, self._got, self._whole, self._asked_at = data, 0, False, time.perf_counter()
         # The same question as before: it needn't wait for more answers than last time.
         return f"{before[1]:X}" if self.count_answers and before[0] == data and before[1] < 16 else ""

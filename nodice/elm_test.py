@@ -100,8 +100,8 @@ class _Car:
         self.can.clear_rx()
         self.can.send(frame, timeout_ms)
         sid = frame.data[2] if self.d2 else 1
-        out, end = [], time.monotonic() + timeout_ms / 1000
-        while (left := end - time.monotonic()) > 0:
+        out, end = [], time.perf_counter() + timeout_ms / 1000
+        while (left := end - time.perf_counter()) > 0:
             got = self.can.receive_one(int(left * 1000) + 1)
             if got is None:
                 break
@@ -181,13 +181,13 @@ def _run(lib, platform, pins, say, stopping, result):
             bus.count_answers = True
         elif not n:
             say(f"Asking {ASKS} times whether the answer is always the same...")
-        t = time.monotonic()
+        t = time.perf_counter()
         try:
             answers.append(tuple(car.ask()))
         except J2534Error:
             lib.check_link()
             answers.append(())
-        times.append(time.monotonic() - t)
+        times.append(time.perf_counter() - t)
     right = Counter(a for a in answers if a).most_common(1)
     right = right[0][0] if right else None
     wrong = [a != right for a in answers]
@@ -269,11 +269,11 @@ def _send_speed(car, check):
     """Frames a second when nothing has to be answered in between."""
     check()
     frame = car.question
-    start = time.monotonic()
+    start = time.perf_counter()
     for _ in range(SENDS // 10):
         check()
         car.can.send_many([frame] * 10)
-    return round(SENDS / (time.monotonic() - start), 1)
+    return round(SENDS / (time.perf_counter() - start), 1)
 
 
 def report(result):
