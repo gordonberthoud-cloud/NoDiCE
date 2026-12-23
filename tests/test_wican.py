@@ -104,10 +104,10 @@ class ScriptTest(unittest.TestCase):
     def wican(self, ecu, image=SMALL_NEW):
         return PretendWican(ecu, wican.build_job(image))
 
-    def flash(self, w, where="bench", wake=True):
+    def flash(self, w, wake=True):
         """True = it says that everything has been written. wake: ten seconds
         later the WiCAN has woken the car, and with it the ECU."""
-        ok = w.run(mode="flash", where=where)
+        ok = w.run(mode="flash")
         if w.phases[-1] in ("written", "failed"):            # it ended, so the car can be woken
             self.assertTrue(w.committed)
             self.assertEqual((ok, w.lock), (not w.abort, "failed" if w.abort else "idle"))
@@ -214,30 +214,11 @@ class ScriptTest(unittest.TestCase):
     # ---- refusals, before anything is touched --------------------------------
 
     def refused(self, w, ecu, text, **params):
-        self.assertFalse(w.run(**dict({"mode": "flash", "where": "bench"}, **params)))
+        self.assertFalse(w.run(**dict({"mode": "flash"}, **params)))
         self.assertIn(text, w.error)
         self.assertFalse(w.committed)
         if ecu.proc is not None:
             self.assertEqual(ecu.flash(), SMALL_OLD)
-
-    def test_must_say_where(self):
-        ecu = self.ecu()
-        w = self.wican(ecu)
-        for where in (None, "", True, "garage"):
-            self.refused(w, ecu, "where the ECU is", where=where)
-        self.assertEqual(w.sent, [])
-
-    def test_stops_in_a_car(self):
-        # The central module answers the VIN question (or refuses it).
-        for reply in ("8F50F9FB59563100", "CB507FB912000000"):
-            for lose in (0, 2):                               # even if the first two get lost
-                with self.subTest(reply=reply, lose=lose):
-                    ecu = self.ecu()
-                    w = self.wican(ecu)
-                    car = Car(ecu, reply, lose)
-                    self.refused(w, ecu, "this ECU is in a car")
-                    self.assertEqual(car.sleeps, 0)
-                    self.assertEqual({d[:2] for d in w.sent}, {b"\xCB\x50"})
 
     # ---- reading -------------------------------------------------------------
 
@@ -360,7 +341,7 @@ class ScriptTest(unittest.TestCase):
     def test_stock_loader(self):
         ecu, w = self.stock(new=changed(0x100, 0x90100, old=TINY_NEW))
         car = Car(ecu)
-        self.assertTrue(self.flash(w, "car", wake=False), w.log)
+        self.assertTrue(self.flash(w, wake=False), w.log)
         self.assertFalse(ecu.overrun)
         self.assertEqual(w.phases[-4:], ["erase", "write", "verify", "written"])
         self.assertGreater(ecu.writes, 1000)
@@ -454,15 +435,14 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(w.sent, [])
 
     def flash_quietly(self, w):
-        return w.run(mode="flash", where="car")
+        return w.run(mode="flash")
 
-    # ---- in a car, after a yes ------------------------------------------------
+    # ---- in a car --------------------------------------------------------
 
     def test_flash_in_a_car(self):
         ecu = self.ecu()
         car, w = Car(ecu), self.wican(ecu)
-        self.assertTrue(self.flash(w, "car", wake=False), w.log)
-        self.assertEqual(car.asked, 0)
+        self.assertTrue(self.flash(w, wake=False), w.log)
         # Asleep before anything else, and until the end: the WiCAN still has
         # the body bus locked, and that one must never be the only one asleep.
         first = next(i for i, d in enumerate(w.sent) if d[:2] != b"\xFF\x86")
@@ -475,7 +455,7 @@ class ScriptTest(unittest.TestCase):
     def test_a_flash_that_fails_wakes_the_car_too(self):
         ecu = self.ecu(SIM_FAIL_PROGRAM=0x50020)
         car, w = Car(ecu), self.wican(ecu)
-        self.assertFalse(self.flash(w, "car", wake=False))
+        self.assertFalse(self.flash(w, wake=False))
         self.assertEqual(w.phases[-1], "failed")
         self.assertTrue(w.tick())
         self.assertAwake(car, w)
@@ -483,7 +463,7 @@ class ScriptTest(unittest.TestCase):
     def test_waking_is_tried_again(self):
         ecu = self.ecu()
         car, w = Car(ecu), self.wican(ecu)
-        self.assertTrue(self.flash(w, "car", wake=False), w.log)
+        self.assertTrue(self.flash(w, wake=False), w.log)
         w.body_deaf = 2
         for left in (b"4", b"3", b"0"):
             self.assertTrue(w.tick())
@@ -520,8 +500,7 @@ class ScriptTest(unittest.TestCase):
     def test_compare_in_a_car_wakes_it_again(self):
         ecu = self.ecu()
         car, w = Car(ecu), self.wican(ecu)
-        self.assertTrue(w.run(), w.log)                      # changes nothing, so it doesn't ask
-        self.assertEqual(car.asked, 0)
+        self.assertTrue(w.run(), w.log)
         self.assertAwake(car, w)
         self.assertEqual(ecu.flash(), SMALL_OLD)
 
@@ -529,30 +508,26 @@ class ScriptTest(unittest.TestCase):
         ecu = self.ecu()
         car, w = Car(ecu), self.wican(ecu)
         w.on_send = lambda d: "lose" if d[:2] == b"\x7A\xC0" else None
-        self.refused(w, ecu, "did not start its bootloader", where="car")
+        self.refused(w, ecu, "did not start its bootloader")
         self.assertAwake(car, w)
 
     def test_cut_short_in_a_car_then_again(self):
-        # The car stays asleep, so its central module is quiet the next time:
-        # it must work whether or not the car is mentioned.
-        for where in ("bench", "car"):
-            with self.subTest(where):
-                ecu = self.ecu()
-                car, w = Car(ecu), self.wican(ecu)
-                n = [0]
+        ecu = self.ecu()
+        car, w = Car(ecu), self.wican(ecu)
+        n = [0]
 
-                def unplug(_d):
-                    n[0] += 1
-                    if n[0] == 2500:
-                        raise Unplugged
-                w.on_send = unplug
-                self.assertFalse(w.run(mode="flash", where="car"))
-                self.assertTrue(w.committed)
-                self.assertEqual((car.asleep, car.wakes), (True, 0))
-                w.on_send = lambda d: None
-                self.assertTrue(self.flash(w, where), w.log)
-                self.assertAwake(car, w)
-                self.assertEqual(ecu.flash(), SMALL_NEW)
+        def unplug(_d):
+            n[0] += 1
+            if n[0] == 2500:
+                raise Unplugged
+        w.on_send = unplug
+        self.assertFalse(w.run(mode="flash"))
+        self.assertTrue(w.committed)
+        self.assertEqual((car.asleep, car.wakes), (True, 0))
+        w.on_send = lambda d: None
+        self.assertTrue(self.flash(w), w.log)
+        self.assertAwake(car, w)
+        self.assertEqual(ecu.flash(), SMALL_NEW)
 
     def test_damaged_or_cut_job_file(self):
         good = wican.build_job(SMALL_NEW)

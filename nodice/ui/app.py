@@ -296,6 +296,9 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         from .dtc_page import DtcPage
         self.dtc = DtcPage(self._view, self)
         self.frames["dtc"] = self.dtc
+        from .carconfig_page import CarConfigPage
+        self.carconfig = CarConfigPage(self._view, self)
+        self.frames["carconfig"] = self.carconfig
         from .dash_page import DashPage
         self.dash = DashPage(self._view, self)
         self.frames["dash"] = self.dash
@@ -368,11 +371,11 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     _NAV_GROUPS = (
         (None, (("connection", "Connection"),)),
         ("Car", (("flasher", "Flasher"), ("logger", "Logger"), ("dtc", "DTCs"),
-                 ("dash", "Dash and buses"), ("pin", "PIN"))),
+                 ("carconfig", "Car config"), ("dash", "Dash and buses"), ("pin", "PIN"))),
         ("Tools", (("canbus", "CAN bus"), ("convert", "Convert"))),
     )
     # Which capability a page needs to be visible (not listed = always).
-    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"), "pin": ("pin",)}
+    _NAV_CAP = {"logger": ("logger",), "dtc": ("obd", "d2dtc"), "carconfig": ("carconfig",), "pin": ("pin",)}
 
     def _nav_visible(self, key, plat):
         caps = self._NAV_CAP.get(key)
@@ -397,6 +400,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
             self._show("connection")         # current page was hidden
         if hasattr(self, "dash"):
             self.dash.refresh_platform(plat)
+        if hasattr(self, "carconfig"):
+            self.carconfig.refresh_platform(plat)
         # Checksum tools only where NoDiCE knows the tables.
         cs_box = getattr(self, "_cs_box", None)
         if cs_box is not None:
@@ -1073,6 +1078,7 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
     READ_AREAS = (
         ("Whole flash, both areas (2 MB file)", "whole"),
         ("Maps only 0x1C2000-0x1DFFFF", (0x1C2000, 0x1E0000)),
+        ("EEPROM data, 1 KB (NoDiCE fast loader)", "eeprom"),
         ("Custom address and size...", "custom"),
     )
 
@@ -1979,6 +1985,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
         if not out:
             self._status("Choose where to save the read (Save to)."); return
         area = self._read_area()
+        if area == "eeprom":
+            self._read_eeprom(d, p, ecu, out); return
         image_size = None
         if area == "whole":
             regions, image_size = list(p1.ME9_FLASH_REGIONS), p1.ME9_FULL_IMAGE_SIZE
@@ -2029,6 +2037,32 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                 self._note_traffic_log()
         if not self._read_time_ok(total, fast=fast):
             self._status("Read not started."); return
+        if not self._battery_ok_to_start("read"):
+            self._status("Read not started."); return
+        self._run(work, kind="read")
+
+    def _read_eeprom(self, d, p, ecu, out):
+        """P1 ME9.0 EEPROM data (1 KB at 0x400000) into its own file. Read-only."""
+        if not self._fast_loader():
+            messagebox.showinfo(
+                "EEPROM needs the fast loader", parent=self,
+                message="Volvo's loader can't reach the EEPROM data (it sits in the CPU's own flash at "
+                        "0x400000). Set Loader to \"NoDiCE fast (experimental)\" and try again.")
+            self._status("EEPROM read not started -- choose the NoDiCE fast loader."); return
+        if self.wican_does_it():
+            messagebox.showinfo("EEPROM over WiCAN", parent=self,
+                                message="EEPROM reads go through the cable adapter for now.")
+            self._status("EEPROM read not started."); return
+        total = fast_ops.EEPROM_AREA[1] - fast_ops.EEPROM_AREA[0]
+        def work():
+            inc = self._cb_progress(total)
+            operations.last_traffic_log = None
+            try:
+                n = fast_ops.fast_read_eeprom(d, ecu, out, pins=p, on_status=self._cb_status(),
+                                              on_progress=inc, should_stop=self._should_stop_or_pause)
+                self._post("log", ("flasher", f"  Read {n} bytes of EEPROM data -> {out}"))
+            finally:
+                self._note_traffic_log()
         if not self._battery_ok_to_start("read"):
             self._status("Read not started."); return
         self._run(work, kind="read")
@@ -3702,6 +3736,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     which, text = payload
                     if which == "dtc":
                         self.dtc.log(text.strip())
+                    elif which == "carconfig":
+                        self.carconfig.log(text.strip())
                     else:
                         self._log(self._log_for(which), text)
                 elif kind == "show_messages":
@@ -3741,6 +3777,8 @@ class NoDiceApp(WirelessMixin, ctk.CTk):
                     self.dtc.show_software(payload)
                 elif kind == "dtc_haldex_live":
                     self.dtc.show_haldex_live(payload)
+                elif kind == "carconfig_result":
+                    self.carconfig.show(payload)
                 elif kind == "identified":
                     self._on_identified(payload)
                 elif kind == "wireless_found":

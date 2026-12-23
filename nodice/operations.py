@@ -723,6 +723,37 @@ def read_volvo_dtcs(device, pins=p1.PINS_DEFAULT, on_status=None):
     return {"raw": raw, "codes": parse_volvo_dtcs(raw)}
 
 
+def read_car_config(device, pins=p1.PINS_DEFAULT, on_status=None):
+    """Read and decode the CEM's car configuration (read-only).
+
+    Asks the CEM (0x50) for vehicle identity (B9 FB) and the car-configuration
+    block (B9 FC), the same read-only requests the Identify button uses, then
+    decodes every byte into plain English via nodice.car_config. Changing any
+    of it needs the car's CEM PIN (service A3) plus the write command, neither
+    of which NoDiCE has, so this only reads. Raw bytes are kept for debugging.
+    """
+    from . import car_config
+    on_status = on_status or (lambda m: None)
+    result = {}
+    with D2Connection(device, pins) as conn:
+        on_status("Asking the CEM for vehicle identity...")
+        try:
+            raw = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB])
+            result["identity_raw"] = raw
+            result["identity"] = car_config.decode_identity(raw)
+        except Exception as exc:  # noqa: BLE001 - shown; the config read still runs
+            result["identity_error"] = str(exc)
+        on_status("Asking the CEM for the car configuration...")
+        try:
+            raw = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFC])
+            result["config_raw"] = raw
+            result["config"] = car_config.decode_car_config(raw)
+        except Exception as exc:  # noqa: BLE001
+            result["config_error"] = str(exc)
+    on_status("Car configuration read.")
+    return result
+
+
 def parse_volvo_dtcs(raw, prefix="ECM"):
     """AE 11 reply (after module + EE 11): 2-byte codes, shown the way VIDA does,
     <module>-XXXX. Confirmed on Gordon's P1 ME9 (74 0C 22 00 29 00 -> ECM-740C,

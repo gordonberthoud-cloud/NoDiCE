@@ -101,7 +101,6 @@ def _speed(kbit):
 
 PHASES = {
     "check the file": "Checking the file on the memory card",
-    "look for a car": "Checking whether the ECU is in a car",
     "start the bootloader": "Starting the ECU's bootloader",
     "send the loader": "Sending the loader to the ECU",
     "compare": "Comparing the ECU with the file",
@@ -115,10 +114,6 @@ PHASES = {
 
 class WicanError(Exception):
     """The WiCAN said no, or something about it isn't right."""
-
-
-class InACar(WicanError):
-    """The script found a car around the ECU and wasn't told to expect one."""
 
 
 class PasswordNeeded(WicanError):
@@ -659,15 +654,10 @@ class Wican:
         except WicanError:
             pass                                     # it has nothing to hold off
 
-    def start(self, mode, in_car=False):
-        """Start the job that was sent; in_car=True only after asking the user
-        (without it a flash ends with InACar if there is a car). Returns the
-        run's number."""
+    def start(self, mode):
+        """Start the job that was sent. Returns the run's number."""
         self._wait_for_chip()
-        params = {"job": JOB, "mode": mode}
-        if mode == "flash":
-            params["where"] = "car" if in_car else "bench"
-        return self._start({"path": SCRIPT, "params": params})
+        return self._start({"path": SCRIPT, "params": {"job": JOB, "mode": mode}})
 
     def start_text(self, script, params):
         """Start a script that isn't on the card (8 KB at most, all included)."""
@@ -831,9 +821,7 @@ class Wican:
             return
         why = str(result.get("error") or "the script ended without saying why")
         asleep = ""
-        if "this ECU is in a car" in why:
-            raise InACar("The WiCAN found itself in a car. Nothing was changed.")
-        if st.get("lock") == "idle" and st.get("phase") not in ("", "check the file", "look for a car"):
+        if st.get("lock") == "idle" and st.get("phase") not in ("", "check the file"):
             # Nothing was written. If it was cut off it couldn't wake the car.
             try:
                 self.wake()

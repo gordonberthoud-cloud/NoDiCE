@@ -8,9 +8,8 @@ delay.
 WiCAN Pro or a real ECU.** NoDiCE's fast loader has
 read a real ECU correctly (2026-12-21) but has not written one yet.
 
-**Flash a spare ECU the first time.** Before a flash the script asks the
-car's central module for the VIN. If it answers, the script stops, NoDiCE says
-the ECU is in a car and what that means, and only goes on after a yes.
+It flashes in the car or on the bench, with the same questions as a wired flash
+and nothing extra. A spare ECU is the safer first try; have a wired adapter at hand.
 
 ## In a car
 
@@ -45,7 +44,7 @@ In NoDiCE: Connection page, pick **Wireless**, Search, then use the Flasher
 page (Read, Compare, Flash, Wake buses) and the Logger page as usual.
 
 Order for the first tests: Detect, log, read, compare that read with the ECU,
-then flash a spare ECU.
+then flash.
 
 | File | What it is |
 |---|---|
@@ -107,8 +106,8 @@ flash that was cut short is fine.
 
 ## What a flash does with NoDiCE fast
 
-1. Checks the job file, looks whether it's in a car, puts both buses to sleep, starts the ECU's own
-   bootloader and loads NoDiCE's fast loader into its memory.
+1. Checks the job file, puts both buses to sleep, starts the ECU's own bootloader
+   and loads NoDiCE's fast loader into its memory.
 2. Compares every block with the file. Nothing has been changed so far.
 3. Locks the WiCAN, erases the block with the "software complete" marker, then
    erases and writes the blocks that differ, 4 KB at a time. Each 4 KB has a
@@ -164,8 +163,8 @@ passkey of your choice, and the WiCAN paired in Windows' Bluetooth settings.
   Rules and timers of your own stay as they are.
 - Start it as an async run:
   `POST /api/scripts/run {"path": "/sd/nodice/p1_me9_flash.be", "async": true,
-  "params": {"job": "/sd/nodice/job", "mode": "flash", "where": "bench"}}`
-  (`"car"` for one in a car). Without `mode` it only compares. The job lies there in parts (`job.0`,
+  "params": {"job": "/sd/nodice/job", "mode": "flash"}}`.
+  Without `mode` it only compares. The job lies there in parts (`job.0`,
   `job.1`, ...) because the WiCAN takes files of 2 MB at most.
 
 ## Tests

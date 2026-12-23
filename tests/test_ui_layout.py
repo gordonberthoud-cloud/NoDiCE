@@ -435,13 +435,13 @@ class Window(RealWindow):
                 sent.append(bytes(image))
                 return True
 
-            def start(self, _mode, _in_car):
+            def start(self, _mode):
                 return 1
 
             def follow(self, *_a):
                 pass
 
-        with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(Client(), False)), \
+        with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(Client())), \
                 mock.patch.object(wireless.messagebox, "showwarning"), \
                 mock.patch.object(wireless.messagebox, "askyesno", return_value=True) as ask:
             a._wireless_flash(mode)
@@ -498,7 +498,7 @@ class Window(RealWindow):
             client.busy.return_value = False
             client.send_job.side_effect = lambda *args: sent.append(args[4]) or True
             a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, path)
-            with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(client, False)), \
+            with mock.patch.object(a, "_wireless_run", lambda work, *_a, **_k: work(client)), \
                     mock.patch.object(a.settings, "get", side_effect=lambda k, g=a.settings.get:
                                       False if k == "flash_warning" else g(k)), \
                     mock.patch.object(mod.messagebox, "showwarning"), \
