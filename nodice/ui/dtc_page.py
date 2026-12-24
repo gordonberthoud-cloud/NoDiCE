@@ -262,8 +262,7 @@ class DtcPage(ctk.CTkFrame):
         sweep reads, it is NOT safe to assume it works on a P1.
         """
         app = self.app
-        # Adapter gating is a one-line switch (operations.HALDEX_READ_WIRED_ONLY),
-        # pending Gordon's choice between wired-only and full adapter parity.
+        # Wired only for now: see operations.HALDEX_READ_WIRED_ONLY.
         if operations.HALDEX_READ_WIRED_ONLY and (app.wireless_on or app.selected_elm() is not None):
             messagebox.showwarning(
                 "Use a wired adapter", parent=self.app,

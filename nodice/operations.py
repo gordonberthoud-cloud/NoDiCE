@@ -925,9 +925,9 @@ HALDEX_DEM = 0x1A
 HALDEX_READ_TEST_START = 0x0
 HALDEX_READ_TEST_LENGTH = 0x40
 
-# Gating switch for the Haldex bootloader read (set by Gordon's choice; the UI
-# reads this). True = wired adapter only (our safety guardrail). False = allow any
-# adapter the capability test ("read") clears, i.e. full wired/wireless parity.
+# Wired adapters only until this read has worked on a real P1 Haldex (Gordon,
+# 2026-12-24). THEN SET THIS TO False: any adapter that passes its own test for
+# "read", wireless too. Already tested over a pretend WiCAN and ELM327-type adapter.
 HALDEX_READ_WIRED_ONLY = True
 
 

@@ -150,7 +150,8 @@ class Window(RealWindow):
         a = self.app
         button(*args)
         for _ in range(4):
-            self.until(lambda: not a.busy); self.pump(15)
+            # (Only there for a job that hangs. The adapter's test takes 20 s on a slow Windows machine.)
+            self.until(lambda: not a.busy, seconds=90); self.pump(15)
 
     def test_every_wired_job_works_over_wireless(self):
         from nodice import operations
@@ -185,6 +186,7 @@ class Window(RealWindow):
             self.press(a.dtc._read)
             self.assertIn("volvo", got["all"], got)
             label = next(k for k, m in a.dtc._module_map.items() if m[0] == 0x51)
+            self.addCleanup(a.dtc._module_var.set, a.dtc._module_var.get())
             a.dtc._module_var.set(label)
             self.press(a.dtc._read); self.press(a.dtc._read_software)
             self.assertTrue(got["module"]["codes"])
