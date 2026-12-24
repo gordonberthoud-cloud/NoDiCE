@@ -110,7 +110,9 @@ every label up again. Always confirm found values on the car.
 **Haldex (AWD)**, P1 only and **never tested on a car** — *Add → Haldex channels* in
 the Logger logs what the AWD module broadcasts, by listening only (wired adapter,
 not mixed with other parameters). *DTCs → More reads* asks it for live data and
-any module for its software numbers.
+any module for its software numbers. *Read memory (bootloader)*
+there tries a 64-byte read through the Haldex's bootloader. It can't write or erase,
+but its commands come from an S60R's Haldex, so try it on a spare one first.
 
 **Transmission (TCU)**, P1 five-cylinder petrol automatics (Aisin AW55-50/51) and
 **never tested on any TCU** — pick *TCM 0x6E* as the target ECU on the Connection
