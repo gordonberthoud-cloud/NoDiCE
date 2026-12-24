@@ -5,6 +5,8 @@ import random
 import shutil
 import struct
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -96,8 +98,11 @@ class WithTcu(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
-        for target in ("nodice.operations.time.sleep", "nodice.protocols.d2.bootloader.time.sleep"):
-            p = mock.patch(target); p.start(); self.addCleanup(p.stop)
+        # Only these two don't wait, and nothing is recorded: a Mock in time.sleep itself kept every
+        # call of every other thread, until the 32-bit build ran out of memory.
+        quick = types.SimpleNamespace(**dict(vars(time), sleep=lambda _s: None))
+        for module in (operations, bl):
+            p = mock.patch.object(module, "time", quick); p.start(); self.addCleanup(p.stop)
         for name in ("_new_recorder", "_sleep_buses", "_wake_buses"):
             p = mock.patch.object(operations, name, return_value=None); p.start(); self.addCleanup(p.stop)
 

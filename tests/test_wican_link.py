@@ -312,6 +312,33 @@ class WholeWayTest(unittest.TestCase):
         self.c.send_job(TINY_NEW, quiet, lambda d, t: None)
         self.assertGreater(len(self.device.uploads), n)
 
+    def catch(self, power_on, stop=lambda: False, seconds=2):
+        """Wait for power-up, with an ECU that is there (or not)."""
+        self.begin()
+        self.c._put_wake_script()
+        if not power_on:
+            self.ecu._pbl = lambda d: None
+        car = Car(self.ecu)
+        with mock.patch.object(operations, "POWER_UP_S", seconds):
+            return self.c.wait_for_power_up(self.said.append, stop), car
+
+    def test_wait_for_power_up(self):
+        got, car = self.catch(True)
+        self.assertTrue(got)
+        self.assertIn("Caught it", self.said[-1])
+        self.device.tick()
+        self.assertEqual((car.wakes, car.body_wakes), (0, 0))      # that would restart the ECU
+
+    def test_wait_for_power_up_missed_or_stopped(self):
+        got, car = self.catch(False)
+        self.assertFalse(got)
+        self.assertIn("didn't answer", self.said[-1])
+        self.assertEqual((car.asleep, car.body_asleep, car.body_alone), (False, False, False))
+        got, car = self.catch(False, stop=lambda: True, seconds=10 ** 6)
+        self.assertFalse(got)
+        self.assertEqual(self.said[-1], "Stopped.")
+        self.assertFalse(car.asleep)
+
     def test_compare_changes_nothing(self):
         self.begin()
         self.go("compare")

@@ -12,7 +12,7 @@ from unittest import mock
 from nodice import fastloader as fl
 from nodice import fast_ops
 
-from tests.fastloader_sim import SimEcu, FakeConn, build_sim
+from tests.fastloader_sim import SimEcu, FakeConn, PowerCut, build_sim
 
 SIM = build_sim()          # None on Windows / without a C compiler (then these are skipped)
 MARKER = 0x1FFFFC
@@ -275,8 +275,67 @@ class JobsTest(unittest.TestCase):
         new[0x1C0100:0x1C0110] = b"\x00" * 16
         result, log, flash = self.flash_job(old, bytes(new))
         self.assertEqual(flash, bytes(new))
-        self.assertEqual([(s.lo, s.action) for s in result["steps"]], [(0x1C0000, "program")])
-        self.assertEqual(result["bytes"], 0x100)
+        self.assertEqual([(s.lo, s.action) for s in result["steps"]],
+                         [(0x1C0000, "program"), (0x1F0000, "erase")])      # the marker block, last
+
+    # ---- the power goes part-way -------------------------------------------
+
+    M1, M2, VALID = 0x1BFFFC, 0x1EFFFC, b"\x5A" * 4        # as in a real P1 ME9
+
+    def starts(self, flash):
+        """Would the ECU start its software? Its boot code looks at these three
+        words and nothing else (traced in Ghidra, 0x910F8)."""
+        return all(flash[a:a + 4] == self.VALID for a in (0x20000, self.M1, self.M2))
+
+    def cut_everywhere(self, edits):
+        """Flash `edits`, cutting the power before every single change to the
+        flash in turn. The ECU may only ever start the old or the new software."""
+        old = bytearray(b"\xFF" * 0x200000)
+        for a in (0x20000, self.M1, self.M2):
+            old[a:a + 4] = self.VALID
+        for a in (0x30000, 0x1D0000, 0x1E0400):
+            old[a:a + 16] = bytes(range(0x11, 0x21))
+        new = bytearray(old)
+        for a, data in edits:
+            new[a:a + len(data)] = data
+        old, new = bytes(old), bytes(new)
+        env = {"SIM_MARKER": hex(self.M1), "SIM_MARKER2": hex(self.M2), "SIM_ERASE_MS": "1"}
+        blocked = 0
+        for n in range(1, 200):
+            ecu = SimEcu(old, env=dict(env, SIM_POWER_CUT=str(n)))
+            path = os.path.join(ecu.tmp, "new.bin")
+            with open(path, "wb") as fh:
+                fh.write(new)
+            try:
+                self.run_job(ecu, fast_ops.fast_flash, path)
+                done = True
+            except PowerCut:
+                done = False
+            flash = ecu.flash()
+            ecu.close()
+            if done:
+                self.assertEqual(flash, new)
+                self.assertTrue(self.starts(flash))
+                self.assertGreater(blocked, 3)
+                return
+            if self.starts(flash):
+                self.assertTrue(flash in (old, new), f"cut at change {n}: half a flash would start")
+            else:
+                blocked += 1
+        self.fail("the flash never finished")
+
+    def test_power_cut_maps_and_can_database(self):
+        self.cut_everywhere([(0x1D0000, b"\xFF\x01\x02\x03"), (0x1E0400, b"\xFF\x04\x05\x06")])
+
+    def test_power_cut_small_patch_without_erase(self):
+        # A hook into code in blank space, which sits in a later block.
+        self.cut_everywhere([(0x30004, bytes(4)), (0x1AAA00, b"\x4E\x80\x00\x20" * 2)])
+
+    def test_power_cut_patch_before_the_first_erase(self):
+        self.cut_everywhere([(0x30004, bytes(4)), (0x1D0000, b"\xFF\x01\x02\x03")])
+
+    def test_power_cut_first_block(self):
+        self.cut_everywhere([(0x20010, bytes(4)), (0x20000 + 0x40, b"\x12\x34\x56\x78")])
 
     def test_nothing_to_do(self):
         old = make_image(14)

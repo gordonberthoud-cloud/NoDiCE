@@ -654,7 +654,13 @@ def stock_piece(addr, data, set_first)
   fail('the ECU does not take the data any more. Keep it powered and flash again')
 end
 
-def flash_stock(man)
+# The ECU starts its software once this word and two others are right, whatever
+# else is wrong. It is written before the checksums are checked, so a flash that
+# fails after it must take it away again: erasing 0x1E0000 does.
+var MARKER_2 = 0x1EFFFC
+var marked = false
+
+def write_stock(man)
   for w: man['writes'] total_bytes += w[1] end
   flash_commit('NoDiCE P1 ME9.0')
   committed = true
@@ -667,6 +673,7 @@ def flash_stock(man)
     while at < w[1]
       check_stop()
       var n = w[1] - at > 4092 ? 4092 : w[1] - at        # whole frames and whole flash words
+      if w[0] + at + n > MARKER_2 marked = true end
       stock_piece(w[0] + at, read_file(data_at + w[2] + at, n), at == 0)
       at += n
       done_bytes += n
@@ -690,6 +697,22 @@ def flash_stock(man)
   end
   flash_state('untouched')      # the closest word for "has its own software"
   flash_log('done: written and verified')
+end
+
+def flash_stock(man)
+  try
+    write_stock(man)
+  except .. as e, m
+    if marked
+      flash_log('marking the software as unfinished, so that the ECU does not start it')
+      try
+        stock_erase(0x1E0000)
+      except .. as e2, m2
+        flash_log('that failed: the ECU may try to start it')
+      end
+    end
+    raise e, m
+  end
 end
 
 # ---- reading ---------------------------------------------------------------

@@ -27,6 +27,7 @@ CARD = ("gray93", "gray21")           # a card on a page
 OK_TEXT = ("#2e7d32", "#4CAF50")
 BAD_TEXT = ("#b3261e", "#ff8a80")
 GRIP = ("gray62", "gray42")           # the bars you drag, scrollbars
+OFF_BUTTON = ("gray85", "gray24")     # a button for something the picked adapter can't do
 # Grey buttons: only a page's main action is coloured.
 SECOND = dict(fg_color=("gray78", "gray33"), hover_color=("gray70", "gray40"), text_color=("gray10", "gray90"))
 

@@ -20,8 +20,9 @@ class DashPage(ctk.CTkFrame):
 
         clock, _sub = card(cols, "Clock")
         clock.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
-        ctk.CTkButton(clock, text="Set clock to PC time", width=170, command=app._on_set_clock).pack(
-            anchor="w", padx=14, pady=(6, 12))
+        set_clock = ctk.CTkButton(clock, text="Set clock to PC time", width=170, command=app._on_set_clock)
+        set_clock.pack(anchor="w", padx=14, pady=(6, 12))
+        app._gate(set_clock, "body")
         self._clock_format = self._choices(clock, "Format", (("12h", "clock_12"), ("24h", "clock_24")))
 
         self._display, _sub = card(cols, "Display")
@@ -40,7 +41,10 @@ class DashPage(ctk.CTkFrame):
         row.pack(fill="x", padx=14, pady=(6, 12))
         for text, command in (("Wake buses", app._on_wakeup), ("Find body bus", app._on_find_body_bus),
                               ("Listen to body bus", app._on_listen_body_bus), ("Stop", app._on_stop)):
-            second_button(row, text, command, width=120).pack(side="left", padx=(0, 8))
+            btn = second_button(row, text, command, width=120)
+            btn.pack(side="left", padx=(0, 8))
+            if text != "Stop":
+                app._gate(btn, "log" if text == "Wake buses" else "body")
 
         messages = MessageBox(pane.bottom)
         messages.pack(fill="both", expand=True)
@@ -50,7 +54,9 @@ class DashPage(ctk.CTkFrame):
         row = ctk.CTkFrame(parent, fg_color="transparent")
         ctk.CTkLabel(row, text=label, width=60, anchor="w", text_color=theme.MUTED).pack(side="left")
         for text, action in items:
-            second_button(row, text, lambda a=action: self.app._on_dim(a), width=60).pack(side="left", padx=(0, 8))
+            btn = second_button(row, text, lambda a=action: self.app._on_dim(a), width=60)
+            btn.pack(side="left", padx=(0, 8))
+            self.app._gate(btn, "body")
         return row
 
     def refresh_platform(self, plat):

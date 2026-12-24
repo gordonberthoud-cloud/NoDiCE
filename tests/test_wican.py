@@ -393,6 +393,44 @@ class ScriptTest(unittest.TestCase):
         ecu.bad_byte = 0x1E1234
         self.assertFalse(self.flash(w, wake=False))
         self.assertIn("0x1E0000-0x1EFFFF does not match the file", w.log[-1])
+        # The markers were in already, so the last one was taken away again.
+        self.assertEqual(ecu.flash()[bl.ME9_MARKER_2:bl.ME9_MARKER_2 + 4], b"\xFF" * 4)
+
+    # ---- catching an ECU at power-up ---------------------------------------
+
+    def catch(self, on_after, seconds=20):
+        """An ECU that gets its power after `on_after` sleep messages and only
+        answers in its bootloader when it hears one within 20 ms."""
+        ecu = self.ecu()
+        real, state = ecu._pbl, {"sleeps": 0, "caught": False}
+
+        def pbl(d):
+            if d[:2] == b"\xFF\x86":
+                state["sleeps"] += 1
+                state["caught"] |= state["sleeps"] == on_after
+            elif state["caught"]:
+                real(d)
+        ecu._pbl = pbl
+        w, car = self.wican(ecu), Car(ecu)
+        w.sd["/sd/nodice/asleep"] = b"3"                      # left over from an earlier job
+        with open(wican.CATCH_SCRIPT_PATH, encoding="utf-8") as fh:
+            self.assertLess(len(fh.read()), 7000)             # the WiCAN takes 8 KB at most
+        self.assertTrue(w.run(wican.CATCH_SCRIPT_PATH, seconds=seconds), w.error)
+        return w, car
+
+    def test_catch_at_power_up(self):
+        w, car = self.catch(on_after=130)
+        self.assertEqual(w.phases[-1], "caught")
+        self.assertFalse(w.committed)
+        self.assertLessEqual({d[:2] for d in w.sent}, {b"\xFF\x86", b"\x7A\xC0"})
+        # The wake-up message would restart the ECU: the WiCAN's own rule stays quiet.
+        self.assertTrue(w.tick())
+        self.assertEqual((car.wakes, car.body_wakes, car.body_asleep, car.body_alone), (0, 0, True, False))
+
+    def test_catch_that_misses(self):
+        w, car = self.catch(on_after=10 ** 9, seconds=3)
+        self.assertEqual(w.phases[-1], "missed")
+        self.assertEqual((car.asleep, car.body_asleep, car.body_alone), (True, True, False))   # NoDiCE wakes both
 
     def test_stock_loader_frame_that_does_not_go_out(self):
         ecu, w = self.stock(0x1E0000, new=changed(0x1E0010, old=TINY_OLD))

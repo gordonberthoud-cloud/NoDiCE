@@ -445,6 +445,35 @@ def wakeup(device, pins=p1.PINS_DEFAULT, on_status=None):
         set_dim_clock(conn, on_status)
 
 
+POWER_UP_S = 300
+CAUGHT_TEXT = ("Caught it: the ECU is waiting in its bootloader. Leave its power on, don't press Wake buses, "
+               "and flash a good file now.")
+
+
+def wait_for_power_up(device, ecu_addr, pins=p1.PINS_DEFAULT, on_status=None, should_stop=None, seconds=POWER_UP_S):
+    """Wait for power-up button: catch an engine ECU whose software crashes.
+    Writes nothing. True = it's in its bootloader (and the buses stay asleep:
+    the wake-up message would restart it), False = not caught."""
+    on_status = on_status or (lambda m: None)
+    rec = _new_recorder("PowerUp", max_frames=READ_LOG_FRAMES)
+    try:
+        with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+            on_status("Calling the ECU. Switch its power on now (off first, if it's on)...")
+            others = [b for b in conn.buses if b is not conn.can]
+            caught = None
+            try:
+                caught = d2.bootloader.catch_at_power_up(conn.can, others, ecu_addr, seconds, on_status, should_stop)
+            finally:
+                if not caught:
+                    _wake_buses(conn, on_status)
+            on_status(CAUGHT_TEXT if caught else "Stopped." if caught is None else
+                      f"The ECU didn't answer within {seconds // 60} minutes. Try again.")
+            return bool(caught)
+    finally:
+        if rec is not None:
+            rec.close()
+
+
 def set_clock(device, pins=p1.PINS_DEFAULT, on_status=None):
     """Set Clock button: set the dashboard clock to this PC's time.
 
@@ -886,6 +915,136 @@ def sweep_haldex_ids(device, pins=p1.PINS_DEFAULT, ids=None, on_status=None):
                 continue
             found.append((local_id, bytes(payload), haldex_live.KNOWN_IDS.get(local_id)))
     return {"found": found, "empty": empty, "tried": len(ids), "errors": errors}
+
+
+# D2 module address of the Haldex (Differential Electronic Module).
+HALDEX_DEM = 0x1A
+
+# A deliberately small first read: the point of the first run is to learn whether
+# the Haldex answers the checksum at all, not to dump the chip.
+HALDEX_READ_TEST_START = 0x0
+HALDEX_READ_TEST_LENGTH = 0x40
+
+# Wired adapters only until this read has worked on a real P1 Haldex (Gordon,
+# 2026-12-24). THEN SET THIS TO False: any adapter that passes its own test for
+# "read", wireless too. Already tested over a pretend WiCAN and ELM327-type adapter.
+HALDEX_READ_WIRED_ONLY = True
+
+
+def _haldex_read_sanity(start, data):
+    """A plain-language note on whether the returned bytes look like real memory.
+
+    We have no P1 Haldex image to compare against, so this is only a smell test:
+    a C166 reset vector begins with a JMPS (opcode 0xFA), and a block where every
+    byte is identical is far more likely a status/placeholder than real flash.
+    """
+    if not data:
+        return "No bytes came back."
+    if len(set(data)) == 1:
+        return (f"Every byte came back the same (0x{data[0]:02X}). That is almost certainly a "
+                "status or placeholder value, not real memory -- treat this read as unconfirmed.")
+    if start == 0x0:
+        if data[0] == 0xFA:
+            return ("The first byte is 0xFA, the C166 'JMPS' opcode a reset vector starts with -- so "
+                    "this looks like plausible boot-block data. Still unconfirmed on P1.")
+        return (f"The first byte is 0x{data[0]:02X}; a C166 reset vector normally starts with 0xFA "
+                "(JMPS). It may still be real, but can't be confirmed -- treat with suspicion.")
+    return "Bytes vary, so not an obvious placeholder, but it can't be confirmed without a known image."
+
+
+def read_haldex_flash(device, pins=p1.PINS_DEFAULT, start=HALDEX_READ_TEST_START,
+                      length=HALDEX_READ_TEST_LENGTH, on_status=None, should_abort=None):
+    """READ-ONLY byte read of the Haldex (DEM 0x1A) memory via the D2 bootloader's
+    memory-checksum command.
+
+    Entry is the same as every other D2 bootloader job (and the old tool): put the
+    bus(es) to SLEEP (0xFF 0x86), then ask the module to enter its bootloader
+    (0xC0 -> expect 0xC6). It then sets the current address (0x9C) and asks for the
+    checksum of a one-byte range (0xB4 -> 0xB1 <sum>); the sum of a single byte IS
+    that byte, so memory is reconstructed one byte at a time. It NEVER erases or
+    writes -- the only frames it can send are sleep (0xFF 0x86), enter-bootloader
+    (0xC0), set-address (0x9C), checksum (0xB4) and, at the very end, the wake
+    (0xFF 0xC8) + dashboard-clock that every job finishes with. Never 0xF8 (erase)
+    or 0xA8 (write). It stops at the first unexpected answer, keeping the bytes it
+    already has, and wakes every bus (and sets the clock) on success and on failure.
+
+    These commands are the Volvo D2 bootloader family, confirmed against the P2
+    (S60R) Haldex boot block: set-address is 0x9C (= 0x98 | count 4) and the memory
+    checksum is 0xB4 (= 0xB0 | count 4), the same bytes used to read the ME9 engine
+    ECU. NEVER TESTED on a Haldex, and no P1 Haldex boot block has ever been dumped,
+    so whether the P1 DEM uses the same bytes and lets the checksum reach flash is
+    UNPROVEN -- a clean "it didn't answer" bail is a likely, safe outcome. The P2
+    boot block also range-gates the checksum to certain windows, so the Haldex may
+    refuse flash addresses outright.
+
+    Returns {data, start, length, read, bailed, reason, sanity, log}.
+    """
+    on_status = on_status or (lambda m: None)
+    should_abort = should_abort or (lambda: False)
+    data = bytearray()
+    bailed = False
+    reason = None
+    # Record every CAN frame -- this is a never-tested read, so the frame log is
+    # exactly what we learn from. Closed in the finally, success or failure.
+    rec = _new_recorder("Haldex-read", max_frames=READ_LOG_FRAMES)
+    log_path = rec.path if rec is not None else None
+    on_status = noting(rec, on_status)
+    try:
+        # Open the body (MS) bus too, so sleep/wake cover BOTH buses (never sleep
+        # one bus alone -> SRS light; waking both and setting the clock clears it).
+        with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
+            chan = conn.can
+            if conn.ms_error:
+                on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
+            try:
+                on_status("Putting the network to sleep to enter the bootloader...")
+                _sleep_buses(conn, on_status)
+                on_status("Asking the Haldex to enter its bootloader (0xC0)...")
+                try:
+                    d2.bootloader.start_pbl(chan, HALDEX_DEM, on_status)
+                except RuntimeError as exc:
+                    bailed = True
+                    reason = ("The Haldex didn't enter its bootloader, so nothing was read and it was "
+                              "left exactly as it was. " + str(exc))
+                else:
+                    for i in range(length):
+                        if should_abort():
+                            bailed = True
+                            reason = "Stopped at your request. The Haldex was only read, never written."
+                            break
+                        addr = start + i
+                        if i % 16 == 0:
+                            on_status(f"Reading Haldex memory 0x{addr:X} ({i + 1}/{length})...")
+                        try:
+                            d2.bootloader.set_address(chan, HALDEX_DEM, addr)
+                            cs = d2.bootloader._checksum_byte(chan, HALDEX_DEM, addr)
+                        except RuntimeError as exc:
+                            bailed = True
+                            reason = (f"The Haldex stopped answering at 0x{addr:X} ({exc}). Stopped at the "
+                                      "first unexpected answer to stay safe -- nothing was written. Cycle "
+                                      "the ignition to be sure the module is back to normal.")
+                            break
+                        if cs is None:
+                            bailed = True
+                            reason = (f"The Haldex gave no checksum at 0x{addr:X}. Its bootloader may not "
+                                      "answer this read (the P1 Haldex may use different commands, or gate "
+                                      "the checksum away from flash). Stopped -- nothing was written. Cycle "
+                                      "the ignition to return it to normal.")
+                            break
+                        data.append(cs)
+            finally:
+                # Always, success or failure: wake every bus and set the clock.
+                _wake_buses(conn, on_status)
+    except BaseException as exc:
+        if rec is not None:
+            rec.close(error=exc)
+        raise
+    finally:
+        if rec is not None:
+            rec.close()
+    return {"data": bytes(data), "start": start, "length": length, "read": len(data),
+            "bailed": bailed, "reason": reason, "log": log_path,
+            "sanity": _haldex_read_sanity(start, bytes(data))}
 
 
 def _no_answer(label, bus, device=None):
@@ -2018,6 +2177,24 @@ def me9_read_loader(ecu_addr, regions, sbl_path=None):
         if problem:
             raise ValueError(problem)
     return sbl.chunks
+
+
+# How much of the start of a flash counts as boot area where NoDiCE doesn't know
+# the ECU: a careful guess (ME7 has its boot code there, Infineon TriCore more of it).
+BOOT_GUESS, BOOT_GUESS_TRICORE = 0x8000, 0x20000
+
+
+def boot_area_in(platform, ecu_addr, regions):
+    """The first part of these [start, end) regions that is, or may be, the ECU's boot area, or None."""
+    if platform == registry.DEFAULT and ecu_addr == 0x7A:
+        areas = [(0, 0x20000), (0x90000, 0xA0000)]
+    else:
+        areas = [(0, BOOT_GUESS)] + [(a, a + BOOT_GUESS_TRICORE) for a in (0x80000000, 0xA0000000)]
+    for lo, hi in regions:
+        for a, b in areas:
+            if lo < b and hi > a:
+                return max(lo, a), min(hi, b)
+    return None
 
 
 def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):

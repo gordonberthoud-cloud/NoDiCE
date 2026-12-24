@@ -211,9 +211,10 @@ def fast_flash(device, ecu_addr, firmware_path, pins=p1.PINS_DEFAULT, allow_boot
 
     Only blocks that differ from the file are touched: a block whose change
     only clears bits is written without erasing; any other changed block is
-    erased and rewritten. The blocks holding the 'software valid' markers go
-    last. Every written block is read back by the loader, and at the end
-    every block is compared with the file again by CRC.
+    erased and rewritten. The block holding the first 'software valid' marker
+    is rewritten as the last step of every flash (see finalize_plan). Every
+    written block is read back by the loader, and at the end every block is
+    compared with the file again by CRC.
     """
     on_state = on_state or (lambda s: None)
     on_status = on_status or (lambda m: None)

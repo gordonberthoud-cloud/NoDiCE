@@ -3,7 +3,9 @@ discarding a log and what a flash is given. Skipped where there is no screen."""
 
 import os
 import shutil
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -11,15 +13,51 @@ from nodice import checksums, presets
 from nodice.logging_params import LogParameter, save_parameters
 from tests.test_checksums import make_image
 
+
+def start_tk(make, tries=3, wait=2.0):
+    """make(), again if Tcl/Tk couldn't read its own files. GitHub's Windows
+    machine now and then fails to read one that is there. Any other error, and one
+    that stays, comes straight out."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return make()
+        except tk.TclError as exc:
+            if not left or "Can't find a usable" not in str(exc):
+                raise
+            print(f"Tcl/Tk didn't start, trying again: {exc}", file=sys.stderr)
+            time.sleep(wait)
+
+
 try:
     import tkinter as tk
     import customtkinter  # noqa: F401
     import matplotlib  # noqa: F401
     from PIL import ImageTk  # noqa: F401
-    tk.Tk().destroy()
+    start_tk(tk.Tk).destroy()
     SCREEN = True
-except Exception:  # noqa: BLE001 - no display, or a part isn't installed
+except Exception as exc:  # noqa: BLE001 - no display, or a part isn't installed
+    if sys.platform == "win32" and type(exc).__name__ == "TclError":
+        raise                       # Windows always has a screen: don't skip these tests unseen
     SCREEN = False
+
+
+@unittest.skipUnless(SCREEN, "needs a screen")
+class StartTk(unittest.TestCase):
+    UNREADABLE = "Can't find a usable init.tcl in the following directories: ..."
+
+    def start(self, *results):
+        make = mock.Mock(side_effect=results)
+        with mock.patch("sys.stderr"):
+            try:
+                return start_tk(make, wait=0), make.call_count
+            except tk.TclError as exc:
+                return str(exc), make.call_count
+
+    def test_only_an_unreadable_tcl_is_tried_again(self):
+        bad = tk.TclError(self.UNREADABLE)
+        self.assertEqual(self.start(bad, bad, "window"), ("window", 3))
+        self.assertEqual(self.start(bad, bad, bad, "window"), (self.UNREADABLE, 3))
+        self.assertEqual(self.start(tk.TclError("bad option"), "window"), ("bad option", 1))
 
 
 @unittest.skipUnless(SCREEN, "needs a screen")
@@ -40,7 +78,7 @@ class RealWindow(unittest.TestCase):
         for p in cls.patches:
             p.start()
         cls.errors = []
-        cls.app = app_mod.NoDiceApp()
+        cls.app = start_tk(app_mod.NoDiceApp)
         cls.app.report_callback_exception = lambda *e: cls.errors.append(e)
         cls.app.geometry("1260x840+0+0")
         cls.pump()
@@ -62,6 +100,9 @@ class RealWindow(unittest.TestCase):
 
     def setUp(self):
         self.errors.clear()
+        # A job that fails without the test expecting it. (The Windows build finds it in the real log.)
+        p = mock.patch.object(self.mod, "_write_error_log", lambda exc: self.errors.append(repr(exc)))
+        p.start(); self.addCleanup(p.stop)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
 
@@ -109,7 +150,8 @@ class Window(RealWindow):
         a = self.app
         button(*args)
         for _ in range(4):
-            self.until(lambda: not a.busy); self.pump(15)
+            # (Only there for a job that hangs. The adapter's test takes 20 s on a slow Windows machine.)
+            self.until(lambda: not a.busy, seconds=90); self.pump(15)
 
     def test_every_wired_job_works_over_wireless(self):
         from nodice import operations
@@ -144,6 +186,7 @@ class Window(RealWindow):
             self.press(a.dtc._read)
             self.assertIn("volvo", got["all"], got)
             label = next(k for k, m in a.dtc._module_map.items() if m[0] == 0x51)
+            self.addCleanup(a.dtc._module_var.set, a.dtc._module_var.get())
             a.dtc._module_var.set(label)
             self.press(a.dtc._read); self.press(a.dtc._read_software)
             self.assertTrue(got["module"]["codes"])
@@ -219,6 +262,117 @@ class Window(RealWindow):
             a.loader_var.set(a.LOADERS[0])
             a.link_var.set(self.mod.WIRED); a._apply_link()
 
+    def test_boot_area_over_wireless_needs_an_adapter_that_goes_on_by_itself(self):
+        a, mod = self.app, self.mod
+        a.link_var.set(mod.WIRELESS); a._apply_link()
+        try:
+            with mock.patch("nodice.ui.dialogs.showinfo") as said:
+                for by_itself in (True, False):           # the WiCAN, on its own or only as a way through
+                    a.allow_boot_var.set(True)
+                    with mock.patch.object(a, "wican_does_it", lambda: by_itself):
+                        self.assertEqual(a._boot_area_ok(), by_itself)
+                    self.assertEqual((a.allow_boot_var.get(), said.called), (by_itself, not by_itself))
+        finally:
+            a.allow_boot_var.set(False)
+            a.link_var.set(mod.WIRED); a._apply_link()
+
+    # -- greyed buttons (ui/limits.py) -------------------------------------------------
+    def gates(self):
+        """{need: the reason on its buttons} after checking that they all look the part."""
+        from nodice.ui import theme
+        self.pump(); out = {}
+        for widget, need, tip in self.app._gates:
+            need = need() if callable(need) else need
+            self.assertEqual(widget.cget("state"), "disabled" if tip.text else "normal", need)
+            self.assertEqual(widget.cget("fg_color") == theme.OFF_BUTTON, bool(tip.text), need)
+            self.assertEqual(out.setdefault(need, tip.text), tip.text)
+        return out
+
+    def test_what_the_adapter_cannot_do_is_grey_and_says_why(self):
+        from nodice import elm_test
+        a, mod = self.app, self.mod
+        self.assertEqual(set(self.gates().values()), {""}, "a wired adapter has no limits here")
+        picked, asked = self.elm()
+        self.addCleanup(a.settings.set, "elm_tests", {})
+        self.assertEqual({k for k, why in self.gates().items() if why}, {"boot"}, "not tested: the buttons offer the test")
+        good = {"version": elm_test.VERSION, "level": "flash", "protocol": "d2", "why": [], "feeds": 200, "body": True}
+        for change, off, why in (({}, {"boot"}, "finishes the flash by itself"),
+                                 (dict(feeds=20, sends=20), {"boot"}, "finishes the flash by itself"),
+                                 (dict(body=False), {"boot", "body"}, "dash didn't answer"),
+                                 (dict(level="read", why=["Flashing: 1 of 900 answers were lost"]), {"boot", "flash"},
+                                  "1 of 900"),
+                                 (dict(level="log", why=["Reading: too little memory"]), {"boot", "flash", "read"},
+                                  "too little memory"),
+                                 (dict(level="none", why=["7 of 100 answers were lost"]),
+                                  {"boot", "flash", "read", "log", "body"}, "7 of 100")):
+            with self.subTest(change):
+                a._keep_elm_result(picked, dict(good, **change))
+                got = self.gates()
+                self.assertEqual({k for k, text in got.items() if text}, off)
+                self.assertIn(why, " ".join(got.values()))
+                self.assertEqual(asked, [])
+        self.assertIn("log", got)
+        # NoDiCE's loader sends a lost piece again, so it takes less.
+        a._keep_elm_result(picked, dict(good, level="read", why=["Flashing: 1 of 900 answers were lost"]))
+        self.assertIn("NoDiCE fast", self.gates()["flash"])
+        self.assertIn("Flashing with NoDiCE fast only", a._wl_note.cget("text"))
+        a.loader_var.set(a.LOADERS[1]); a._on_loader()
+        self.assertEqual(self.gates()["flash"], "")
+        a.loader_var.set(a.LOADERS[0]); a._on_loader()
+        # Another kind of car: nothing is known, so nothing is grey but the boot area.
+        a._keep_elm_result(picked, dict(good, level="log"))
+        with mock.patch.object(a, "selected_platform", lambda: "P3"):
+            a._gates_soon()
+            self.assertEqual({k for k, text in self.gates().items() if text}, {"boot"})
+        # A connected Logger keeps its Disconnect button.
+        a._connected = True
+        try:
+            a._keep_elm_result(picked, dict(good, level="none", why=["x"])); self.pump()
+            self.assertEqual(a._connect_btn.cget("state"), "normal")
+        finally:
+            a._connected = False
+            a._gates_soon(); self.pump()
+        self.assertEqual(a._connect_btn.cget("state"), "disabled")
+        a.link_var.set(mod.WIRED); a._apply_link()
+        self.assertEqual(set(self.gates().values()), {""})
+        self.assertEqual(a._flash_btn.cget("fg_color"), mod.theme.RED)
+
+    def test_a_file_with_a_boot_area_needs_more_than_a_link_that_can_drop(self):
+        a, mod = self.app, self.mod
+        path = os.path.join(self.dir, "whole.bin")
+        with open(path, "wb") as fh:
+            fh.write(bytes(0x10000))
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, path)
+        try:
+            for link, platform, base, off in ((mod.WIRED, "P2", "0x0", False), (mod.WIRELESS, "P2", "0x0", True),
+                                              (mod.WIRELESS, "P2", "0x10000", False), (mod.WIRELESS, "P3", "0x0", True),
+                                              (mod.WIRELESS, "VAG", "0x80000000", True)):
+                with self.subTest(link, platform=platform, base=base), \
+                        mock.patch.object(a, "selected_platform", lambda: platform), \
+                        mock.patch.object(a, "selected_ecu", lambda: 0x10):
+                    a.link_var.set(link); a._refresh_start_choices()
+                    a.flash_base.delete(0, "end"); a.flash_base.insert(0, base)
+                    self.assertEqual("boot area is or may be" in a._why_not("flash"), off)
+        finally:
+            a.flash_base.delete(0, "end"); a.flash_base.insert(0, "0x0"); a.flash_fw.delete(0, "end")
+            a._refresh_start_choices()
+            a.link_var.set(mod.WIRED); a._apply_link()
+
+    def test_tooltip_stays_on_the_screen(self):
+        from nodice.ui.tooltip import Tooltip
+        a = self.app
+        tip = Tooltip(a._flash_btn, "")
+        tip._show()
+        self.assertIsNone(tip._tip, "no text, no tooltip")
+        tip.text = "Flashing is off for this adapter. " * 12
+        tip._show(); a.update()
+        try:
+            top = tip._tip
+            self.assertLess(top.winfo_width(), a.winfo_screenwidth() / 2)
+            self.assertGreaterEqual(min(top.winfo_x(), top.winfo_y()), 0)
+        finally:
+            tip._hide()
+
     # -- other Bluetooth adapters: what the test allows ------------------------------
     def elm(self, boot=None, **how):
         """Pick a pretend Bluetooth adapter. Returns it and the list of popups."""
@@ -275,16 +429,42 @@ class Window(RealWindow):
         self.assertIn("volvo", got["all"])
         self.press(a._on_wakeup)
         self.assertTrue(any(d[:2] == b"\xFF\xC8" for _b, _i, d, _w in self.pretend.car.got))
-        # Flashing: only with NoDiCE's loader, and never the boot area.
+        # Flashing: the test decides about Volvo's loader too.
         self.assertEqual(asked, [])
         a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
-        a._on_flash()
-        self.assertIn("NoDiCE fast", asked.pop()[1])
+        result = a._elm_result(picked)
+        self.assertEqual(a._why_not("flash"), "")
+        a._keep_elm_result(picked, dict(result, feeds=20, sends=200))
+        self.assertIn("Slow with Volvo's loader: about 4.4 hours", a._elm_line.cget("text"))
+        plan = {"bytes": 0x1D0000, "regions": [], "checksum": {"ok": False}, "me9": True}
+        for go_on in (False, True):                      # a strong warning, then it's the user's choice
+            with mock.patch("nodice.ui.dialogs.askaction", return_value=go_on) as warned, \
+                    mock.patch.object(self.mod.operations, "flash_plan", return_value=plan), \
+                    mock.patch.object(a, "_fix_checksums", side_effect=lambda *_a: asked.append(("", "got this far"))):
+                a.settings.set("flash_warning", False)
+                a._on_flash()
+                a.settings.set("flash_warning", True)
+            text = warned.call_args.kwargs["message"]
+            for part in ("sent 20 messages a second", "4.4 hours", "strongly recommend a faster adapter"):
+                self.assertIn(part, text)
+            self.assertEqual([m for _t, m in asked if "got this far" in m], ["got this far"] * go_on)
+            asked.clear()
         a.loader_var.set(a.LOADERS[1]); a._on_loader()
+        # The boot area: not over Bluetooth, where this PC has to send every byte.
         a.allow_boot_var.set(True)
         a._on_flash()
-        self.assertIn("boot area", asked.pop()[1])
-        a.allow_boot_var.set(False)
+        self.assertIn("keeps the file", asked.pop()[1])
+        self.assertFalse(a.allow_boot_var.get())
+        a.allow_boot_var.set(True); a._on_allow_boot()
+        self.assertIn("keeps the file", asked.pop()[1])
+        self.assertFalse(a.allow_boot_var.get())
+        # Another kind of car: tested there first, for reading and flashing.
+        with mock.patch.object(a, "selected_platform", lambda: "P3"), mock.patch.object(a, "_elm_test") as test:
+            self.assertTrue(a._adapter_allows("log"))
+            self.assertFalse(test.called)
+            self.assertFalse(a._adapter_allows("flash"))
+            self.assertTrue(test.called)
+        self.assertEqual(asked.pop()[0], "Test this adapter first")
         with mock.patch.object(a, "_fast_flash") as flash:
             a.settings.set("flash_warning", False)
             try:
@@ -327,9 +507,11 @@ class Window(RealWindow):
         self.assertIn("reading and flashing", a._wl_note.cget("text"))
         self.press(a.dtc._read)
         self.assertEqual(asked, [])
-        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
-        a._on_flash()
-        self.assertIn("NoDiCE fast", asked.pop()[1])
+        self.assertEqual(a._why_not("flash"), "")
+        # The boot area: over a cable it's the user's choice, as with a J2534 adapter.
+        a.allow_boot_var.set(True)
+        self.assertTrue(a._boot_area_ok() and a.allow_boot_var.get())
+        a.allow_boot_var.set(False)
         with mock.patch.object(a, "_through_wican", side_effect=AssertionError):
             self.press(a._on_wakeup)
 
@@ -346,7 +528,7 @@ class Window(RealWindow):
             button()
             self.assertFalse(a.busy)
             title, why = asked.pop()
-            self.assertIn("off for this adapter", title)
+            self.assertEqual("Not with this adapter", title)
             self.assertIn("1 of 100 answers", why)
         self.assertFalse(a._run(lambda: self.fail("must not run"), kind="flash")); asked.clear()
         old = a.params
@@ -373,8 +555,10 @@ class Window(RealWindow):
         a._keep_elm_result(picked, dict(a._elm_result(picked), level="flash", why=[]))
         a.platform_var.set("P3")
         try:
-            self.assertTrue(a._elm_allows("log"))
-            self.assertFalse(a._elm_allows("read"))
+            with mock.patch.object(a, "_elm_test") as test:      # (this car doesn't speak P3)
+                self.assertTrue(a._adapter_allows("log"))
+                self.assertFalse(a._adapter_allows("read"))
+            self.assertTrue(test.called)
         finally:
             a.platform_var.set("P1")
 

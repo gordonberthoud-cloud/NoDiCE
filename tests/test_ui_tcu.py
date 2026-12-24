@@ -41,6 +41,39 @@ class TcuPage(RealWindow):
     def warnings(self):
         return [c.args[0] for c in self.boxes.showwarning.call_args_list]
 
+    # -- wait for power-up (the engine ECU's, but these popups are set up here) -----
+    def test_wait_for_power_up(self):
+        a = self.app
+        a._show("flasher"); self.pump()
+        with mock.patch.object(a, "_run") as run, \
+                mock.patch("nodice.ui.app.operations.wait_for_power_up") as job:
+            a._catch_btn.invoke()                    # the TCU: not for it
+            run.assert_not_called()
+            a.ecu_var.set(self.mod.ECU_PRESETS[0][0]); self.pump()
+            self.boxes.askokcancel.return_value = False
+            a._catch_btn.invoke()
+            run.assert_not_called()
+            self.boxes.askokcancel.return_value = True
+            a._catch_btn.invoke()
+            run.call_args.args[0]()
+            self.assertEqual(job.call_args.args[1], 0x7A)
+            job.reset_mock(); run.reset_mock()
+            # ELM327 kind: never refused, but told when it's slow. (An ECU that's dead can't be tested on.)
+            for result, slow in ((None, "doesn't know"), ({"sends": 30}, "30 messages a second"), ({"sends": 200}, None)):
+                with mock.patch.object(a, "selected_elm", return_value=mock.Mock(title="Pretend ELM")), \
+                        mock.patch.object(a, "_elm_result", return_value=result):
+                    a._catch_btn.invoke()
+                run.assert_called_once(); run.reset_mock()
+                text = self.boxes.askokcancel.call_args.kwargs["message"]
+                self.assertEqual("many tries" in text, bool(slow))
+                self.assertIn(slow or "", text)
+        with mock.patch.object(a, "wican_does_it", return_value=True), \
+                mock.patch.object(a, "_wireless_run") as wireless:
+            a._catch_btn.invoke()
+            client = mock.Mock(**{"busy.return_value": False})
+            wireless.call_args.args[0](client)
+            client.wait_for_power_up.assert_called_once()
+
     # -- popups ------------------------------------------------------------------
     def test_popup_each_time_the_page_is_opened_with_the_tcu(self):
         a = self.app
@@ -155,19 +188,29 @@ class TcuPage(RealWindow):
         self.assertIn("matches the Saab method", a.flasher_log.get("1.0", "end"))
 
     # -- ELM327-type adapters ------------------------------------------------------------
-    def test_an_adapter_that_passed_everything_still_cant_flash_it(self):
-        """The adapter test measures what the engine ECU's fast loader needs, nothing of the TCU's bootloader."""
+    def test_the_adapters_own_test_decides(self):
         a, picked = self.app, mock.Mock(title="Pretend ELM")
         a.read_out.insert(0, os.path.join(self.dir, "read.bin"))
-        for level, reads in (("log", False), ("read", True), ("flash", True)):
-            with self.subTest(level), mock.patch.object(a, "selected_elm", lambda: picked), \
-                    mock.patch.object(a, "_elm_result", lambda _a: {"version": elm_test.VERSION, "level": level}), \
-                    mock.patch("nodice.ui.elm_ui.messagebox", mock.Mock()) as said, \
-                    mock.patch.object(a, "_tcu_read") as read:
+        a.flash_fw.delete(0, "end"); a.flash_fw.insert(0, __file__)
+        for level, feeds, reads, flashes in (("log", 200, False, False), ("read", 200, True, False), ("flash", 30, True, True),
+                                             ("flash", 10, True, True),
+                                             (None, 0, False, False)):
+            result = level and {"version": elm_test.VERSION, "level": level, "feeds": feeds, "protocol": "d2"}
+            with self.subTest(level, feeds=feeds), mock.patch.object(a, "selected_elm", lambda: picked), \
+                    mock.patch.object(a, "_elm_result", lambda _a: result), \
+                    mock.patch("nodice.ui.limits.messagebox", mock.Mock()) as said, \
+                    mock.patch.object(a, "_tcu_read") as read, mock.patch.object(a, "_tcu_flash") as flash:
+                said.askyesno.return_value, said.askaction.return_value = False, True
                 for loader in a.LOADERS:
                     a.loader_var.set(loader)
-                    self.assertIsNone(self.flash(image()))
-                    self.assertTrue(said.showinfo.called); said.reset_mock()
+                    a._on_flash()
+                    self.assertEqual(flash.called, flashes)
+                    self.assertEqual(said.showinfo.called or said.askyesno.called, not flashes)
+                    self.assertEqual(said.askaction.called, feeds == 10)     # slow: warned, not stopped
+                    if feeds == 10:
+                        self.assertIn("Nobody knows whether this control unit gives up",
+                                      said.askaction.call_args.kwargs["message"])
+                    said.askaction.reset_mock(); said.showinfo.reset_mock(); said.askyesno.reset_mock(); flash.reset_mock()
                 a._on_read()
                 self.assertEqual(read.called, reads)
 

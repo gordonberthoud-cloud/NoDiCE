@@ -45,8 +45,9 @@ class CarConfigPage(ctk.CTkFrame):
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=18, pady=(4, 4))
-        ctk.CTkButton(top, text="Read car config", width=140, height=32,
-                      command=self._read).pack(side="left")
+        read = ctk.CTkButton(top, text="Read car config", width=140, height=32, command=self._read)
+        read.pack(side="left")
+        app._gate(read, "log")
         self._summary = ctk.CTkLabel(top, text="", font=ctk.CTkFont(size=13))
         self._summary.pack(side="left", padx=14)
         self._raw_btn = ctk.CTkButton(top, text="Raw bytes  ▸", width=110, height=32,

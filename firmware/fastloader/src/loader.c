@@ -159,13 +159,24 @@ static uint8_t program_word(uint32_t addr, uint32_t word)
 
 /* Clear one of the PBL's "software valid" markers (program it to 0), like
    Volvo's loader does before erasing, so an interrupted flash leaves the
-   ECU waiting in its bootloader instead of running half-written software. */
+   ECU waiting in its bootloader instead of running half-written software.
+   Marker 1 goes before the first change of any kind, writes without an erase
+   included. NoDiCE writes its block back last (finalize_plan). */
 static uint8_t clear_marker(uint32_t table_offset)
 {
     uint32_t where = hal_read32(PBL_TABLE + table_offset);
     if (where >= FLASH_END || (where & 3)) return E_OK;      /* no marker we know */
     if (hal_read32(where) == 0xFFFFFFFFu || hal_read32(where) == 0) return E_OK;
     return program_word(where, 0);
+}
+
+static uint8_t clear_marker_1(void)
+{
+    uint8_t err;
+    if (g_marker_done) return E_OK;
+    err = clear_marker(4);
+    if (!err) g_marker_done = 1;
+    return err;
 }
 
 static int is_blank(uint32_t addr, uint32_t len)
@@ -191,11 +202,8 @@ static void cmd_erase(uint32_t addr)
     if (is_blank(addr, size)) { send(R(C_ERASE), 3, 0, 0, 0, 0, 0); return; }
 
     send(R(C_ERASE), 1, 0, 0, 0, 0, 0);
-    if (!g_marker_done) {
-        err = clear_marker(4);
-        if (err) { send_error(C_ERASE, err, hal_read32(PBL_TABLE + 4)); return; }
-        g_marker_done = 1;
-    }
+    err = clear_marker_1();
+    if (err) { send_error(C_ERASE, err, hal_read32(PBL_TABLE + 4)); return; }
     if (addr == 0x1E0000u) {
         err = clear_marker(8);
         if (err) { send_error(C_ERASE, err, hal_read32(PBL_TABLE + 8)); return; }
@@ -361,6 +369,8 @@ static void cmd_write(uint32_t addr, uint32_t len)
             send_error(C_WRITE, E_STATE, done);                  /* anything else: stop */
             return;
         }
+        err = clear_marker_1();
+        if (err) { send_error(C_WRITE, err, hal_read32(PBL_TABLE + 4)); return; }
         err = program_block(addr + done, w_n, &bad);
         if (err) { send_error(C_WRITE, err, bad); return; }
         send(R(C_WBLOCK_END), (uint8_t)(block >> 8), (uint8_t)block, E_OK, 0, 0, 0);
