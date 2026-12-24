@@ -277,14 +277,15 @@ class DtcPage(ctk.CTkFrame):
         if not messagebox.askyesno(
                 "Read the Haldex over the bootloader? (advanced, never tested)", parent=self.app,
                 message=(
-                    "This puts the Haldex (AWD / DEM) to sleep and into its programming bootloader, which "
-                    "REBOOTS the module, then reads memory by asking for checksums.\n\n"
+                    "Ignition ON, engine OFF. This puts the car's network to sleep, so the dash goes dark until "
+                    "it's done, and the Haldex (AWD / DEM) into its programming bootloader, which "
+                    "REBOOTS the module. Then it reads memory by asking for checksums.\n\n"
                     "It is READ-ONLY \u2014 it only ever sends sleep, enter-bootloader, set-address and "
                     "checksum; it never erases or writes.\n\n"
                     "BUT it has NEVER been tried on a Haldex, and no P1 Haldex has ever been dumped, so its "
                     "commands are NOT confirmed for your car. If it is interrupted while the module is in the "
                     "bootloader, cutting the ignition for ~30 seconds should bring it back \u2014 but that is not "
-                    "fully proven, and you have no spare Haldex to reflash with.\n\n"
+                    "fully proven.\n\n"
                     "Safer first try: a used/spare Haldex on the bench, not the one in your car.\n\n"
                     "It starts with a tiny 64-byte test read and stops at the first odd answer. Every frame "
                     "is logged. Continue?")):

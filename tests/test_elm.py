@@ -92,6 +92,29 @@ class Jobs(Base):
         self.assertIn("Caught it", self.said[-1])
         self.assertFalse([d for _b, _i, d, _w in self.car.got if d[:2] == b"\xFF\xC8"], "a wake-up would restart it")
 
+    def test_haldex_checksum_read(self):
+        """The whole job over this adapter: only these commands, and the car is woken at the end."""
+        a = self.adapter()
+        memory, usual, at = bytes([0xFA] + list(range(1, 64))), self.car.frame, [0]
+
+        def frame(bus, can_id, data, wide):
+            out = usual(bus, can_id, data, wide)
+            if out is None or bus != "hs" or data[0] != 0x1A:
+                return out
+            if data[1] == 0x9C:
+                at[0] = int.from_bytes(data[2:6], "big")
+            answer = {0xC0: b"\xC6", 0x9C: b"\x9C", 0xB4: b"\xB1" + memory[at[0]:at[0] + 1]}[data[1]]
+            return [(0x00C00021, (b"\x1A" + answer).ljust(8, b"\0"))]
+        self.car.frame = frame
+        res = operations.read_haldex_flash(a, on_status=self.said.append)
+        self.assertEqual((res["data"], res["bailed"]), (memory, False))
+        sent = [d[:2] for _b, _i, d, _w in self.car.got]
+        self.assertEqual({d for d in sent if d[0] == 0x1A}, {b"\x1A\xC0", b"\x1A\x9C", b"\x1A\xB4"})
+        first, last = sent.index(b"\x1A\xC0"), len(sent) - sent[::-1].index(b"\x1A\xB4")
+        self.assertIn(b"\xFF\x86", sent[:first])
+        self.assertNotIn(b"\xFF\xC8", sent[:last])
+        self.assertIn(b"\xFF\xC8", sent[last:])
+
     def test_haldex_scan_only_asks(self):
         dem = {b"\xA6\x00\x02\x01": b"\x14", b"\xA6\x00\x06\x01": bytes(range(8)), b"\xA6\x00\x15\x01": b"\x12\x34"}
         a = self.adapter()
