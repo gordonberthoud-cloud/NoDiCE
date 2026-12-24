@@ -343,11 +343,12 @@ class Link:
         self.elm.feed(chunk)
 
     def drop(self):
-        self.closed, self.elm.write = True, None
+        self.close()
         self.on_lost("the Bluetooth connection dropped")
 
     def close(self):
         self.closed, self.elm.write = True, None
+        self.elm.job = 0                           # or its thread listens on until the last test
 
 
 class Stream:
