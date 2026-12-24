@@ -130,6 +130,10 @@ class DtcPage(ctk.CTkFrame):
         if platforms.protocol(plat) == "d2" and any(addr == 0x1A for addr, _l, _b in platforms.dtc_modules(plat)):
             more.append(("Haldex (AWD) live data", self._read_haldex_live))
             more.append(("Haldex (AWD): discover live records", self._sweep_haldex))
+            # P1 only (the "haldex" cap): the risky bootloader checksum read.
+            if platforms.has_cap(plat, "haldex"):
+                more.append(("Haldex (AWD): read memory (bootloader, advanced)\u2026",
+                             self._read_haldex_flash))
         self._more_btn.menu_entries = more
 
     def _read(self):
@@ -250,6 +254,53 @@ class DtcPage(ctk.CTkFrame):
             app._post("dtc_haldex_sweep", out)
         app._run(work, log="dtc")
 
+    def _read_haldex_flash(self):
+        """Read Haldex (DEM) memory via the bootloader checksum command. READ-ONLY.
+
+        The one Haldex action that puts the module into its bootloader, so it's
+        gated hard: a blunt confirmation and a tiny test range. Unlike the live/
+        sweep reads, it is NOT safe to assume it works on a P1.
+        """
+        app = self.app
+        # Adapter gating is a one-line switch (operations.HALDEX_READ_WIRED_ONLY),
+        # pending Gordon's choice between wired-only and full adapter parity.
+        if operations.HALDEX_READ_WIRED_ONLY and (app.wireless_on or app.selected_elm() is not None):
+            messagebox.showwarning(
+                "Use a wired adapter", parent=self.app,
+                message=("The Haldex bootloader read is set to wired-only for now (your MongoosePro or "
+                         "Tactrix). Pick the wired adapter on the Connection page and try again."))
+            return
+        device, pins = app.selected_device(), app.selected_pins()
+        if device is None:
+            app._status("No adapter selected.")
+            return
+        if not messagebox.askyesno(
+                "Read the Haldex over the bootloader? (advanced, never tested)", parent=self.app,
+                message=(
+                    "This puts the Haldex (AWD / DEM) to sleep and into its programming bootloader, which "
+                    "REBOOTS the module, then reads memory by asking for checksums.\n\n"
+                    "It is READ-ONLY \u2014 it only ever sends sleep, enter-bootloader, set-address and "
+                    "checksum; it never erases or writes.\n\n"
+                    "BUT it has NEVER been tried on a Haldex, and no P1 Haldex has ever been dumped, so its "
+                    "commands are NOT confirmed for your car. If it is interrupted while the module is in the "
+                    "bootloader, cutting the ignition for ~30 seconds should bring it back \u2014 but that is not "
+                    "fully proven, and you have no spare Haldex to reflash with.\n\n"
+                    "Safer first try: a used/spare Haldex on the bench, not the one in your car.\n\n"
+                    "It starts with a tiny 64-byte test read and stops at the first odd answer. Every frame "
+                    "is logged. Continue?")):
+            app._status("Haldex bootloader read cancelled.")
+            return
+
+        def work():
+            out = {}
+            try:
+                out.update(operations.read_haldex_flash(
+                    device, pins, on_status=app._cb_status(), should_abort=app.stop_flag.is_set))
+            except Exception as exc:  # noqa: BLE001
+                out["error"] = str(exc)
+            app._post("dtc_haldex_flash", out)
+        app._run(work, log="dtc", need="read")
+
     # -- results ------------------------------------------------------------------
     def log(self, text):
         """Errors from the worker land in the detail box."""
@@ -361,6 +412,37 @@ class DtcPage(ctk.CTkFrame):
             lines += ["", "Odd replies:"] + [f"  {e}" for e in errors]
         self._set(self._detail, "\n".join(lines))
         self.app._status(f"Haldex sweep: {len(found)} of {tried} record(s) answered.")
+
+    def show_haldex_flash(self, out):
+        """Show the Haldex bootloader checksum read (0x9C/0xB4). Read-only, never tested."""
+        if out.get("error"):
+            self._set(self._detail, f"Haldex bootloader read: {out['error']}\n\n"
+                      "Nothing was written. Cycle the ignition to be sure the module is back to normal.")
+            self.app._status("Haldex bootloader read failed.")
+            return
+        start = out.get("start", 0)
+        data = out.get("data", b"")
+        read = out.get("read", len(data))
+        length = out.get("length", read)
+        lines = ["Haldex (AWD / DEM) bootloader memory read \u2014 READ-ONLY, never tested on a car:",
+                 f"Asked for 0x{length:X} byte(s) from 0x{start:X}; got {read}.", ""]
+        if data:
+            for off in range(0, len(data), 16):
+                chunk = data[off:off + 16]
+                hexb = " ".join(f"{b:02X}" for b in chunk)
+                lines.append(f"  0x{start + off:06X}  {hexb}")
+            lines += ["", "Is this real memory? " + out.get("sanity", "")]
+        else:
+            lines.append("  (no bytes)")
+        if out.get("bailed"):
+            lines += ["", "Stopped early: " + (out.get("reason") or "")]
+        else:
+            lines += ["", "Finished the requested range. Nothing was written to the module."]
+        if out.get("log"):
+            lines += ["", f"Every CAN frame of the attempt was saved to:\n  {out['log']}"]
+        self._set(self._detail, "\n".join(lines))
+        self.app._status(f"Haldex bootloader read: {read} byte(s)"
+                         + (" (stopped early)" if out.get("bailed") else "") + ".")
 
     def show(self, res):
         self.tree.delete(*self.tree.get_children())
