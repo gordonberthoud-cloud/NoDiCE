@@ -1,0 +1,47 @@
+name: Build the customer app demo
+
+# Only makes a file to download from this run. Never publishes a Release.
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - "customer_app/**"
+      - "customer_app_main.py"
+      - "CustomerApp.spec"
+      - "tests/test_customer_app.py"
+      - ".github/workflows/customer-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x86          # like NoDiCE: adapter drivers are 32-bit
+      - run: pip install --only-binary=:all: customtkinter pyinstaller pytest
+      - name: Test
+        timeout-minutes: 8
+        run: python -m pytest tests/test_customer_app.py -q -rs
+      - name: Build
+        run: pyinstaller --noconfirm --clean CustomerApp.spec
+      - name: Open the finished program
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/TuneAppDemo.exe -ArgumentList "--check" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); "still open after 2 minutes"; exit 1 }
+          "exit code: $($p.ExitCode)"
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuneAppDemo
+          path: dist/TuneAppDemo.exe
+          if-no-files-found: error
