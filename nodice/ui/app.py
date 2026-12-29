@@ -2073,6 +2073,17 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._status("Not built yet for this platform -- nothing was sent to the car.")
         return True
 
+    def _loader_ok(self, sbl=None):
+        """False (and says why) when the loader isn't one for the selected platform's ECU."""
+        try:
+            why = operations.loader_problem(self.selected_platform(), self.selected_ecu(), sbl, self._fast_loader())
+        except (ValueError, OSError) as exc:
+            why = f"The bootloader file under Advanced can't be used: {exc}"
+        if why:
+            messagebox.showwarning("Wrong bootloader for this ECU", parent=self, message=why)
+            self._status("Not started -- see the message.")
+        return not why
+
     def _on_read(self):
         if self._not_built_here() or not self._adapter_allows("read"):
             return
@@ -2082,6 +2093,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._status("Choose where to save the read (Save to)."); return
         if self.tcu_picked():
             self._tcu_read(d, p, out); return
+        if not self._loader_ok(self.read_sbl.get().strip() or None):
+            return
         area = self._read_area()
         if area == "eeprom":
             self._read_eeprom(d, p, ecu, out); return
@@ -2177,6 +2190,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             if not self._slow_flash_ok(elm_test.TCU_BYTES):
                 return
             self._tcu_flash(d, p, fw, sbl, base); return
+        if not self._loader_ok(sbl):
+            return
         if self.settings.get("flash_warning"):
             choice, dont_show = FlashWarningDialog(self).show()
             if choice is not None and dont_show:
@@ -2295,6 +2310,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if not self._adapter_allows("read"):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        if not self._loader_ok():
+            return
         fw = self.flash_fw.get().strip()
         if not fw:
             self._status("Choose a firmware file (Flasher page)."); return

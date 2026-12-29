@@ -1897,6 +1897,30 @@ def resolve_sbl(ecu_addr, sbl_path):
     return sbl_path or p1.default_sbl_path(ecu_addr)
 
 
+def loader_problem(platform, ecu_addr, sbl_path=None, fast=False):
+    """Why this read or flash must not start with this loader, or None.
+
+    NoDiCE's built-in loaders (Volvo's and its own fast one) are code for the
+    P1 ME9.0. Other ECUs have another processor and memory layout, so they
+    must never be sent either one.
+    """
+    if platform is None or platform == registry.DEFAULT:
+        return None
+    name = registry.label(platform)
+    if fast:
+        return (f"NoDiCE's fast loader only works on the P1 ME9.0 engine ECU, not on {name}. "
+                "Nothing was sent to the car.")
+    if registry.protocol(platform) != "d2" or ecu_addr == tcu_aw55.TCM:
+        return None                                     # no bootloader file is used there
+    if not sbl_path:
+        return (f"NoDiCE has no built-in bootloader for {name}: the one it has is for the P1 ME9.0. "
+                "Pick a bootloader file made for this exact ECU under Advanced. Nothing was sent to the car.")
+    if _is_me9_sbl(load_firmware(sbl_path)):
+        return (f"The bootloader file under Advanced is for the P1 ME9.0, not for {name}. "
+                "Pick one made for this exact ECU. Nothing was sent to the car.")
+    return None
+
+
 def dump_memory(device, ecu_addr, start, size, out_path,
                 pins=p1.PINS_DEFAULT, sbl_path=None,
                 on_status=None, on_progress=None, should_stop=None):
@@ -1937,6 +1961,8 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop)
 
+    if problem := loader_problem(platform, ecu_addr, sbl_path):
+        raise ValueError(problem)                       # before any car traffic
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     if _is_me9_sbl(sbl):
@@ -2282,6 +2308,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         on_state("done")
         return res
 
+    if problem := loader_problem(platform, ecu_addr, sbl_path):
+        raise ValueError(problem)                       # before any car traffic
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)
