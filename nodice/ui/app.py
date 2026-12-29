@@ -1980,6 +1980,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 out(f"  Vehicle configuration: no answer -- {res.get('config_error')}")
             if "vin_error" in res and "ecu_error" in res:
                 out("  (Nothing answered. Check the ignition is ON; if it is, try other CAN pins.)")
+            if res.get("hint"):
+                out("  " + res["hint"])
             self._post("identified", res)
         # car=False: works whatever platform is selected (that's what it's for).
         if self._run(work, log="conn", car=False):
