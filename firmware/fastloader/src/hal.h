@@ -30,6 +30,13 @@ void     hal_reset(void);            /* never returns */
 uint8_t  hal_read8(uint32_t addr);   /* any readable address */
 uint32_t hal_read32(uint32_t addr);  /* 4-byte aligned */
 
+/* ---- the CPU's own registers (the serial bus the EEPROM is on) ----------- */
+uint8_t  hal_io_read8(uint32_t addr);
+uint16_t hal_io_read16(uint32_t addr);
+void     hal_io_write8(uint32_t addr, uint8_t v);
+void     hal_io_write16(uint32_t addr, uint16_t v);
+uint32_t hal_immr(void);             /* CPU part number (top byte) and mask */
+
 /* ---- external flash (ST M58BW016, 32-bit wide, Intel-style commands) ---- */
 /* Returns the PBL's flash-type byte (4 = ST x32, the only one we write). */
 uint8_t  hal_flash_type(void);

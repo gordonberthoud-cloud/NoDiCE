@@ -527,8 +527,10 @@ class WholeWayTest(unittest.TestCase):
 
         def hook(w):
             def on_send(data):
-                n[0] += 1
-                if n[0] == 1500:
+                # Counted from the first write (the erase before it is done), so the
+                # length of the loader that is uploaded first doesn't matter.
+                n[0] += bool(n[0]) or bytes(data[:2]) == b"\x7A\x38"
+                if n[0] == 250:
                     self.device.restart()
                     raise wican_host_unplugged()
             w.on_send = on_send

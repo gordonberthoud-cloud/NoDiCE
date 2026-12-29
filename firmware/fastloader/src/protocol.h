@@ -15,7 +15,9 @@
 #ifndef NODICE_PROTOCOL_H
 #define NODICE_PROTOCOL_H
 
-#define FL_VERSION      1
+#include <stdint.h>
+
+#define FL_VERSION      2       /* 2: C_EEPROM and reading EE_BASE */
 
 #define FL_ID           0x7A    /* byte 0 of every command / status frame */
 #define FL_SEQ_MOD      0x70    /* data frames carry seq = index % 0x70     */
@@ -32,6 +34,8 @@
                                       R_RBLOCK [7A 74 b1 b0 c3 c2 c1 c0]        */
 #define C_READ_ACK      0x35    /* b1 b0 ok  (ok=1 next block, 0 = send again)  */
 #define C_ABORT         0x36    /* leave read / write mode -> R_ABORT [7A 76]   */
+#define C_EEPROM        0x37    /* -> R_EEPROM [7A 77 i3 i2 i1 i0 cs sr]: CPU ID
+                                   (IMMR), chip select used, chip status      */
 #define C_WRITE         0x38    /* a3..a0 n1 n0 -> R_WRITE [7A 78 0] then blocks */
 #define C_WBLOCK_END    0x39    /* c3..c0 (CRC of block) -> R_WBLOCK [7A 79 b1 b0 st] */
 #define C_WBLOCK_RETRY  0x3A    /* forget the current block -> R_WBLOCK st=E_CRC */
@@ -59,6 +63,17 @@
 #define E_STATE         0x0B    /* command not valid right now                */
 #define E_UNKNOWN       0x0C    /* unknown command                            */
 #define E_ALIGN         0x0D    /* address not aligned to a flash block / unit */
+
+#define E_SPI           0x0E    /* the EEPROM's serial bus never finished     */
+
+/* C_READ from here reads the EEPROM chip (which has no address of its own in
+   the CPU's memory map). Read only: nothing else accepts these addresses. */
+#define EE_BASE         0xEE000000u
+#define EE_SIZE         0x400u
+
+int     eeprom_status(uint8_t *status);
+int     eeprom_read(uint32_t off, uint8_t *out, uint32_t n);
+uint8_t eeprom_select(void);
 
 /* Flash layout (ST M58BW016, bottom boot): 8 x 8 KB then 31 x 64 KB. */
 #define FLASH_END       0x200000u

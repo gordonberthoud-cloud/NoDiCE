@@ -11,6 +11,7 @@ from unittest import mock
 
 from nodice import fastloader as fl
 from nodice import fast_ops
+from nodice import wican
 
 from tests.fastloader_sim import SimEcu, FakeConn, PowerCut, build_sim
 
@@ -24,6 +25,15 @@ def make_image(seed=1):
     img[0x1C0000:0x1C8000] = b"\xFF" * 0x8000           # some blank space
     img[MARKER:MARKER + 4] = b"\x12\x34\x56\x78"           # 'software valid'
     return bytes(img)
+
+
+def make_eeprom():
+    """1 KB laid out like a real one: 32-byte blocks, checksum last; 12 unused."""
+    out = bytearray()
+    for i in range(20):
+        body = bytes([i + 1, 1]) + random.Random(i).randbytes(28)
+        out += body + ((0xFFFF - i - sum(body)) & 0xFFFF).to_bytes(2, "big")
+    return bytes(out) + bytes(0x400 - len(out))
 
 
 @unittest.skipIf(SIM is None, "the pretend ECU needs Linux/macOS and a C compiler")
@@ -45,7 +55,7 @@ class LoaderProtocolTest(unittest.TestCase):
     def test_hello_ident_peek(self):
         ecu, loader = self.start()
         info = loader.hello()
-        self.assertEqual(info["version"], 1)
+        self.assertEqual(info["version"], wican.LOADER_VERSION)   # the WiCAN job checks it
         self.assertEqual(info["flash_type"], 4)
         self.assertEqual(loader.ident(), {"manufacturer": 0x20, "device": 0x8835, "flash_type": 4})
         self.assertEqual(loader.peek(fl.PBL_TABLE + 4), MARKER)
@@ -66,6 +76,17 @@ class LoaderProtocolTest(unittest.TestCase):
         ecu, loader = self.start()
         with self.assertRaises(fl.FastLoaderError):
             loader.read(0x300000, 0x100)
+
+    def test_eeprom_addresses_are_for_reading_one_kilobyte_only(self):
+        ecu, loader = self.start()
+        with self.assertRaises(fl.FastLoaderError):
+            loader.read(fl.EE_BASE + 0x300, 0x200)           # past the end
+        with self.assertRaises(fl.FastLoaderError):
+            loader.crc(fl.EE_BASE, 0x100)
+        with self.assertRaises(fl.FastLoaderError):
+            loader.write(fl.EE_BASE, bytes(0x100))
+        with self.assertRaises(fl.FastLoaderError):
+            loader.erase(fl.EE_BASE)
 
     def test_erase_and_write_with_reordered_and_dropped_frames(self):
         img = make_image(3)
@@ -192,34 +213,48 @@ class JobsTest(unittest.TestCase):
             out = fn(None, 0x7A, *args, on_status=log.append, **kw)
         return out, log
 
-    def test_eeprom_read_job(self):
-        # The 1 KB at 0x400000 (CPU's internal flash), as bFlash's .bdc carries it.
-        cmf = bytes(random.Random(21).getrandbits(8) for _ in range(0x80000))
-        ecu = SimEcu(make_image(12), env={"SIM_CMF": "__cmf__"})
+    def eeprom_ecu(self, contents=None, **env):
+        img = make_image(12)
+        ecu = SimEcu(img, env=env)
         self.addCleanup(ecu.close)
-        cmf_path = os.path.join(ecu.tmp, "cmf.bin")
-        with open(cmf_path, "wb") as fh:
-            fh.write(cmf)
-        ecu.env["SIM_CMF"] = cmf_path
-        path = os.path.join(ecu.tmp, "eeprom.bin")
-        n, log = self.run_job(ecu, fast_ops.fast_read_eeprom, path)
-        self.assertEqual(n, 0x400)
-        with open(path, "rb") as fh:
-            self.assertEqual(fh.read(), cmf[:0x400])
-        self.assertIn(b"\xFF\xC8", b"".join(d[:2] for d in ecu.sent))   # woke the buses
+        cmf = os.path.join(ecu.tmp, "cmf.bin")
+        with open(cmf, "wb") as fh:
+            fh.write(img[:0x80000])                   # 0x400000 shows the main flash, like the real ECU
+        ecu.env["SIM_CMF"] = cmf
+        if contents is not None:
+            ecu.env["SIM_EEPROM"] = os.path.join(ecu.tmp, "chip.bin")
+            with open(ecu.env["SIM_EEPROM"], "wb") as fh:
+                fh.write(contents)
+        return ecu, os.path.join(ecu.tmp, "eeprom.bin")
 
-    def test_eeprom_read_refuses_a_flash_mirror(self):
-        img = make_image(13)
-        ecu = SimEcu(img)
-        self.addCleanup(ecu.close)
-        cmf_path = os.path.join(ecu.tmp, "cmf.bin")
-        with open(cmf_path, "wb") as fh:
-            fh.write(img[:0x80000])                      # 0x400000 shows the main flash
-        ecu.env["SIM_CMF"] = cmf_path
-        path = os.path.join(ecu.tmp, "eeprom.bin")
-        with self.assertRaises(fl.FastLoaderError):
-            self.run_job(ecu, fast_ops.fast_read_eeprom, path)
-        self.assertFalse(os.path.exists(path))
+    def test_eeprom_read_job(self):
+        want = make_eeprom()
+        for immr, select in (("0x36000802", 0), ("0x35000802", 2), ("0x35010802", 0)):
+            ecu, path = self.eeprom_ecu(want, SIM_IMMR=immr)
+            n, log = self.run_job(ecu, fast_ops.fast_read_eeprom, path)
+            self.assertEqual(n, 0x400)
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), want)
+            text = "\n".join(log)
+            self.assertIn(f"chip select {select}", text)
+            self.assertIn("20 of its blocks have a right checksum", text)
+            self.assertIn(b"\xFF\xC8", b"".join(d[:2] for d in ecu.sent))   # woke the buses
+
+    def test_eeprom_with_unknown_contents_is_saved_with_a_warning(self):
+        want = random.Random(5).randbytes(0x400)
+        ecu, path = self.eeprom_ecu(want)
+        n, log = self.run_job(ecu, fast_ops.fast_read_eeprom, path)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), want)
+        self.assertIn("WARNING", "\n".join(log))
+
+    def test_eeprom_chip_that_does_not_answer_saves_nothing(self):
+        for env, words in (({}, "didn't answer"), ({"SIM_SPI_STUCK": "1"}, "never finished")):
+            ecu, path = self.eeprom_ecu(None, **env)
+            with self.assertRaisesRegex(fl.FastLoaderError, words):
+                self.run_job(ecu, fast_ops.fast_read_eeprom, path)
+            self.assertFalse(os.path.exists(path))
+            self.assertIn(b"\xFF\xC8", b"".join(d[:2] for d in ecu.sent))
 
     def test_fast_read_job(self):
         img = make_image(11)

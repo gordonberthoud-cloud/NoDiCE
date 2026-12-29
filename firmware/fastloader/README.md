@@ -47,14 +47,20 @@ written from scratch; no bytes of Volvo's loader are copied.
 controller, frames lost or out of order on purpose). The "Fast loader" GitHub workflow builds the image, checks the
 shipped copy matches, and runs those tests.
 
+## Proven on a real ECU
+
+On a P1 ME9.0 in a car, over a MongoosePro (v0.6.3, 2026-12-29):
+
+* Read: all 2 MB, byte for byte the same as the file that was flashed, about 1:20.
+* Compare: 0 blocks for the file on the ECU, exactly the expected blocks for another one.
+* Flash of changed blocks: 0x1C0000 and 0x1D0000 erased and rewritten, 0x1B0000 (marker 1) last. 23 seconds in all,
+  nothing sent twice; a read afterwards matched the file and the car started normally.
+
 ## Not yet proven on a real ECU
 
-Everything above is tested against the pretend ECU only. Test order on a spare ECU:
+Tested against the pretend ECU only:
 
-1. Read with "NoDiCE fast" (proves the PBL runs our code); compare with a bench read byte for byte.
-2. Compare ECU to file.
-3. Flash a file that differs in one 64 KB block on the spare; read back.
-4. Full flash of a stock read on the spare; start it.
-5. Smart flash a map change.
-6. The car.
-7. Optional, spare ECU on the bench only: boot-area write of an identical boot block first.
+* a full rewrite, a flash that changes 0x1E0000, and a small patch that needs no erase;
+* boot area writes (spare ECU on the bench only, with an identical boot block first);
+* recovery from an interrupted flash, and "Wait for power-up";
+* flashing over a wireless adapter.
