@@ -100,16 +100,17 @@ class LiveRead(unittest.TestCase):
         operations.D2Connection = lambda *a, **k: _FakeD2Connection(channel)
         self.addCleanup(lambda: setattr(operations, "D2Connection", self._orig))
 
-    def test_reads_oil_temp_and_wheels(self):
-        chan = _FakeChannel({
-            0x0002: bytes([13]),
-            0x0006: bytes([0x00, 64, 0x00, 64, 0x00, 64, 0x00, 64]),
-        })
+    def test_reads_oil_temp_and_shows_wheels_raw(self):
+        # Oil temp is confirmed -> a value. Wheel speeds are unconfirmed on P1 ->
+        # the raw bytes are returned, NOT decoded into FR/FL/RR/RL.
+        wheels = bytes([0x00, 64, 0x00, 64, 0x00, 64, 0x00, 64])
+        chan = _FakeChannel({0x0002: bytes([13]), 0x0006: wheels})
         self._patch(chan)
         out = operations.read_haldex_live(None, None)
         labels = {lbl: val for lbl, val, _u in out["readings"]}
         self.assertEqual(labels["Oil temperature"], 13.0)
-        self.assertIn("Wheel FR", labels)
+        self.assertNotIn("Wheel FR", labels)          # not guessed anymore
+        self.assertIn((0x06, wheels), out["unconfirmed"])
         self.assertEqual(out["errors"], [])
 
     def test_missing_id_becomes_an_error_not_a_crash(self):
