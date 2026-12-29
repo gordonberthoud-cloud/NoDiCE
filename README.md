@@ -67,7 +67,11 @@ Pick the car on the Connection page (grouped by maker). The feature set shown
 follows the platform.
 
 - **Volvo P1 (D2 over CAN)** — the proven platform: read, flash, logger, DTCs.
-- **Volvo P1 UDS / P2 / P3 / SPA**, **Ford KWP / UDS / S197 Mustang**,
+- **Volvo P2 and P80 (Bosch ME7 petrol engine ECU)** — read, flash, checksums and
+  logger, with their own loader. P2 comes in two network speeds: 250k up to about
+  mid 2004 and 500k after that. **Identify car** finds out which by listening.
+  Worked out from the ECU's code and tried on a pretend one, **never on a real car**.
+- **Volvo P1 UDS / P2 UDS / P3 / SPA**, **Ford KWP / UDS / S197 Mustang**,
   **VAG TP2.0 (EDC17 + MED9)**, **Haval UDS** — present and gated to their own
   features, but **never tested on a real car**.
 
@@ -79,7 +83,8 @@ follows the platform.
 CAN pins, baud rate and the adapter timing test are under Advanced.
 **Detect adapter** and **Test connection** check the link; **Identify car** reads the VIN, model,
 engine, ECU part numbers and platform (read-only, with optional
-auto-select-platform).
+auto-select-platform). It first listens for the network speed and sends nothing
+until it has heard the car.
 
 **Flasher** — Read and Flash side by side:
 - **Read (backup):** whole flash (2 MB), maps only, or a custom range. Safe.

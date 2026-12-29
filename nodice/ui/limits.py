@@ -148,7 +148,8 @@ class LimitsMixin:
         path = self.flash_fw.get().strip()
         try:
             plan = path and operations.flash_plan(self.selected_ecu(), path, int(self.flash_base.get(), 0),
-                                                  self.flash_sbl.get().strip() or None, self._flash_start())
+                                                  self.flash_sbl.get().strip() or None, self._flash_start(),
+                                                  self.selected_platform())
         except (ValueError, OSError):
             return ""                                  # Flash says what's wrong with it
         return self._plan_why_not(plan) if plan else ""

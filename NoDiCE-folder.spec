@@ -22,6 +22,7 @@ for _pkg in ("customtkinter",):
 datas += [("assets/nodice.ico", "assets")]
 # Built-in P1 ME9.0 secondary bootloader, used by Read/Flash.
 datas += [("nodice/data/p1_me9_sbl.vbf", "nodice/data")]
+datas += [("nodice/data/p2_me7_sbl.vbf", "nodice/data")]
 # NoDiCE's own fast loader for the P1 ME9.0 (built from firmware/fastloader)
 datas += [("nodice/data/fastloader/p1_me9_fastloader.bin", "nodice/data/fastloader")]
 # The scripts a WiCAN Pro runs to flash, read and log a P1 ME9.0 (see nodice/wican.py)

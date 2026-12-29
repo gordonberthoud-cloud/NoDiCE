@@ -24,6 +24,7 @@ ISO15765_CH1 = 0x00009400
 # ---- Connect / TxFlags -------------------------------------------------------
 CAN_29BIT_ID = 0x00000100   # use 29-bit (extended) CAN identifiers
 ISO15765_FRAME_PAD = 0x00000040
+ISO9141_K_LINE_ONLY = 0x00001000   # K-line: use only the K wire (pin 7), not L
 PHYSICAL_CHANNEL = 0x10000000
 
 # ---- Return codes ------------------------------------------------------------
@@ -50,7 +51,11 @@ CLEAR_MSG_FILTERS = 0x0A
 # "Invalid parameter 19:TIDLE" when BIT_SAMPLE_POINT was wrongly 0x13.
 DATA_RATE = 0x01
 LOOPBACK = 0x03
+P4_MIN = 0x0C             # K-line only: pause between the bytes we send (x 0.5 ms)
+W1 = 0x0E                 # K-line only: longest wait for an answer to a wake-up address, ms
 TIDLE = 0x13              # K-line only -- never send on CAN
+PARITY = 0x16             # K-line only
+W0 = 0x19                 # K-line only: idle time before a wake-up address, ms
 TINIL = 0x14              # K-line only
 BIT_SAMPLE_POINT = 0x17   # CAN bit sample point, percent (old tool: 80 @ 500k)
 SYNC_JUMP_WIDTH = 0x18

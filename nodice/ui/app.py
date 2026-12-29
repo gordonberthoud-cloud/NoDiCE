@@ -29,7 +29,7 @@ from . import dialogs as messagebox
 import customtkinter as ctk
 
 from .. import __version__
-from .. import checksums
+from .. import checksums, checksums_me7
 from .. import elm_test
 from .. import operations
 from .. import fast_ops
@@ -683,6 +683,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self.dtc.refresh_modules()            # module picker follows the platform
         self._apply_feature_gating()
         self._gates_soon()
+        if hasattr(self, "_flash_start_choices"):
+            self._on_target()                     # areas, loader and checksums follow the platform
 
     def _platform_ok(self):
         """Gate before any car action. P1 runs as proven. Every other platform
@@ -841,13 +843,15 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         """The [start, end) areas a flash writes with the choices on the page now."""
         if self._fast_loader():
             return (fast_ops.FULL,) if self.allow_boot_var.get() else fast_ops.NORMAL_AREA
+        if self.me7_picked():
+            return operations.me7.flash_regions()
         return p1.me9_regions_for(self._flash_start() or 0x020000)
 
     def _fix_checksums(self, image, regions):
         """(image to flash, corrected blocks), or None after saying why this
         file can't be flashed. The file on disk is never changed."""
         try:
-            return checksums.correct_for_flash(image, regions)
+            return self._cs.correct_for_flash(image, regions)
         except ValueError as exc:
             messagebox.showwarning("Checksums can't be corrected", parent=self, message=(
                 f"{exc}\n\nThe car may not start with wrong checksums, so NoDiCE won't flash this file. "
@@ -867,18 +871,18 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if fixed:
             self._post("log", ("flasher", f"  Correcting {len(fixed)} checksum block(s) for this flash "
                                           "(your file isn't changed):"))
-            for line in checksums.describe_fixed(fixed):
+            for line in self._cs.describe_fixed(fixed):
                 self._post("log", ("flasher", "    " + line))
 
     def _cs_report(self, path, data):
-        res = checksums.check(data)
+        res = self._cs.check(data)
         self._log(self.flasher_log, f"\n{os.path.basename(path)}  ({len(data):,} bytes)")
         if res["problem"]:
             self._log(self.flasher_log, "  " + res["problem"])
             self._status("Checksums not checked."); return res
         for b in res["blocks"]:
             self._log(self.flasher_log, "  " + b.describe())
-        summary = checksums.summary(res)
+        summary = self._cs.summary(res)
         self._log(self.flasher_log, "  " + summary)
         self._status(summary)
         return res
@@ -899,7 +903,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._log(self.flasher_log, "  Nothing to correct.")
             return
         try:
-            fixed = checksums.correct(data)
+            fixed = self._cs.correct(data)
         except ValueError as exc:
             self._log(self.flasher_log, f"  {exc}"); self._status("Nothing saved."); return
         stem, ext = os.path.splitext(os.path.basename(path))
@@ -917,7 +921,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 fh.write(fixed)
         except OSError as exc:
             self._log(self.flasher_log, f"  Couldn't save: {exc}"); return
-        again = checksums.check(fixed)
+        again = self._cs.check(fixed)
         self._log(self.flasher_log, f"  Saved {out}  (re-checked: {'ALL OK' if again['ok'] else 'STILL WRONG'})")
         self._status("Corrected copy saved." if again["ok"] else "Re-check failed -- don't flash it.")
 
@@ -1221,7 +1225,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._adv_btn.pack(side="right")
 
         self._adv, _sub = card(pane.top, "Advanced", "Leave these empty / 0x0 for the engine ECU: NoDiCE uses its "
-                                                     "built-in P1 ME9.0 bootloader.")
+                                                     "built-in bootloader for it.")
         a1 = ctk.CTkFrame(self._adv, fg_color="transparent"); a1.pack(fill="x", padx=14, pady=(6, 3))
         ctk.CTkLabel(a1, text="Own bootloader (SBL .vbf):", width=190, anchor="w").pack(side="left")
         self.flash_sbl = file_entry(a1, False, [("VBF", "*.vbf"), ("All files", "*.*")],
@@ -1268,8 +1272,24 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.ecu_var.trace_add("write", lambda *_a: self._on_target())
         self._on_target()
 
+    ME7_READ_AREAS = (
+        ("Whole flash without the boot area (1 MB or 512 KB file)", "whole"),
+        ("Custom address and size...", "custom"),
+    )
+
+    def me7_picked(self):
+        """The car's engine ECU is a Bosch ME7 (P2, P80)."""
+        return operations.me7.is_me7(self.selected_platform(), self.selected_ecu())
+
+    @property
+    def _cs(self):
+        """The checksum rules of the picked ECU."""
+        return operations.checksum_rules(self.selected_platform(), self.selected_ecu())
+
     def _read_areas(self):
-        return TCU_READ_AREAS if self.tcu_picked() else self.READ_AREAS
+        if self.tcu_picked():
+            return TCU_READ_AREAS
+        return self.ME7_READ_AREAS if self.me7_picked() else self.READ_AREAS
 
     def _on_target(self):
         """The target ECU changed: show the choices that fit it."""
@@ -1282,7 +1302,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         what = "TCU" if self.tcu_picked() else "ECU"
         self._read_btn.configure(text=f"Read {what}")
         self._flash_btn.configure(text=f"Flash {what} (writes)")
-        if self.tcu_picked():                   # the loaders are the engine ECU's
+        if self.tcu_picked() or self.me7_picked():        # the loaders are the P1 engine ECU's
             self._loader_row.pack_forget()
         else:
             self._loader_row.pack(fill="x", padx=4, pady=(4, 2), before=self._flasher_cols)
@@ -1299,7 +1319,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
 
     def _fast_loader(self):
         """True when the Flasher page's Loader is NoDiCE's own fast loader."""
-        return self.loader_var.get() == self.LOADERS[1] and not self.tcu_picked()
+        return self.loader_var.get() == self.LOADERS[1] and not self.tcu_picked() and not self.me7_picked()
 
     def _on_loader(self):
         """Show the choices that fit the loader, the same ones Wired and Wireless."""
@@ -1367,6 +1387,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if self.tcu_picked():
             text, color = self._tcu_file_info(path, data)
             self._flash_info.configure(text=text, text_color=color); return
+        if self.me7_picked():
+            self._me7_file_info(path, data); return
         if not path.lower().endswith(".bin") or len(data) != checksums.IMAGE_SIZE:
             self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for 2 MB P1 ME9.0 .bin files.)",
                                        text_color=("gray38", "gray60")); return
@@ -1379,15 +1401,37 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         else:
             self._show_fix_info(data)
 
-    def _show_fix_info(self, data):
+    def _me7_file_info(self, path, data):
+        """The line under the Flash card's file, for a P2 / P80 engine ECU."""
+        me7 = operations.me7
+        grey, amber = ("gray38", "gray60"), ("#9a6700", "#e5a50a")
+        if not path.lower().endswith(".bin"):
+            self._flash_info.configure(text=f"{len(data):,} bytes. (Checksums are checked for .bin files.)",
+                                       text_color=grey); return
+        res = checksums_me7.check(data)
+        fam = me7.family(data) or "unknown kind of"
+        kind = f"{len(data) // 1024:,} KB {fam} software" + (
+            f" ({me7.SPEEDS[fam] // 1000}k network)" if fam in me7.SPEEDS else "")
+        if why := me7.image_problem(data) or res["problem"]:
+            self._flash_info.configure(text="⚠  " + why, text_color=amber)
+        elif fam in me7.SPEEDS and me7.SPEEDS[fam] != self.selected_baud():
+            self._flash_info.configure(text=f"✖  {kind}: this car's network is {self.selected_baud() // 1000}k, so "
+                                            "NoDiCE won't flash it.", text_color=theme.BAD_TEXT)
+        elif res["ok"]:
+            n = len(res["blocks"]) - res["unchecked"]
+            self._flash_info.configure(text=f"✔  {kind}  •  checksums OK ({n} blocks)", text_color=theme.OK_TEXT)
+        else:
+            self._show_fix_info(data, kind)
+
+    def _show_fix_info(self, data, kind="2 MB P1 ME9.0 file"):
         """The file's checksums are wrong: will a flash correct them?"""
         try:
-            _image, fixed = checksums.correct_for_flash(data, self._flash_regions())
+            _image, fixed = self._cs.correct_for_flash(data, self._flash_regions())
         except ValueError as exc:
             self._flash_info.configure(text="✖  Wrong checksums that this flash can't correct: "
                                             + str(exc).split("\n")[0], text_color=theme.BAD_TEXT)
         else:
-            self._flash_info.configure(text=f"✔  2 MB P1 ME9.0 file  •  {len(fixed)} wrong checksum block(s), "
+            self._flash_info.configure(text=f"✔  {kind}  •  {len(fixed)} wrong checksum block(s), "
                                             "corrected as it flashes. Your file isn't changed.",
                                        text_color=theme.OK_TEXT)
 
@@ -1873,11 +1917,15 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         hexs = lambda b: " ".join(f"{x:02X}" for x in b)
         platform = self.selected_platform()
         def work():
-            res = operations.read_identity(device, pins, self._cb_status(), platform=platform)
+            res = operations.identify_car(device, pins, self._cb_status(), platform=platform)
             out = lambda t: self._post("log", ("conn", t))
             if res.get("lines"):          # platforms that format their own report (Ford S197)
                 for line in res["lines"]:
                     out(line)
+                self._post("identified", res)
+                return
+            if res.get("silent"):
+                out("  " + res["silent"])
                 self._post("identified", res)
                 return
             car = res.get("car") or {}
@@ -1896,7 +1944,9 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 out(f"  VIN:        no answer -- {res.get('vin_error')}")
             if "ecu_raw" in res:
                 ecu = ("engine ECU at 0x7A answered (Bosch ME9.0 is what this engine uses)" if car.get("me9")
-                       else "engine ECU at 0x7A answered")
+                       else "engine ECU at 0x7A answered (petrol engines of this platform have a Bosch ME7 there; "
+                            "NoDiCE checks that before it reads or writes)"
+                       if operations.me7.is_me7(res.get("platform")) else "engine ECU at 0x7A answered")
                 out(f"  ECU:        {ecu}")
                 parts = res.get("ecu_parts") or []
                 out("  ECU part / software numbers: " + (", ".join(parts) if parts else "none found in the reply"))
@@ -1905,7 +1955,12 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 out("  ECU reply (raw): " + hexs(res["ecu_raw"]))
             else:
                 out(f"  ECU:        no answer at 0x7A -- {res.get('ecu_error')}")
+                if "vin_raw" in res and operations.me7.is_me7(res.get("platform")):
+                    out("  NoDiCE only knows the Bosch ME7 engine ECU on this platform, and that one answers at 0x7A. "
+                        "This car may have another make of ECU: don't read or flash it with NoDiCE.")
             plat = res.get("platform")
+            if res.get("baudrate"):
+                out(f"  Network:    {res['baudrate'] // 1000}k (found by listening)")
             out(f"  Platform:   {plat or 'not sure'}" + ("  (D2, not UDS: the CEM answered in D2)" if plat == "P1" else ""))
             cfg = res.get("config")
             if cfg:
@@ -1928,13 +1983,17 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._post("identified", res)
         # car=False: works whatever platform is selected (that's what it's for).
         if self._run(work, log="conn", car=False):
-            self._log(self.conn_log, f"Identify via {device.name} (read-only: asks the central module and engine ECU) ...")
+            self._log(self.conn_log, f"Identify via {device.name} (read-only: listens first, then asks the central module and engine ECU) ...")
 
     def _on_identified(self, res):
+        if res.get("silent"):
+            self._status("Nothing heard from the car. Is the ignition ON? Nothing was asked."); return
         plat = res.get("platform")
         car = res.get("car") or {}
         what = " ".join(x for x in (str(car.get("year") or ""), car.get("model") or "") if x).strip()
         if plat and self.auto_platform_var.get() and plat in platforms.PLATFORMS:
+            if self.baud_var.get().isdigit() and self.selected_baud() != res.get("baudrate", self.selected_baud()):
+                self.baud_var.set("")               # the speed that was picked isn't this car's
             if self.platform_var.get() != plat:
                 self.platform_var.set(plat)
                 self._status(f"Identified {what or 'the car'}: platform set to {plat}.")
@@ -2100,7 +2159,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._read_eeprom(d, p, ecu, out); return
         image_size = None
         if area == "whole":
-            regions, image_size = list(p1.ME9_FLASH_REGIONS), p1.ME9_FULL_IMAGE_SIZE
+            regions, image_size = (operations.whole_flash(self.selected_platform(), ecu)
+                                   or (list(p1.ME9_FLASH_REGIONS), p1.ME9_FULL_IMAGE_SIZE))
         elif area == "custom":
             try:
                 start = int(self.read_addr.get(), 0); size = int(self.read_size.get(), 0)
@@ -2218,7 +2278,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._status(str(exc)); return
         # Check the file first, so problems show up before anything is erased.
         try:
-            plan = operations.flash_plan(ecu, fw, base, sbl, start)
+            plan = operations.flash_plan(ecu, fw, base, sbl, start, self.selected_platform())
+            why = plan.get("me7") and operations.me7.speed_problem(plan["chunks"], self.selected_baud())
+            if why:
+                raise ValueError(why)
         except (ValueError, OSError) as exc:
             messagebox.showwarning("Can't flash this file", parent=self, message=str(exc))
             self._status("Flash not started -- see the message."); return
@@ -2239,7 +2302,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         regions = ", ".join(f"0x{a:X}-0x{b - 1:X}" for a, b in plan["regions"])
         warn = ("\n\nThe bootloader ERASES these areas first. If the flash stops part-way, "
                 "the ECU won't start until a flash finishes (the boot area isn't touched, so you can "
-                "simply try again)." if plan["me9"] else "")
+                "simply try again)." if plan["me9"] or plan.get("me7") else "")
+        if plan.get("me7"):
+            warn += ("\n\nNoDiCE has NEVER flashed this kind of ECU, on any car. Read and save the whole flash first, and "
+                     "have a second ECU or a way to recover this one.")
         if plan.get("expect_refusal"):
             warn += ("\n\nHeads up: the stock P1 ME9.0 bootloader only erases at 0x020000 or 0x1E0000, "
                      f"so it will most likely refuse 0x{start:X}. If it does, NoDiCE stops and tells you; "
@@ -2261,7 +2327,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             copy = self._corrected_copy(image, fw)
             if copy is None:
                 return
-            again = operations.flash_plan(ecu, copy.path, base, sbl, start)
+            again = operations.flash_plan(ecu, copy.path, base, sbl, start, self.selected_platform())
             if not (again["checksum"] or {}).get("ok") or again["regions"] != plan["regions"]:
                 copy.remove()
                 self._status("Flash not started: the corrected copy didn't check out."); return
@@ -2522,12 +2588,14 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
     # -- Flash start address ----------------------------------------------------
     def _refresh_start_choices(self):
         sbl = self.flash_sbl.get().strip() or None
-        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl)
-        if not self.tcu_picked():               # the TCU is always flashed whole
+        self._flash_start_choices = operations.start_choices(self.selected_ecu(), sbl, self.selected_platform())
+        if not self.tcu_picked() and not self.me7_picked():       # those are always flashed whole
             self._flash_start_choices.append((p1.CUSTOM_LABEL, "custom"))
         builtin = self._flash_start_choices[0][1] == 0x020000
         self._flasher_sub.configure(text=f"Read a backup, then flash.  ECU 0x{self.selected_ecu():02X}  •  "
                                          + ("built-in P1 ME9.0 bootloader" if builtin and not sbl else
+                                            "built-in ME7 bootloader (never tried on a car)"
+                                            if self.me7_picked() and not sbl else
                                             "the TCU's own bootloader" if self.tcu_picked() and not sbl else
                                             "bootloader: " + (os.path.basename(sbl) if sbl else "none")))
         labels = [t for t, _ in self._flash_start_choices]

@@ -15,12 +15,14 @@ class Platforms(unittest.TestCase):
         self.assertEqual(registry.BUILTIN_A2L, {"P1"})
 
     def test_capabilities_gating(self):
-        # P1 has the D2 features and the ME9-only checksum tables.
+        # P1 has the D2 features and checksum tables.
         for cap in ("read", "flash", "checksum", "logger", "obd", "d2dtc",
                     "dimclock", "dimset", "config"):
             self.assertTrue(registry.has_cap("P1", cap), cap)
-        # Checksum is P1-only; D2 trouble codes are D2-platform-only.
-        self.assertFalse(registry.has_cap("P2", "checksum"))
+        # NoDiCE knows the checksums of the ME9 (P1) and the ME7 (P2, P80); D2 trouble codes are D2-platform-only.
+        for p in ("P2", "P2_250", "P80"):
+            self.assertTrue(registry.has_cap(p, "checksum"), p)
+            self.assertTrue(registry.has_cap(p, "logger"), p)
         self.assertFalse(registry.has_cap("P3", "checksum"))
         self.assertFalse(registry.has_cap("P3", "d2dtc"))
         self.assertTrue(registry.has_cap("P2", "d2dtc"))
