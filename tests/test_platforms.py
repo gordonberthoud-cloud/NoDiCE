@@ -85,3 +85,36 @@ class Platforms(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FlashRefusesIncompletePaths(unittest.TestCase):
+    """A flash path that can't finish must refuse BEFORE any car traffic, so it
+    never erases (UDS) or unlocks (VAG) an ECU it can't finish writing."""
+
+    def test_reason_messages(self):
+        from nodice import operations
+        uds = operations.flash_incomplete_reason("P3")
+        self.assertIn("won't", uds.lower())
+        self.assertIn("secondary bootloader", uds)
+        vag = operations.flash_incomplete_reason("VAG")
+        self.assertIn("compress", vag.lower())
+        # P1 (complete D2 path) is not judged here.
+        self.assertIsNone(operations.flash_incomplete_reason("P1"))
+
+    def test_flash_firmware_refuses_before_touching_the_car(self):
+        import tempfile, os
+        from nodice import operations
+
+        class Boom:
+            """Any use of the 'device' blows up -- proves we refused earlier."""
+            def __getattr__(self, _):
+                raise AssertionError("flash_firmware touched the device before refusing")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "fw.bin")
+            with open(path, "wb") as fh:
+                fh.write(b"\x00" * 0x100)
+            for plat in ("P3", "SPA", "P1_UDS", "VAG"):
+                with self.assertRaises(ValueError) as cm:
+                    operations.flash_firmware(Boom(), 0x10, path, platform=plat)
+                self.assertIn("isn't finished", str(cm.exception))

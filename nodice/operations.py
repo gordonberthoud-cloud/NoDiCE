@@ -2302,6 +2302,39 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
     return plan
 
 
+def flash_incomplete_reason(platform):
+    """Why NoDiCE will NOT start a flash on this platform yet, or None if it will.
+
+    A flash path that cannot complete must refuse BEFORE anything is erased or
+    the ECU is unlocked -- a "never tested" label is not enough once the path
+    erases (UDS) or unlocks (VAG). Says exactly what is missing.
+
+    Only the non-D2 kinds are judged here; D2 (P1, and P2/P80 via loader_problem)
+    is handled on its own path. When a path is completed, this returns None for
+    it and the flash runs.
+    """
+    if platform is None:
+        return None
+    proto = registry.protocol(platform)
+    if proto == "uds":
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't "
+                "start it. It can unlock and erase a UDS ECU, but it can't yet load the ECU's "
+                "secondary bootloader or run the valid-application check, so the write can't "
+                "complete -- and starting would erase the ECU without being able to finish. "
+                "Reading, logging and the PIN page work.\n\n"
+                "Missing: a per-ECU secondary-bootloader (SBL) file. It has to come from VIDA "
+                "or the ECU's software package; there's no way to supply one yet. This can't be "
+                "finished here without that file.")
+    if proto in ("tp20", "kwp"):
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't start "
+                "it. It can unlock the ECU and knows the download sequence, but it can't yet "
+                "Bosch-compress the image or write the internal checksums the ECU checks, so the "
+                "write can't complete -- and starting would unlock and erase the ECU without "
+                "being able to finish. Reading and logging work.\n\n"
+                "Missing: the Bosch image compression and the per-ECU checksum step.")
+    return None
+
+
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
@@ -2339,6 +2372,10 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
+    # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
+    if reason := flash_incomplete_reason(platform):
+        raise ValueError(reason)
     if platform is not None and registry.protocol(platform) != "d2":
         from .protocols import security as _sec
         sec = security or {}
