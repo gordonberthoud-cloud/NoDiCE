@@ -90,8 +90,10 @@ auto-select-platform).
   verifies by checksum, and always wakes the buses afterward. The loading bar
   shows the address being written as it goes.
 - **Loaders:** the stock Volvo bootloader, or NoDiCE's own **fast loader**
-  (reads all 2 MB, then rewrites only the blocks that differ). Fast **read** is
-  proven on a real ME9; fast **write** is experimental — try it on a spare ECU.
+  (reads all 2 MB, then rewrites only the blocks that differ). Proven
+  on a real ME9 over a MongoosePro: fast read, Compare, and a fast flash of
+  changed blocks (3 blocks, 23 seconds). Not proven yet: a full rewrite, boot
+  area writes, recovery from an interrupted flash, and wireless flashing.
 - **If a flash is cut short:** the ECU waits in its bootloader. Keep the power on
   and flash again. **Wait for power-up** is for an ECU that was flashed but
   crashes: it catches the bootloader in the moment before the software starts

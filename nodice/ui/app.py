@@ -1123,7 +1123,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         ctk.CTkSegmentedButton(self._loader_row, values=list(self.LOADERS), variable=self.loader_var,
                                command=lambda _v: self._on_loader()).pack(side="left")
         self._fast_note = ctk.CTkLabel(pane.top, text="NoDiCE fast reads all 2 MB; flashing only rewrites the blocks "
-                                       "that differ from the file. Experimental -- try it on a spare ECU first.",
+                                       "that differ from the file.\nProven over a cable: read, Compare, flashing changed "
+                                       "blocks. Not proven yet: rewriting the whole program.",
                                        text_color=theme.AMBER, justify="left")
 
         cols = columns(pane.top, padx=0, pady=0)
@@ -2330,7 +2331,9 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                        "The boot area and the 0x90000 block are never touched.\n\n")
                     + "If the flash stops part-way, the ECU waits in its bootloader: just flash again.\n\n"
                     + (self.STAY_CLOSE_TEXT.strip() + "\n\n" if self.wireless_on else "") +
-                    "The fast loader is experimental and hasn't run on a car yet. Proceed?")):
+                    "Proven on a real P1 ME9.0, over a MongoosePro: reading, Compare, and flashing the blocks that "
+                    "changed.\nNot proven yet: rewriting the whole program, boot area writes, recovering from a flash "
+                    "that was cut short, and flashing over a wireless adapter.\n\nProceed?")):
                 self._status("Flash cancelled."); return
         copy = None
         if fixed:
