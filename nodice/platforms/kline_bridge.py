@@ -15,6 +15,13 @@ MESSAGE = bytes([0x84, 0x40, 0x13, 0xB2, 0xF0, 0x03])      # the adapter adds th
 EVERY_MS = 2000
 
 
+def missing(reason):
+    """What to tell the user when the message can't run. Nothing has been sent to the car then."""
+    return ("Stopped before anything was sent to the car. A Volvo with a 250k network also needs a message on the K-line "
+            f"(OBD pin 7), and that couldn't be started on this adapter ({reason}). Use an adapter with a K-line "
+            "(ISO 9141). If the car isn't a 250k one, press Identify car.")
+
+
 def open_bridge(library):
     """The open K-line channel; it works until its disconnect()."""
     channel = library.connect(c.ISO9141, c.ISO9141_K_LINE_ONLY, KLINE_BAUD)

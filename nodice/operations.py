@@ -70,8 +70,9 @@ class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
 
     def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False, recorder=None,
-                 ms_pass_all=False, baudrate=None):
+                 ms_pass_all=False, baudrate=None, listen_only=False):
         self.device = device
+        self.listen_only = listen_only  # a 250k car may be listened to without its K-line message, nothing more
         self.baudrate = baudrate       # HS speed for just this connection; None = HS_BAUDRATE
         self.ms_pass_all = ms_pass_all
         self.recorder = recorder
@@ -98,8 +99,12 @@ class D2Connection:
         if baudrate == kline_bridge.BAUDRATE:
             try:
                 self._bridge = kline_bridge.open_bridge(self._lib)
-            except Exception as exc:   # not every adapter has a K-line; the car may answer without it
+            except Exception as exc:   # not every adapter has a K-line
                 self.bridge_error = str(exc)
+                if not self.listen_only:
+                    j2534.shared.release(self._lib)
+                    self._lib = None
+                    raise RuntimeError(kline_bridge.missing(exc)) from exc
         try:
             self._channel, self.can = p1.open_d2_channel(
                 self._lib, pass_all=self.pass_all, pins=self.pins, baudrate=baudrate
@@ -713,9 +718,10 @@ def find_can_speed(device, pins=p1.PINS_DEFAULT, on_status=None, first=500000):
     for baud in speeds:
         on_status(f"Listening to the car's network at {baud // 1000}k (nothing is sent on it)...")
         heard = 0
-        with D2Connection(device, pins, pass_all=True, baudrate=baud) as conn:
+        with D2Connection(device, pins, pass_all=True, baudrate=baud, listen_only=True) as conn:
             if conn.bridge_error:
-                on_status(f"(K-line message for 250k cars not running: {conn.bridge_error}; listening without it)")
+                on_status(f"(The K-line message couldn't be started on this adapter: {conn.bridge_error}. A 250k car "
+                          "may stay silent without it.)")
             wait = LISTEN_BRIDGE_S if baud == kline_bridge.BAUDRATE else LISTEN_S
             deadline = time.monotonic() + wait
             while time.monotonic() < deadline and heard < LISTEN_ENOUGH:
@@ -2031,8 +2037,6 @@ def _fit_me7_read(found, regions, image_size, image, on_status, on_progress):
 def _note_missing_buses(conn, on_status):
     if conn.ms_error:
         on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
-    if getattr(conn, "bridge_error", None):
-        on_status(f"(K-line message for 250k cars not running: {conn.bridge_error}; trying without it)")
 
 
 def dump_memory(device, ecu_addr, start, size, out_path,

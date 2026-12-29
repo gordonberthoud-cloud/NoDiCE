@@ -246,10 +246,27 @@ class Network(OnCar):
             pass
         self.assertNotIn(c.ISO9141, [e[1] for e in car.log if e[0] == "connect"])
 
-    def test_an_adapter_without_k_line_still_tries(self):
-        self.on(me7_car.Car(250000, me7_car.Ecu(me7_car.image(name=b"ME 7.0.1")), kline=False))
-        self.assertEqual(len(self.read(None, [(0x20000, 0x20010)], platform="P2_250")), 0x10)
-        self.assertTrue(any("K-line" in s for s in self.said))
+    def test_without_a_k_line_nothing_is_sent(self):
+        """Read, flash, logger, fault codes and Identify all stop before the first message to the car."""
+        params = [LogParameter(name="nmot_w", addr=0xF410, size=2)]
+        path = self.file(me7_car.image(name=b"ME 7.0.1"))
+        jobs = {
+            "read": lambda car: self.read(car, [(0x20000, 0x20010)], platform="P2_250"),
+            "flash": lambda car: self.flash(path, platform="P2_250"),
+            "logger": lambda car: ops.logger_session(Device, params, None, platform="P2_250").run(
+                on_values=lambda v: None, should_stop=lambda: True),
+            "codes": lambda car: ops.read_volvo_dtcs(Device),
+            "identify": lambda car: ops.identify_car(Device, platform="P2_250"),
+        }
+        for name, job in jobs.items():
+            with self.subTest(name):
+                car = self.on(me7_car.Car(250000, me7_car.Ecu(me7_car.image(name=b"ME 7.0.1")), kline=False))
+                with mock.patch.object(ops.j2534.shared, "release") as release:
+                    with self.assertRaisesRegex(RuntimeError, "Stopped before anything was sent.*K-line"):
+                        job(car)
+                self.assertEqual(car.sent, [])
+                self.assertFalse(any(ch.open for ch in car.channels))
+                self.assertEqual(release.call_count, 2 if name == "identify" else 1)
 
     def test_logging(self):
         car = self.on(me7_car.Car(250000))
