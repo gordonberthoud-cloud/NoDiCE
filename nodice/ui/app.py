@@ -1123,7 +1123,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         ctk.CTkSegmentedButton(self._loader_row, values=list(self.LOADERS), variable=self.loader_var,
                                command=lambda _v: self._on_loader()).pack(side="left")
         self._fast_note = ctk.CTkLabel(pane.top, text="NoDiCE fast reads all 2 MB; flashing only rewrites the blocks "
-                                       "that differ from the file. Experimental -- try it on a spare ECU first.",
+                                       "that differ from the file.\nProven over a cable: read, Compare, flashing changed "
+                                       "blocks. Not proven yet: rewriting the whole program.",
                                        text_color=theme.AMBER, justify="left")
 
         cols = columns(pane.top, padx=0, pady=0)
@@ -2072,6 +2073,17 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._status("Not built yet for this platform -- nothing was sent to the car.")
         return True
 
+    def _loader_ok(self, sbl=None):
+        """False (and says why) when the loader isn't one for the selected platform's ECU."""
+        try:
+            why = operations.loader_problem(self.selected_platform(), self.selected_ecu(), sbl, self._fast_loader())
+        except (ValueError, OSError) as exc:
+            why = f"The bootloader file under Advanced can't be used: {exc}"
+        if why:
+            messagebox.showwarning("Wrong bootloader for this ECU", parent=self, message=why)
+            self._status("Not started -- see the message.")
+        return not why
+
     def _on_read(self):
         if self._not_built_here() or not self._adapter_allows("read"):
             return
@@ -2081,6 +2093,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._status("Choose where to save the read (Save to)."); return
         if self.tcu_picked():
             self._tcu_read(d, p, out); return
+        if not self._loader_ok(self.read_sbl.get().strip() or None):
+            return
         area = self._read_area()
         if area == "eeprom":
             self._read_eeprom(d, p, ecu, out); return
@@ -2139,14 +2153,14 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._run(work, kind="read")
 
     def _read_eeprom(self, d, p, ecu, out):
-        """P1 ME9.0 EEPROM data (1 KB at 0x400000) into its own file. Read-only."""
+        """P1 ME9.0 EEPROM (a separate 1 KB chip) into its own file. Read-only."""
         if not self._fast_loader():
             messagebox.showinfo(
                 "EEPROM needs the fast loader", parent=self,
-                message="Volvo's loader can't reach the EEPROM data (it sits in the CPU's own flash at "
-                        "0x400000). Set Loader to \"NoDiCE fast (experimental)\" and try again.")
+                message="Volvo's loader can't read the EEPROM (it is a separate chip next to the "
+                        "main flash). Set Loader to \"NoDiCE fast (experimental)\" and try again.")
             self._status("EEPROM read not started -- choose the NoDiCE fast loader."); return
-        total = fast_ops.EEPROM_AREA[1] - fast_ops.EEPROM_AREA[0]
+        total = fast_ops.fl.EE_SIZE
         def work():
             inc = self._cb_progress(total)
             operations.last_traffic_log = None
@@ -2176,6 +2190,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             if not self._slow_flash_ok(elm_test.TCU_BYTES):
                 return
             self._tcu_flash(d, p, fw, sbl, base); return
+        if not self._loader_ok(sbl):
+            return
         if self.settings.get("flash_warning"):
             choice, dont_show = FlashWarningDialog(self).show()
             if choice is not None and dont_show:
@@ -2294,6 +2310,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if not self._adapter_allows("read"):
             return
         d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        if not self._loader_ok():
+            return
         fw = self.flash_fw.get().strip()
         if not fw:
             self._status("Choose a firmware file (Flasher page)."); return
@@ -2330,7 +2348,9 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                        "The boot area and the 0x90000 block are never touched.\n\n")
                     + "If the flash stops part-way, the ECU waits in its bootloader: just flash again.\n\n"
                     + (self.STAY_CLOSE_TEXT.strip() + "\n\n" if self.wireless_on else "") +
-                    "The fast loader is experimental and hasn't run on a car yet. Proceed?")):
+                    "Proven on a real P1 ME9.0, over a MongoosePro: reading, Compare, and flashing the blocks that "
+                    "changed.\nNot proven yet: rewriting the whole program, boot area writes, recovering from a flash "
+                    "that was cut short, and flashing over a wireless adapter.\n\nProceed?")):
                 self._status("Flash cancelled."); return
         copy = None
         if fixed:

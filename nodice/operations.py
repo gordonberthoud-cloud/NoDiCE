@@ -841,8 +841,10 @@ def read_module_software(device, pins, module, on_status=None):
     """Read one D2 module's software / part numbers (B9 F0). Read-only.
 
     `module` is (addr, label, bus). Returns {addr, label, raw, parts, text}.
-    Same decode as the engine ECU identification."""
-    from .vehicle import decode_ecu_ident
+    Uses the body-module decode, which also handles part numbers written with an
+    ASCII revision letter (e.g. the Haldex DEM) and otherwise falls back to the
+    engine rule."""
+    from .vehicle import decode_module_ident
     on_status = on_status or (lambda m: None)
     addr, label, bus = module
     with D2Connection(device, pins, with_ms=(bus == "ms")) as conn:
@@ -856,7 +858,7 @@ def read_module_software(device, pins, module, on_status=None):
             if "timeout" not in str(exc):
                 raise
             raise RuntimeError(_no_answer(label, bus, device)) from None
-    parts, text = decode_ecu_ident(raw)
+    parts, text = decode_module_ident(raw)
     return {"addr": addr, "label": label, "raw": raw, "parts": parts, "text": text}
 
 
@@ -865,11 +867,16 @@ def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
 
     Sends the known read-data-by-local-identifier requests (A6 00 <id> 01) and
     parses each reply. The DEM is on the HS bus on P1. A request the module
-    refuses or doesn't answer is skipped and noted, not fatal. Returns
-    {readings: [(label, value, unit)], errors: [str]}. NEVER TESTED on a car."""
+    refuses or doesn't answer is skipped and noted, not fatal.
+
+    A read whose meaning/layout is confirmed on a P1 is parsed into values; one
+    that isn't (e.g. the wheel-speed record) is NOT guessed -- its raw bytes are
+    returned so the real layout can be worked out. Returns
+    {readings: [(label, value, unit)] (confirmed only),
+     unconfirmed: [(local_id, raw_bytes)], errors: [str]}. NEVER TESTED on a car."""
     from .platforms import haldex_live
     on_status = on_status or (lambda m: None)
-    readings, errors = [], []
+    readings, unconfirmed, errors = [], [], []
     with D2Connection(device, pins) as conn:
         for lr in haldex_live.LIVE_READS:
             on_status(f"Reading Haldex {lr.key.replace('_', ' ')} (A6 00 {lr.local_id:02X})...")
@@ -880,8 +887,11 @@ def read_haldex_live(device, pins=p1.PINS_DEFAULT, on_status=None):
             except Exception as exc:  # noqa: BLE001 - report and carry on with the next read
                 errors.append(f"{lr.key}: {exc}")
                 continue
-            readings.extend(lr.parse(payload))
-    return {"readings": readings, "errors": errors}
+            if lr.confirmed:
+                readings.extend(lr.parse(payload))
+            else:
+                unconfirmed.append((lr.local_id, bytes(payload)))
+    return {"readings": readings, "unconfirmed": unconfirmed, "errors": errors}
 
 
 def sweep_haldex_ids(device, pins=p1.PINS_DEFAULT, ids=None, on_status=None):
@@ -1887,6 +1897,30 @@ def resolve_sbl(ecu_addr, sbl_path):
     return sbl_path or p1.default_sbl_path(ecu_addr)
 
 
+def loader_problem(platform, ecu_addr, sbl_path=None, fast=False):
+    """Why this read or flash must not start with this loader, or None.
+
+    NoDiCE's built-in loaders (Volvo's and its own fast one) are code for the
+    P1 ME9.0. Other ECUs have another processor and memory layout, so they
+    must never be sent either one.
+    """
+    if platform is None or platform == registry.DEFAULT:
+        return None
+    name = registry.label(platform)
+    if fast:
+        return (f"NoDiCE's fast loader only works on the P1 ME9.0 engine ECU, not on {name}. "
+                "Nothing was sent to the car.")
+    if registry.protocol(platform) != "d2" or ecu_addr == tcu_aw55.TCM:
+        return None                                     # no bootloader file is used there
+    if not sbl_path:
+        return (f"NoDiCE has no built-in bootloader for {name}: the one it has is for the P1 ME9.0. "
+                "Pick a bootloader file made for this exact ECU under Advanced. Nothing was sent to the car.")
+    if _is_me9_sbl(load_firmware(sbl_path)):
+        return (f"The bootloader file under Advanced is for the P1 ME9.0, not for {name}. "
+                "Pick one made for this exact ECU. Nothing was sent to the car.")
+    return None
+
+
 def dump_memory(device, ecu_addr, start, size, out_path,
                 pins=p1.PINS_DEFAULT, sbl_path=None,
                 on_status=None, on_progress=None, should_stop=None):
@@ -1927,6 +1961,8 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop)
 
+    if problem := loader_problem(platform, ecu_addr, sbl_path):
+        raise ValueError(problem)                       # before any car traffic
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     if _is_me9_sbl(sbl):
@@ -2272,6 +2308,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         on_state("done")
         return res
 
+    if problem := loader_problem(platform, ecu_addr, sbl_path):
+        raise ValueError(problem)                       # before any car traffic
     sbl_path = resolve_sbl(ecu_addr, sbl_path)
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)

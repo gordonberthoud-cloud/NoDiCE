@@ -263,16 +263,18 @@ static void process(void);
 static void cmd_read(uint32_t addr, uint32_t len)
 {
     uint32_t done = 0, block = 0;
-    if (len == 0 || !readable(addr, len)) { send_error(C_READ, E_RANGE, addr); return; }
+    int eeprom = addr >= EE_BASE && addr - EE_BASE < EE_SIZE && len <= EE_SIZE - (addr - EE_BASE);
+    if (len == 0 || !(eeprom || readable(addr, len))) { send_error(C_READ, E_RANGE, addr); return; }
     while (done < len) {
         uint32_t n = len - done, i, crc = 0xFFFFFFFFu, frame = 0;
         if (n > FL_BLOCK) n = FL_BLOCK;
+        if (eeprom && !eeprom_read(addr - EE_BASE + done, g_buf, n)) { send_error(C_READ, E_SPI, addr + done); return; }
         for (i = 0; i < n; i += FL_DATA_PER) {
             uint32_t k;
             g_tx[0] = (uint8_t)(frame % FL_SEQ_MOD);
             for (k = 0; k < FL_DATA_PER; k++) {
                 uint8_t b = 0;
-                if (i + k < n) { b = hal_read8(addr + done + i + k); crc = crc_add(crc, b); }
+                if (i + k < n) { b = eeprom ? g_buf[i + k] : hal_read8(addr + done + i + k); crc = crc_add(crc, b); }
                 g_tx[1 + k] = b;
             }
             hal_can_tx(g_tx);
@@ -404,6 +406,14 @@ static void process(void)
             hal_flash_identify(&mfr, &dev);
         }
         send(R(C_IDENT), 0, (uint8_t)mfr, (uint8_t)(dev >> 8), (uint8_t)dev, t, 0);
+        break;
+    }
+    case C_EEPROM: {
+        uint8_t sr = 0;
+        if (!eeprom_status(&sr)) { send_error(C_EEPROM, E_SPI, hal_immr()); break; }
+        g_tx[0] = FL_ID; g_tx[1] = R(C_EEPROM); put32(&g_tx[2], hal_immr());
+        g_tx[6] = eeprom_select(); g_tx[7] = sr;
+        hal_can_tx(g_tx);
         break;
     }
     case C_READ:   cmd_read(a, units(&g_rx[6])); break;

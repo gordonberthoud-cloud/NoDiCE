@@ -213,6 +213,7 @@ class SplitPane(ctk.CTkFrame):
         self._settings, self._key = settings, key
         self._default, self._min_default = default, min_default
         self._height = saved_height(settings, key)
+        self._top_px = 0
         self._pending = None
         self.grid_propagate(False)
         self.grid_columnconfigure(0, weight=1)
@@ -245,7 +246,7 @@ class SplitPane(ctk.CTkFrame):
 
     def _clamp(self, px):
         s = self._scale()
-        most = self._room() - self.MIN_TOP * s
+        most = self._room() - max(self.MIN_TOP * s, self._top_px)
         return int(max(self.MIN_BOTTOM * s, min(px, most)))
 
     def _wanted(self):
@@ -268,7 +269,13 @@ class SplitPane(ctk.CTkFrame):
             if self.grid_rowconfigure(2)["minsize"] != px:
                 self.grid_rowconfigure(2, minsize=px)
 
+    def at_least(self, px):
+        """Keep the top this tall (screen pixels) until the bar is dragged; the remembered height stays."""
+        self._top_px = px
+        self._layout()
+
     def _dragged(self, px, final):
+        self._top_px = 0
         self._height = max(1, round(self._clamp(px) / self._scale()))
         self._layout()
         if final:

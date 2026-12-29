@@ -114,6 +114,32 @@ class ReadSlicing(unittest.TestCase):
         self.assertTrue(all(t <= api.J2534Channel.READ_SLICE_MS for t in dll.timeouts))
         self.assertEqual(len(dll.timeouts), 4)
 
+    def _partial(self, rc, count, told=None):
+        """A driver that has `count` frames when the wait ends, and says so with `rc`."""
+        class Dll:
+            def PassThruReadMsgs(self, ch, arr, pnum, timeout):
+                for i in range(count):
+                    arr[i].DataSize, arr[i].Timestamp = 6, 1000 + i
+                    for j, b in enumerate([2, 0x12, 4, 0x98, i, 0xC6]):
+                        arr[i].Data[j] = b
+                if told is None:
+                    ctypes.cast(pnum, ctypes.POINTER(ctypes.c_ulong))[0] = count
+                return rc
+        return self._channel(Dll())
+
+    def test_a_batch_that_isnt_full_is_kept(self):
+        for rc in (c.ERR_TIMEOUT, c.ERR_BUFFER_EMPTY, 0):
+            for wait in (0, 100, 500):
+                want = [(0x02120498, bytes([i, 0xC6])) for i in range(3)]
+                self.assertEqual(self._partial(rc, 3).read(max_msgs=64, timeout=wait), want)
+                self.assertEqual(self._partial(rc, 3).read_timed(max_msgs=64, timeout=wait),
+                                 [f + (1000 + i,) for i, f in enumerate(want)])
+
+    def test_nothing_is_nothing_even_if_the_driver_leaves_the_count(self):
+        for rc in (c.ERR_TIMEOUT, c.ERR_BUFFER_EMPTY):
+            ch = self._partial(rc, 0, told="unchanged")
+            self.assertEqual((ch.read(max_msgs=64, timeout=60), ch.read_timed(max_msgs=64, timeout=0)), ([], []))
+
     def test_zero_timeout_is_one_call(self):
         dll = _SliceDll(empty_reads=99)
         self.assertEqual(self._channel(dll).read(timeout=0), [])

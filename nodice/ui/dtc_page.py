@@ -2,8 +2,8 @@
 
 Standard OBD-II (nodice/obd.py) does the emissions side: stored, pending and
 permanent codes with plain-English titles, the freeze frame, and the readiness
-monitors. Volvo's own D2 code list (AE 11) is read too and shown as Volvo
-code numbers, since there is no public text for those.
+monitors. Volvo's own D2 code list (AE 11) is read too, with the meanings a
+public list gives those codes (nodice/volvo_dtc.py).
 """
 
 import tkinter as tk
@@ -13,10 +13,10 @@ from . import dialogs as messagebox
 
 import customtkinter as ctk
 
-from .. import obd, operations
+from .. import obd, operations, volvo_dtc
 from ..platforms import registry as platforms
 from . import theme
-from .treeutil import enable_autosize
+from .treeutil import autohide, enable_autosize
 from .widgets import SplitPane, heading, menu_button
 
 # Dropdown label for the engine, which gets the full OBD-II report (codes,
@@ -33,6 +33,7 @@ class DtcPage(ctk.CTkFrame):
         super().__init__(master, corner_radius=12)
         self.app = app
         self._rows = {}        # iid -> (code, kind)
+        self._p1_ecm = False
         row, _sub = heading(self, "Trouble codes (DTCs)", "Turn the ignition on, then read. Reading changes nothing.")
         app.car_chip(row)
 
@@ -61,7 +62,7 @@ class DtcPage(ctk.CTkFrame):
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=14, pady=4)
-        left_pane = SplitPane(body, app.settings, "dtc_detail", default=190)
+        self._left_pane = left_pane = SplitPane(body, app.settings, "dtc_detail", default=190)
         left_pane.pack(side="left", fill="both", expand=True)
         left = ctk.CTkFrame(left_pane.top, corner_radius=8)
         left.pack(fill="both", expand=True)
@@ -70,7 +71,12 @@ class DtcPage(ctk.CTkFrame):
         for col, hdr, w in zip(COLS, HDRS, WIDTHS):
             self.tree.heading(col, text=hdr)
             self.tree.column(col, width=w, minwidth=40, stretch=(col == "title"), anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=4, pady=4)
+        vsb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview, style="Volvo.Vertical.TScrollbar")
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+        vsb.grid(row=0, column=1, sticky="ns", pady=4)
+        self.tree.configure(yscrollcommand=autohide(vsb))
+        left.grid_rowconfigure(0, weight=1)
+        left.grid_columnconfigure(0, weight=1)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._show_detail())
         enable_autosize(self.tree)
         self._detail = ctk.CTkTextbox(left_pane.bottom, height=40, wrap="word", font=ctk.CTkFont(size=13))
@@ -98,6 +104,12 @@ class DtcPage(ctk.CTkFrame):
         box.delete("1.0", "end")
         box.insert("1.0", text)
         box.configure(state="disabled")
+
+    def _fit_table(self):
+        """Make room for the codes just read (up to 8 rows; the scrollbar does the rest)."""
+        rows = min(len(self._rows), 8)
+        row_h = int(ttk.Style().lookup("Volvo.Treeview", "rowheight") or 24)
+        self._left_pane.at_least((rows + 1) * row_h + 24 if rows else 0)      # + 1: the header
 
     # -- actions ------------------------------------------------------------------
     def _need(self):
@@ -326,13 +338,14 @@ class DtcPage(ctk.CTkFrame):
         label = res.get("label", "Module")
         codes = res.get("codes", [])
         for code in codes:
-            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", "Volvo code: no public description"))
+            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", volvo_dtc.title(code)))
             self._rows[iid] = (code, "Volvo")
+        self._fit_table()
         raw = " ".join(f"{b:02X}" for b in res.get("raw", b""))
         head = (f"{len(codes)} code{'s' if len(codes) != 1 else ''} in {label}."
                 if codes else f"No stored codes in {label}.")
         detail = head + "\n\nD2 AE 11 reply: " + (raw or "(empty)") + \
-            "\n\nThese are Volvo's own code numbers (no public text). " \
+            "\n\nThese are Volvo's own codes. Click one to see what it can mean. " \
             "The same fault often also shows as a standard P-code under the engine report."
         self._set(self._detail, detail)
         self._set(self._ready, f"Readiness monitors are an engine (OBD-II) feature.\nPick “{ENGINE_FULL}” for those.")
@@ -371,13 +384,20 @@ class DtcPage(ctk.CTkFrame):
             self.app._status("Haldex live read failed.")
             return
         readings = out.get("readings") or []
+        unconfirmed = out.get("unconfirmed") or []
         errors = out.get("errors") or []
         lines = ["Haldex (AWD / DEM) live data \u2014 read-only, never tested on a car:", ""]
         if readings:
             for label, value, unit in readings:
                 lines.append(f"  {label:<18}{value:g} {unit}".rstrip())
         else:
-            lines.append("  (no values returned)")
+            lines.append("  (no confirmed values returned)")
+        if unconfirmed:
+            lines += ["", "Records that answered but whose layout is NOT confirmed on a P1 "
+                      "(raw bytes shown, not decoded):"]
+            for local_id, raw in unconfirmed:
+                hexed = " ".join(f"{b:02X}" for b in raw) or "(empty)"
+                lines.append(f"  A6 00 {local_id:02X}:  {hexed}")
         lines += ["", "These are the records with a proven P1 meaning. To find more live "
                   "records this DEM answers, use \u201cHaldex (AWD): discover live records\u201d."]
         if errors:
@@ -447,6 +467,8 @@ class DtcPage(ctk.CTkFrame):
     def show(self, res):
         self.tree.delete(*self.tree.get_children())
         self._rows.clear()
+        # Only a P1 engine ECU's Volvo codes have a known P-code
+        self._p1_ecm = self.app.selected_platform() == "P1"
         n = 0
         for key, kind in (("stored", "Stored"), ("pending", "Pending"), ("permanent", "Permanent")):
             for code in res.get(key, []):
@@ -456,9 +478,10 @@ class DtcPage(ctk.CTkFrame):
                 n += 1
         volvo = (res.get("volvo") or {}).get("codes", [])
         for code in volvo:
-            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", "Volvo code: no public description"))
+            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", volvo_dtc.title(code, self._p1_ecm)))
             self._rows[iid] = (code, "Volvo")
             n += 1
+        self._fit_table()
 
         notes = []
         if res.get("can_bits"):
@@ -521,9 +544,7 @@ class DtcPage(ctk.CTkFrame):
             return
         code, kind = self._rows[sel[0]]
         if kind == "Volvo":
-            self._set(self._detail, f"{code} (Volvo D2 code)\n\nVolvo's own code number from the engine ECU. "
-                                    "Volvo's descriptions for these come from VIDA and aren't public, so NoDiCE "
-                                    "can't name it. The same fault usually also shows as a standard P-code above.")
+            self._set(self._detail, volvo_dtc.detail(code, self._p1_ecm))
             return
         title, desc, causes = obd.describe(code)
         what = {"Stored": "Stored: confirmed fault (it can turn the check-engine light on).",

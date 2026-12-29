@@ -33,6 +33,7 @@ BLOCK = 4096
 UNIT = 256
 
 C_HELLO, C_PEEK, C_IDENT, C_READ, C_READ_ACK, C_ABORT = 0x31, 0x32, 0x33, 0x34, 0x35, 0x36
+C_EEPROM = 0x37
 C_WRITE, C_WBLOCK_END, C_WBLOCK_RETRY, C_UNLOCK_BOOT = 0x38, 0x39, 0x3A, 0x3B
 C_CRC, C_ERASE, C_RESET = 0x3C, 0x3E, 0x3F
 R_ERROR = 0x7F
@@ -56,7 +57,13 @@ ERRORS = {
     0x0B: "the loader wasn't expecting that command right now",
     0x0C: "the loader doesn't know that command",
     0x0D: "the address isn't on a flash block / 256-byte boundary",
+    0x0E: "the serial bus the EEPROM chip is on never finished",
 }
+
+# The EEPROM is a separate serial chip with no address of its own in the CPU's
+# memory: the loader reads the chip for READs that start here. Read only.
+EE_BASE = 0xEE000000
+EE_SIZE = 0x400
 
 # Flash layout (ST M58BW016, bottom boot): 8 x 8 KB, then 31 x 64 KB.
 FLASH_SIZE = 0x200000
@@ -189,6 +196,12 @@ class FastLoader:
         self._cmd(C_IDENT)
         d = self._wait(C_IDENT, [R(C_IDENT)])
         return {"manufacturer": d[3], "device": (d[4] << 8) | d[5], "flash_type": d[6]}
+
+    def eeprom_info(self):
+        """CPU ID, chip select used and the EEPROM chip's status byte."""
+        self._cmd(C_EEPROM)
+        d = self._wait(C_EEPROM, [R(C_EEPROM)])
+        return {"cpu_id": _be32(d[2:6]), "select": d[6], "status": d[7]}
 
     def crc(self, addr, length):
         self._cmd(C_CRC, _u32(addr) + _units(length))
@@ -415,6 +428,22 @@ def start(can, ecu_addr, on_status=None, image=None):
     fl.info = info
     on_status(f"NoDiCE loader v{info['version']} running ({info['rx_buffers']} receive buffers).")
     return fl
+
+
+# ---------------------------------------------------------------------------
+# EEPROM contents
+# ---------------------------------------------------------------------------
+
+def eeprom_valid_blocks(data):
+    """How many of the 32-byte EEPROM blocks carry a right checksum: 30 data
+    bytes plus the 16-bit checksum add up to 0xFFFF less a small number that
+    goes with the block. (Worked out from one real 1 KB EEPROM, 2026-12-29.)
+    All-zero blocks are unused and don't count."""
+    n = 0
+    for at in range(0, len(data) - 31, 32):
+        b = data[at:at + 32]
+        n += any(b) and (sum(b[:30]) + (b[30] << 8) + b[31]) & 0xFFFF >= 0xFFE0
+    return n
 
 
 # ---------------------------------------------------------------------------

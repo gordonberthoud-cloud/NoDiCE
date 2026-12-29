@@ -9,8 +9,10 @@ they never write to it or command the clutch:
   1A E6 00 <id> <data>. The DEM answers a catalogue of local ids with live
   values. Confirmed ones below are from the MIT-licensed OpenHaldex project
   (src/CAN/Diag/Volvo_D2.cpp, src/CAN/CANID.h) and a 2005 XC70 bench/car:
-    - 0x0002 = oil temperature, signed int8 degC
-    - 0x0006 = four wheel speeds, 16-bit each, x0.0156 km/h, order FR/FL/RR/RL
+    - 0x0002 = oil temperature, signed int8 degC (confirmed on a P1 car)
+    - 0x0006 = wheel speeds: assumed four 16-bit x0.0156 km/h FR/FL/RR/RL, but on
+      a real P1 one wheel read a constant 512 at a standstill, so the layout is
+      NOT confirmed -- the live view shows this record's raw bytes instead.
 
 Only the request *framing* lives here (pure functions, no I/O); operations.py
 holds the send/receive so this module stays testable without an adapter.
@@ -72,8 +74,8 @@ LIVE_READS = [
              "A6 00 02: DEM oil temperature, signed degC (bench-confirmed).",
              confirmed=True),
     LiveRead("wheel_speeds", 0x0006, _wheel_speeds,
-             "A6 00 06: four wheel speeds, x0.0156 km/h, order FR/FL/RR/RL.",
-             confirmed=True),
+             "A6 00 06: four wheel speeds (layout UNCONFIRMED on P1 -- raw shown).",
+             confirmed=False),
 ]
 
 BY_KEY = {r.key: r for r in LIVE_READS}
@@ -89,7 +91,6 @@ SWEEP_IDS = list(range(0x00, 0x40))   # 0x0000..0x003F local ids
 
 KNOWN_IDS = {
     0x0002: "oil temperature (signed degC) \u2014 P1-confirmed",
-    0x0006: "four wheel speeds (x0.0156 km/h, FR/FL/RR/RL) \u2014 P1-confirmed",
 }
 
 
