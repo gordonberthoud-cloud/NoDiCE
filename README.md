@@ -84,8 +84,8 @@ follows the platform.
 CAN pins, baud rate and the adapter timing test are under Advanced.
 **Detect adapter** and **Test connection** check the link; **Identify car** reads the VIN, model,
 engine, ECU part numbers and platform (read-only, with optional
-auto-select-platform). It first listens for the network speed and sends nothing
-until it has heard the car.
+auto-select-platform). It first listens for the network speed. An older P2 or
+a P80 may only be found with P2 (250k) or P80 picked as the platform.
 
 **Flasher** — Read and Flash side by side:
 - **Read (backup):** whole flash (2 MB), maps only, or a custom range. Safe.

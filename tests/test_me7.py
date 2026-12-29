@@ -202,18 +202,51 @@ class Network(OnCar):
         for baud, plat in ((500000, "P2"), (250000, "P2_250")):
             for selected in ("P1", "P2", "P2_250", "P80"):
                 with self.subTest(baud=baud, selected=selected):
-                    car = me7_car.Car(baud, needs_bridge=baud == 250000)
+                    car = me7_car.Car(baud, needs_bridge=baud == 250000 and selected != "P1")
                     res = self.identify(car, selected)
                     self.assertEqual((res["platform"], res["baudrate"]), (plat, baud))
                     self.assertEqual(res["ecu_parts"], ["30684626", "08677001"])
                     self.assertEqual(car.wrong_speed, 0)
                     self.assertTrue(all(not ch.open for ch in car.channels))
 
-    def test_a_silent_car_is_sent_nothing(self):
+    P1_QUESTIONS = [(500000, bytes.fromhex(h)) for h in ("CB50B9FB00000000", "CB50B9FC00000000", "CB7AB9F000000000")]
+
+    @staticmethod
+    def klined(car):
+        """Did anything at all happen on the K-line?"""
+        return [e for e in car.log if e[0] in ("connect", "periodic") and e[1] == c.ISO9141]
+
+    def test_a_silent_p2_is_asked_nothing(self):
         car = me7_car.Car(ignition=False)
-        res = self.identify(car, "P1")
+        res = self.identify(car, "P2")
         self.assertIn("ignition", res["silent"])
         self.assertEqual(car.sent, [])
+
+    def test_a_silent_p1_is_asked_as_always_and_gets_no_k_line(self):
+        with mock.patch.object(ops.d2.request, "process", side_effect=RuntimeError("timeout")) as ask:
+            car = me7_car.Car(ignition=False)
+            res = self.identify(car, "P1")
+        self.assertEqual([(a.args[1], a.args[2]) for a in ask.call_args_list],
+                         [(0x50, [0xB9, 0xFB]), (0x50, [0xB9, 0xFC]), (0x7A, [0xB9, 0xF0])])
+        self.assertEqual([ch.baud for ch in car.channels], [500000, 250000, 500000])
+        self.assertEqual(self.klined(car), [])
+        self.assertIn("P80", res["hint"])
+        self.assertNotIn("silent", res)
+
+        car = me7_car.Car(ignition=False)            # quiet network, but the modules do answer
+        car.ecu.VIN = b"YV1MW682582123456"
+        res = self.identify(car, "P1")
+        self.assertEqual((res["platform"], car.sent), ("P1", self.P1_QUESTIONS))
+        self.assertEqual(self.klined(car), [])
+        self.assertNotIn("hint", res)
+
+    def test_p1_selected_on_a_250k_car(self):
+        """No K-line while finding out. Heard at 250k it's no P1, so then the K-line runs before the questions."""
+        car = me7_car.Car(250000)
+        res = self.identify(car, "P1")
+        self.assertEqual(res["platform"], "P2_250")
+        kinds = [(e[1], e[3]) for e in car.log if e[0] == "connect"]
+        self.assertEqual(kinds, [(c.CAN, 500000), (c.CAN, 250000), (c.ISO9141, 10400), (c.CAN, 250000)])
 
     def test_a_p1_is_asked_what_it_always_was(self):
         """Same three questions at 500k, and the K-line and 250k never come into it."""
@@ -221,8 +254,7 @@ class Network(OnCar):
         car.ecu.VIN = b"YV1MW682582123456"
         res = self.identify(car, "P1")
         self.assertEqual(res["platform"], "P1")
-        self.assertEqual(car.sent, [(500000, bytes.fromhex(h)) for h in (
-            "CB50B9FB00000000", "CB50B9FC00000000", "CB7AB9F000000000")])
+        self.assertEqual(car.sent, self.P1_QUESTIONS)
         self.assertEqual({(e[1], e[3]) for e in car.log if e[0] == "connect"}, {(c.CAN, 500000)})
 
     def test_no_vin(self):
