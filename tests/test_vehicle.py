@@ -69,3 +69,20 @@ class DescribeVin(unittest.TestCase):
         from nodice.vehicle import decode_ecu_ident
         parts, _ = decode_ecu_ident(bytes([0xF0, 0x30, 0x72, 0x98, 0x26, 0x00, 0x00, 0x00, 0x00]))
         self.assertEqual(parts, ["30729826"])
+
+
+class ModuleIdent(unittest.TestCase):
+    def test_haldex_part_numbers_with_revision(self):
+        # The real Haldex DEM B9 F0 reply (read off a P1 car): two part numbers,
+        # each a run of BCD digits then an ASCII revision letter after spaces.
+        from nodice.vehicle import decode_module_ident
+        raw = bytes([0x00, 0x08, 0x66, 0x74, 0x61, 0x20, 0x20, 0x41,
+                     0x30, 0x64, 0x64, 0x81, 0x20, 0x20, 0x41])
+        parts, _ = decode_module_ident(raw)
+        self.assertEqual(parts, ["8667461 A", "30646481 A"])
+
+    def test_falls_back_to_engine_rule_without_revision(self):
+        # No revision letter -> identical to the engine ECU decode.
+        from nodice.vehicle import decode_ecu_ident, decode_module_ident
+        raw = bytes([0xF0, 0x30, 0x72, 0x98, 0x26, 0x00, 0x00, 0x00, 0x00])
+        self.assertEqual(decode_module_ident(raw), decode_ecu_ident(raw))

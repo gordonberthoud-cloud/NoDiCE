@@ -383,13 +383,20 @@ class DtcPage(ctk.CTkFrame):
             self.app._status("Haldex live read failed.")
             return
         readings = out.get("readings") or []
+        unconfirmed = out.get("unconfirmed") or []
         errors = out.get("errors") or []
         lines = ["Haldex (AWD / DEM) live data \u2014 read-only, never tested on a car:", ""]
         if readings:
             for label, value, unit in readings:
                 lines.append(f"  {label:<18}{value:g} {unit}".rstrip())
         else:
-            lines.append("  (no values returned)")
+            lines.append("  (no confirmed values returned)")
+        if unconfirmed:
+            lines += ["", "Records that answered but whose layout is NOT confirmed on a P1 "
+                      "(raw bytes shown, not decoded):"]
+            for local_id, raw in unconfirmed:
+                hexed = " ".join(f"{b:02X}" for b in raw) or "(empty)"
+                lines.append(f"  A6 00 {local_id:02X}:  {hexed}")
         lines += ["", "These are the records with a proven P1 meaning. To find more live "
                   "records this DEM answers, use \u201cHaldex (AWD): discover live records\u201d."]
         if errors:

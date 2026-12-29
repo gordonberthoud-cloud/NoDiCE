@@ -172,6 +172,46 @@ def decode_ecu_ident(raw):
     return parts, " ".join(words)
 
 
+def decode_module_ident(raw):
+    """Part numbers out of a body D2 module's software reply (B9 F0).
+
+    Some modules (seen on the Haldex DEM) return each part number as BCD digits
+    followed by an ASCII revision letter after a space or two, e.g. "8667461  A".
+    The fixed 4-byte BCD rule straddles that boundary and invents numbers, so
+    when such a revision pattern is present we split on the revision letters
+    instead; otherwise we fall back to the engine rule (``decode_ecu_ident``).
+    A revision is an ASCII A-Z that directly follows a space, which tells a real
+    revision letter apart from the byte 0x41 ('A') merely being the digits "41".
+    Returns (part_numbers, text)."""
+    raw = bytes(raw)
+    has_rev = any(0x41 <= b <= 0x5A and i > 0 and raw[i - 1] == 0x20
+                  for i, b in enumerate(raw))
+    if not has_rev:
+        return decode_ecu_ident(raw)
+    parts, digits = [], ""
+    for i, b in enumerate(raw):
+        if 0x41 <= b <= 0x5A and i > 0 and raw[i - 1] == 0x20:   # revision letter
+            pn = digits.lstrip("0")
+            if pn:
+                parts.append(f"{pn} {chr(b)}")
+            digits = ""
+        elif b == 0x20:                                          # padding space
+            continue
+        elif (b >> 4) <= 9 and (b & 0xF) <= 9:                   # BCD digit pair
+            digits += f"{b:02X}"
+        else:                                                   # other separator
+            pn = digits.lstrip("0")
+            if pn:
+                parts.append(pn)
+            digits = ""
+    pn = digits.lstrip("0")
+    if pn:
+        parts.append(pn)
+    text = "".join(chr(b) if 32 <= b < 127 else " " for b in raw)
+    words = [w for w in text.split() if len(w) >= 4]
+    return parts, " ".join(words)
+
+
 # P1 CEM "Tyre circumference" option. Values 1..9 map to 1905..2025 mm in 15 mm
 # steps; 16 = 2040 mm. From MarvinParanoid/VolvoDiagToolkit's config-cem.yaml
 # (MIT). These are the only factory steps. The byte position in the B9 FC reply
