@@ -1807,6 +1807,15 @@ def logger_session(device, parameters, pins, platform=None, on_status=None):
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
         return Edc17LoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "uds":
+        # The old tool logged UDS platforms with dynamic DIDs (2C define + 22
+        # read); NoDiCE doesn't have that session yet. Don't fall through to the
+        # D2 logger below -- it speaks D2 (AA 50 / A6 F0), which a UDS ECU won't
+        # answer, so it would look broken rather than say what's going on.
+        raise NotImplementedError(
+            "Live logging on the UDS platforms isn't built yet. The old tool used UDS "
+            "dynamic data identifiers (define with 0x2C, read with 0x22); that session "
+            "still needs building. Reading and the other UDS actions work; logging does not.")
     return LoggerSession(device, parameters, pins=pins)
 
 

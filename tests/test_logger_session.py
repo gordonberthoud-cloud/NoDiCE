@@ -154,3 +154,17 @@ class CsvFormat(unittest.TestCase):
         self.assertEqual(s.csv_header(), ["Time (s)", "RPM (rpm)", "ECT"])
         self.assertEqual(LoggerSession.csv_row(95.85, [8044.987, 2.29007e-07, 115835.0]),
                          ["95.8500", "8044.99", "2.29007e-07", "115835"])
+
+
+class UdsLoggerGuard(unittest.TestCase):
+    def test_uds_platform_logging_is_refused_clearly_not_d2(self):
+        # A UDS platform must NOT fall through to the D2 logger; it should raise
+        # a clear "not built yet" until the UDS dynamic-DID logger exists.
+        params = [LogParameter(name="RPM", addr=0x1234, size=2)]
+        with self.assertRaises(NotImplementedError):
+            operations.logger_session(None, params, pins=None, platform="P3")
+
+    def test_d2_platform_still_uses_the_d2_logger(self):
+        params = [LogParameter(name="RPM", addr=0x1234, size=2)]
+        s = operations.logger_session(None, params, pins=None, platform="P1")
+        self.assertIsInstance(s, operations.LoggerSession)
