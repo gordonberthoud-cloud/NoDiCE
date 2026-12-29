@@ -164,6 +164,9 @@ class TcuPage(RealWindow):
         self.app.platform_var.set("P3")                    # a non-D2 car: no gearbox support
         self.assertIsNone(self.flash(image()))
         self.assertEqual(self.boxes.showinfo.call_args.args[0], "Not for this car")
+        self.app.platform_var.set("P2")                    # P2 can read the gearbox but not flash it
+        self.assertIsNone(self.flash(image()))
+        self.assertEqual(self.boxes.showinfo.call_args.args[0], "Reading only on this car")
         self.app.platform_var.set("P1")
 
     # -- read ----------------------------------------------------------------------------

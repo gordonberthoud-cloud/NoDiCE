@@ -37,24 +37,36 @@ class TcuMixin:
         """Shown each time the Flasher page is opened with the TCU picked."""
         if self._page != "flasher" or not self.tcu_picked():
             return
+        read_only = self.selected_platform() != "P1"
+        tail = ("On this car NoDiCE can only READ the gearbox (the AW55 or the TF-80SC -- pick which under the "
+                "read area); flashing the gearbox is built only for the P1 AW55."
+                if read_only else
+                "Reading works for the Aisin AW55-50/51 and, on later P2/P80, the TF-80SC (pick which under the "
+                "read area). Flashing is only built for the AW55 (the Saab method). Try it on a spare TCU first.")
         messagebox.showwarning(UNTESTED_TITLE, parent=self, message=(
             f"The gearbox computer (TCU) is picked.\n\n{tcu_aw55.UNTESTED}\n\n"
             "Reading only asks the TCU for its memory. Flashing erases it: if that goes wrong, the car may not "
             "drive until the TCU is fixed or replaced.\n\n"
-            f"{tcu_aw55.CHECKSUM_WARNING}\n\n"
-            "Reading works for the Aisin AW55-50/51 and, on later P2/P80, the TF-80SC (pick which under the read "
-            "area). Flashing is only built for the AW55 (the Saab method). Try it on a spare TCU first."))
+            f"{tcu_aw55.CHECKSUM_WARNING}\n\n" + tail))
 
-    def _tcu_here(self):
-        """False, after saying so, if this car's TCU isn't the one NoDiCE knows."""
+    def _tcu_here(self, flashing=False):
+        """False, after saying so, if this car's gearbox isn't supported. Reading
+        is for P1/P2/P80; flashing is P1-only (the AW55 -- later cars may be a
+        TF-80SC, which NoDiCE can read but not flash)."""
         plat = self.selected_platform()
-        if platforms.has_cap(plat, "tcu"):
-            return True
-        messagebox.showinfo("Not for this car", parent=self, message=(
-            f"NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), not {platforms.label(plat)}. "
-            "Nothing was sent to the car."))
-        self._status("Not started: no TCU support for this platform.")
-        return False
+        if not platforms.has_cap(plat, "tcu"):
+            messagebox.showinfo("Not for this car", parent=self, message=(
+                f"NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), not {platforms.label(plat)}. "
+                "Nothing was sent to the car."))
+            self._status("Not started: no TCU support for this platform.")
+            return False
+        if flashing and plat != "P1":
+            messagebox.showinfo("Reading only on this car", parent=self, message=(
+                f"NoDiCE can read the gearbox on {platforms.label(plat)} but only FLASH it on the P1 "
+                "(the Aisin AW55). The later cars may have a TF-80SC, which isn't built. Nothing was sent to the car."))
+            self._status("Not started: gearbox flashing is P1-only.")
+            return False
+        return True
 
     # -- Flasher page ---------------------------------------------------------------
     def _tcu_file_info(self, path, data):
@@ -124,7 +136,7 @@ class TcuMixin:
 
     def _tcu_flash(self, d, p, fw, sbl, base):
         """The Flash button with the TCU picked."""
-        if not self._tcu_here():
+        if not self._tcu_here(flashing=True):
             return
         if not messagebox.askaction(UNTESTED_TITLE, parent=self, action="I understand, go on", message=(
                 f"{tcu_aw55.UNTESTED}\n\n"

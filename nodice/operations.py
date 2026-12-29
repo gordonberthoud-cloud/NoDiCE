@@ -2277,11 +2277,20 @@ def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
             rec.close()
 
 
-def _tcu_platform_ok(platform):
-    """Reading the gearbox computer is only for the Volvo D2 cars (P1/P2/P80)."""
-    if platform is not None and not registry.has_cap(platform, "tcu"):
+def _tcu_platform_ok(platform, flashing=False):
+    """Reading the gearbox computer is for the Volvo D2 cars (P1/P2/P80).
+    Flashing is built and checked only for the P1 Aisin AW55, so it stays
+    P1-only: the later cars may carry a TF-80SC, which NoDiCE can read but not
+    flash. Raises before any car traffic."""
+    if platform is None:
+        return
+    if not registry.has_cap(platform, "tcu"):
         raise ValueError("NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), "
                          f"not {registry.label(platform)}.")
+    if flashing and platform != "P1":
+        raise ValueError("NoDiCE can only FLASH the P1 gearbox computer (the Aisin AW55). On "
+                         f"{registry.label(platform)} it can read the gearbox but not flash it (the "
+                         "gearbox may be a TF-80SC, which isn't built). Nothing was sent to the car.")
 
 
 # ---------------------------------------------------------------------------
@@ -2440,7 +2449,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
     if ecu_addr == tcu_aw55.TCM:
-        _tcu_platform_ok(platform)
+        _tcu_platform_ok(platform, flashing=True)       # flashing the gearbox is P1-only
         if out_backup_path:
             raise ValueError("Read the TCU first instead: its flash can't make a backup.")
 

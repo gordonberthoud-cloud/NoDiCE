@@ -242,11 +242,24 @@ class Flash(WithTcu):
         for kw, why in cases:
             with self.assertRaisesRegex(ValueError, why):
                 operations.flash_firmware(None, tcu.TCM, platform="P1", **kw)
+        # Flashing the gearbox is P1-only: refused on EVERY other platform before
+        # any car traffic -- the non-D2 cars have no gearbox support, and P2/P2_250/P80
+        # can only READ it (they may carry a TF-80SC, whose flash isn't built).
         for plat in registry.PLATFORMS:
-            if not registry.has_cap(plat, "tcu"):     # P2/P80 now read the TCU too; non-D2 cars don't
+            if plat != "P1":
                 with self.assertRaisesRegex(ValueError, "gearbox"):
                     operations.flash_firmware(None, tcu.TCM, self.file(good), platform=plat)
         self.assertFalse(self.opened.called)
+
+    def test_gearbox_flash_is_p1_only_but_read_is_not(self):
+        self.connect(FakeTcu(image(), biggest=16))
+        for plat in ("P2", "P2_250", "P80"):
+            with self.assertRaisesRegex(ValueError, "only FLASH the P1"):
+                operations.flash_firmware(None, tcu.TCM, self.file(image()), platform=plat)
+        self.assertFalse(self.opened.called, "flash must be refused before any car traffic")
+        # but reading the gearbox IS allowed on those platforms
+        res = operations.read_tcu(None, [(0x8000, 0x8040)], os.path.join(self.dir, "r.bin"), platform="P2")
+        self.assertEqual(res["bytes"], 0x40)
 
     def test_the_engine_ecus_loaders_are_refused(self):
         with self.assertRaisesRegex(ValueError, "engine ECU"):
