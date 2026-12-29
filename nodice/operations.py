@@ -253,9 +253,28 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
                 if should_stop():
                     break
                 size = hi - lo
-                on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
                 base = total_done
-                data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
+                if kind == "uds":
+                    # Match the old tool: read with 0x23 ReadMemoryByAddress in
+                    # 0x100-byte blocks (its UDSReader used 0x23, not the 0x35
+                    # upload service). The old tool framed it as ALFID 0x44 with a
+                    # single size byte, which truncates a 0x100 block to 0 -- a
+                    # bug; NoDiCE uses the correct 4-byte-addr / 2-byte-size form
+                    # so a full 0x100 block reads properly. First thing to confirm
+                    # on a car.
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} (UDS 0x23 read-by-address)...")
+                    data = bytearray()
+                    off = 0
+                    while off < size and not should_stop():
+                        block = min(0x100, size - off)
+                        data += client.read_memory_by_address(lo + off, block,
+                                                              addr_bytes=4, size_bytes=2)
+                        off += block
+                        on_progress(base + off)
+                    data = bytes(data)
+                else:
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
+                    data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
                 if image_size:
                     image[lo:lo + len(data)] = data
                 else:

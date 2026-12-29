@@ -343,3 +343,24 @@ def test_uds_erase_sends_routine_ff00_addr_size():
 
 def test_uds_erase_routine_id_constant():
     assert uds.UdsClient.ERASE_ROUTINE == 0xFF00
+
+
+def test_uds_read_memory_by_address_frames_like_the_tool():
+    """UDS region read must use 0x23 ReadMemoryByAddress (as the old tool did),
+    with a 4-byte address and 2-byte size (NoDiCE's corrected ALFID 0x24; the
+    old tool's 0x44 + 1 size byte truncated a 0x100 block to 0)."""
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:                                  # First Frame of the 8-byte request
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            reply = CanFrame(0x7E8, b"\x05\x63\xAA\xBB\xCC\xDD\x00\x00", extended=False)
+            return [fc, reply]
+        return None
+
+    ch = FakeChannel(responder)
+    data = uds.UdsClient(link(ch), timeout_ms=50).read_memory_by_address(
+        0x00080000, 0x0004, addr_bytes=4, size_bytes=2)
+    ff, cf = ch.sent[0].data, ch.sent[1].data
+    payload = (bytes(ff[2:8]) + bytes(cf[1:7]))[:8]
+    assert payload == bytes([0x23, 0x24, 0x00, 0x08, 0x00, 0x00, 0x00, 0x04])
+    assert data == b"\xAA\xBB\xCC\xDD"
