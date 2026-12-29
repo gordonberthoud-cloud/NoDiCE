@@ -1666,6 +1666,87 @@ class Edc17LoggerSession(LoggerSession):
         return values
 
 
+class _UdsLogConnection:
+    """Context manager: opens a UDS platform's engine ECU (module 0x10) for
+    logging and enters the extended diagnostic session. NEVER TESTED on a car."""
+
+    def __init__(self, device, platform, pins=None):
+        self._cc = ClientConnection(device, platform, pins=pins, ecu=0x10)
+
+    def __enter__(self):
+        conn = self._cc.__enter__()
+        if hasattr(conn.client, "session"):
+            try:
+                conn.client.session(0x03)        # extended diagnostic session
+            except Exception:
+                pass
+        return _Edc17LogLink(conn)               # holds client+channel; protocol-agnostic
+
+    def __exit__(self, *exc):
+        return self._cc.__exit__(*exc)
+
+
+class UdsLoggerSession(LoggerSession):
+    """Logging on the Volvo/Ford/Haval UDS platforms (P1_UDS, P2_UDS, P3, SPA,
+    Ford_UDS, Haval_UDS). Reads each channel's RAM address with UDS Read Memory
+    By Address (0x23) -- the same read command the old tool used -- one request
+    per channel, assembled big-endian. Same poll loop, CSV and UI as the Volvo
+    logger. Read-only. NEVER TESTED on a car.
+
+    The old tool's UDSLoggerImpl batched channels into a dynamic data identifier
+    (define with 0x2C, read with 0x22); per-channel 0x23 reads the same
+    addresses more simply and reuses the read path already traced against the
+    old tool. An address the ECU refuses is reported once and then shown as 0;
+    only an ECU that refuses everything ends the session.
+    """
+
+    POLL_PERIOD_S = 0.0
+
+    def __init__(self, device, parameters, pins=None, platform="P3", on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._platform = platform
+        self._refused = set()
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _UdsLogConnection(self.device, self._platform, self.pins)
+
+    def _register(self, can):
+        self._refused = set()
+
+    def _poll(self, can):
+        values, answered, last = [], 0, None
+        for param in self.parameters:
+            key = (param.addr, param.size)
+            if key in self._refused:
+                values.append(0)
+                continue
+            try:
+                raw = can.client.read_memory_by_address(param.addr, param.size,
+                                                         addr_bytes=4, size_bytes=2)
+            except uds_proto.UdsError as exc:
+                last = exc
+                values.append(0)
+                self._refused.add(key)
+                self._say(f"{param.name}: the ECU refused this address ({exc}); skipping it.")
+                continue
+            except Exception as exc:  # noqa: BLE001 - transient (timeout/transport)
+                last = exc
+                values.append(0)
+                continue
+            value = int.from_bytes(bytes(raw[:param.size]).rjust(param.size, b"\x00"), "big")
+            values.append(value)
+            answered += 1
+        if answered == 0:
+            if self.parameters and all((p.addr, p.size) in self._refused for p in self.parameters):
+                raise RuntimeError(
+                    "The ECU refused every channel. Read Memory By Address (0x23) may be "
+                    "restricted on this ECU, or the addresses are wrong for this software.")
+            if last is not None:
+                raise last
+        return values
+
+
 class _ListenLink:
     """What LoggerSession.run needs from a connection: a `.can` with
     clear_rx()/clear_tx(). Wraps the listen-only D2 channel so the Haldex
@@ -1808,14 +1889,10 @@ def logger_session(device, parameters, pins, platform=None, on_status=None):
     if platform is not None and registry.protocol(platform) == "tp20":
         return Edc17LoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "uds":
-        # The old tool logged UDS platforms with dynamic DIDs (2C define + 22
-        # read); NoDiCE doesn't have that session yet. Don't fall through to the
-        # D2 logger below -- it speaks D2 (AA 50 / A6 F0), which a UDS ECU won't
-        # answer, so it would look broken rather than say what's going on.
-        raise NotImplementedError(
-            "Live logging on the UDS platforms isn't built yet. The old tool used UDS "
-            "dynamic data identifiers (define with 0x2C, read with 0x22); that session "
-            "still needs building. Reading and the other UDS actions work; logging does not.")
+        # UDS platforms read each channel with 0x23 (the old tool's read
+        # command); NOT the D2 logger below, which speaks D2 a UDS ECU ignores.
+        return UdsLoggerSession(device, parameters, pins=pins, platform=platform,
+                                on_status=on_status)
     return LoggerSession(device, parameters, pins=pins)
 
 
