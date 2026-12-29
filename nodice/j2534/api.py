@@ -279,11 +279,13 @@ class J2534Channel:
             )
         check(rc, self._lib, "PassThruWriteMsgs")
 
-    def read(self, max_msgs=16, timeout=100):
-        """Read up to `max_msgs` frames. Returns a list of (can_id, payload).
+    def _received(self, max_msgs, timeout):
+        """[(message, size)]: what arrived, at most `max_msgs`, waiting up to `timeout` ms.
 
-        An empty list is normal: it just means nothing arrived before the
-        timeout. Only a genuine driver error raises.
+        When the wait ends before all `max_msgs` are there, the adapter says
+        "timeout" or "buffer empty" AND hands over the ones it has. Those count:
+        dropping them left only full batches, so the quiet body bus looked dead
+        (Gordon's 60 s listen, 2026-12-29).
         """
         arr = (PASSTHRU_MSG * max_msgs)()
         # Long waits are done in short slices so the adapter is free between
@@ -296,17 +298,22 @@ class J2534Channel:
                 rc = self._dll.PassThruReadMsgs(
                     self.channel_id, arr, ctypes.byref(num), min(left, self.READ_SLICE_MS)
                 )
-            if rc not in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT):
-                break
-            if left <= self.READ_SLICE_MS:
-                return []
-        check(rc, self._lib, "PassThruReadMsgs")
+            ended = rc in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT)
+            if not ended:
+                check(rc, self._lib, "PassThruReadMsgs")
+            # Some drivers leave the count alone when nothing came; those messages have no size.
+            got = [(m, m.DataSize) for m in arr[:min(num.value, max_msgs)] if m.DataSize >= 4]
+            if got or not ended or left <= self.READ_SLICE_MS:
+                return got
+
+    def read(self, max_msgs=16, timeout=100):
+        """Read up to `max_msgs` frames. Returns a list of (can_id, payload).
+
+        An empty list is normal: it just means nothing arrived before the
+        timeout. Only a genuine driver error raises.
+        """
         out = []
-        for i in range(num.value):
-            msg = arr[i]
-            size = msg.DataSize
-            if size < 4:
-                continue
+        for msg, size in self._received(max_msgs, timeout):
             can_id = (
                 (msg.Data[0] << 24)
                 | (msg.Data[1] << 16)
@@ -326,26 +333,8 @@ class J2534Channel:
         transmitted echoes (RxStatus bit 0) are skipped; while only listening
         there are none.
         """
-        arr = (PASSTHRU_MSG * max_msgs)()
-        deadline = time.monotonic() + timeout / 1000.0
-        while True:
-            left = max(0, int((deadline - time.monotonic()) * 1000))
-            num = ctypes.c_ulong(max_msgs)
-            with self._lock:
-                rc = self._dll.PassThruReadMsgs(
-                    self.channel_id, arr, ctypes.byref(num), min(left, self.READ_SLICE_MS)
-                )
-            if rc not in (c.ERR_BUFFER_EMPTY, c.ERR_TIMEOUT):
-                break
-            if left <= self.READ_SLICE_MS:
-                return []
-        check(rc, self._lib, "PassThruReadMsgs")
         out = []
-        for i in range(num.value):
-            msg = arr[i]
-            size = msg.DataSize
-            if size < 4:
-                continue
+        for msg, size in self._received(max_msgs, timeout):
             if msg.RxStatus & 0x01:          # our own TX echo, not a bus frame
                 continue
             can_id = (
