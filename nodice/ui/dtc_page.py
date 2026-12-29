@@ -33,6 +33,7 @@ class DtcPage(ctk.CTkFrame):
         super().__init__(master, corner_radius=12)
         self.app = app
         self._rows = {}        # iid -> (code, kind)
+        self._p1_ecm = False
         row, _sub = heading(self, "Trouble codes (DTCs)", "Turn the ignition on, then read. Reading changes nothing.")
         app.car_chip(row)
 
@@ -466,6 +467,8 @@ class DtcPage(ctk.CTkFrame):
     def show(self, res):
         self.tree.delete(*self.tree.get_children())
         self._rows.clear()
+        # Only a P1 engine ECU's Volvo codes have a known P-code
+        self._p1_ecm = self.app.selected_platform() == "P1"
         n = 0
         for key, kind in (("stored", "Stored"), ("pending", "Pending"), ("permanent", "Permanent")):
             for code in res.get(key, []):
@@ -475,7 +478,7 @@ class DtcPage(ctk.CTkFrame):
                 n += 1
         volvo = (res.get("volvo") or {}).get("codes", [])
         for code in volvo:
-            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", volvo_dtc.title(code)))
+            iid = self.tree.insert("", "end", values=(code, "Volvo (D2)", volvo_dtc.title(code, self._p1_ecm)))
             self._rows[iid] = (code, "Volvo")
             n += 1
         self._fit_table()
@@ -541,7 +544,7 @@ class DtcPage(ctk.CTkFrame):
             return
         code, kind = self._rows[sel[0]]
         if kind == "Volvo":
-            self._set(self._detail, volvo_dtc.detail(code))
+            self._set(self._detail, volvo_dtc.detail(code, self._p1_ecm))
             return
         title, desc, causes = obd.describe(code)
         what = {"Stored": "Stored: confirmed fault (it can turn the check-engine light on).",

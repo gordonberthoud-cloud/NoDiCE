@@ -137,9 +137,10 @@ class Window(RealWindow):
         rows = dtc.tree.get_children()
         self.assertEqual([dtc.tree.set(r, "code") for r in rows], codes)
         self.assertTrue(all(dtc.tree.bbox(r) for r in rows))
-        self.assertIn("Rear oxygen sensor", dtc.tree.set(rows[1], "title"))
+        self.assertIn("P0141  O2 Sensor Heater", dtc.tree.set(rows[1], "title"))
         self.assertEqual(pane._height, kept)                      # his own height is still remembered
         dtc.tree.selection_set(rows[2]); self.pump()
+        self.assertIn("ECM-710B = U0167", dtc._detail.get("1.0", "end"))
         self.assertIn("isn't confirmed for your car", dtc._detail.get("1.0", "end"))
         # More than fit: the scrollbar comes.
         dtc.show_module({"label": "Airbag", "codes": [f"SRS-{i:04X}" for i in range(60)]}); self.pump()

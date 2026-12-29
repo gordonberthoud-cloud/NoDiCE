@@ -128,7 +128,8 @@ Try it on a spare TCU first.
 
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
 text, freeze frame, emissions readiness, plus Volvo's own D2 codes with every meaning
-a public list gives them, not confirmed per car)
+a public list gives them, not confirmed per car; on a P1, the engine's Volvo codes
+show the P-code the ECU itself pairs them with)
 and **Clear codes**. Ignition on, engine off.
 
 **Dash and buses** — set the clock to PC time, wake the buses, find and listen to
