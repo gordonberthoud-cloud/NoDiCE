@@ -154,3 +154,48 @@ class CsvFormat(unittest.TestCase):
         self.assertEqual(s.csv_header(), ["Time (s)", "RPM (rpm)", "ECT"])
         self.assertEqual(LoggerSession.csv_row(95.85, [8044.987, 2.29007e-07, 115835.0]),
                          ["95.8500", "8044.99", "2.29007e-07", "115835"])
+
+
+class UdsLogger(unittest.TestCase):
+    def test_uds_platform_uses_the_uds_logger_not_d2(self):
+        # A UDS platform must get the UDS logger (0x23 reads), NOT the D2 logger.
+        params = [LogParameter(name="RPM", addr=0x1234, size=2)]
+        s = operations.logger_session(None, params, pins=None, platform="P3")
+        self.assertIsInstance(s, operations.UdsLoggerSession)
+
+    def test_d2_platform_still_uses_the_d2_logger(self):
+        params = [LogParameter(name="RPM", addr=0x1234, size=2)]
+        s = operations.logger_session(None, params, pins=None, platform="P1")
+        self.assertIsInstance(s, operations.LoggerSession)
+        self.assertNotIsInstance(s, operations.UdsLoggerSession)
+
+    def test_uds_poll_reads_each_channel_by_address_big_endian(self):
+        # _poll must call read_memory_by_address per channel and assemble the
+        # bytes big-endian; a refused address is skipped, not fatal.
+        from nodice.protocols import uds as uds_proto
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+            def read_memory_by_address(self, addr, size, addr_bytes=4, size_bytes=2):
+                self.calls.append((addr, size))
+                if addr == 0x2000:
+                    raise uds_proto.UdsError(0x23, 0x31)   # request out of range
+                return bytes([0x12, 0x34][:size])
+
+        class FakeCan:
+            def __init__(self):
+                self.client = FakeClient()
+
+        params = [LogParameter(name="A", addr=0x1000, size=2),
+                  LogParameter(name="B", addr=0x2000, size=1)]
+        s = operations.UdsLoggerSession(None, params, platform="P3")
+        can = FakeCan()
+        s._register(can)
+        vals = s._poll(can)
+        self.assertEqual(vals, [0x1234, 0])                 # big-endian; refused -> 0
+        self.assertEqual(can.client.calls[0], (0x1000, 2))
+        # Refused address is now skipped on the next poll.
+        can.client.calls.clear()
+        self.assertEqual(s._poll(can), [0x1234, 0])
+        self.assertNotIn((0x2000, 1), can.client.calls)

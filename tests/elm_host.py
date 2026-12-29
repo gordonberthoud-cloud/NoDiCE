@@ -152,7 +152,11 @@ class UdsEcu:
         sid = ask[0]
         if sid in self.silent:
             return []
-        said = {0x10: ask[1:2], 0x27: ask[1:2] + bytes(3), 0x34: b"\x20\x01\x02", 0x37: b""}.get(sid)
+        # 0x31 = Routine Control: the flash erases each region (routine 0xFF00)
+        # before the download, so echo the sub-function + routine id positively
+        # (71 01 FF 00 ..), as a real UDS ECU does.
+        said = {0x10: ask[1:2], 0x27: ask[1:2] + bytes(3), 0x31: ask[1:4],
+                0x34: b"\x20\x01\x02", 0x37: b""}.get(sid)
         if sid == 0x22 and ask == b"\x22" + b"\xF1\x90" * (len(ask) // 2) and len(ask) // 2 <= self.vins:
             said = b"\xF1\x90YV1MW682X72123456" * (len(ask) // 2)
         if sid == 0x36:

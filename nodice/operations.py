@@ -269,9 +269,28 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
                 if should_stop():
                     break
                 size = hi - lo
-                on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
                 base = total_done
-                data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
+                if kind == "uds":
+                    # Match the old tool: read with 0x23 ReadMemoryByAddress in
+                    # 0x100-byte blocks (its UDSReader used 0x23, not the 0x35
+                    # upload service). The old tool framed it as ALFID 0x44 with a
+                    # single size byte, which truncates a 0x100 block to 0 -- a
+                    # bug; NoDiCE uses the correct 4-byte-addr / 2-byte-size form
+                    # so a full 0x100 block reads properly. First thing to confirm
+                    # on a car.
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} (UDS 0x23 read-by-address)...")
+                    data = bytearray()
+                    off = 0
+                    while off < size and not should_stop():
+                        block = min(0x100, size - off)
+                        data += client.read_memory_by_address(lo + off, block,
+                                                              addr_bytes=4, size_bytes=2)
+                        off += block
+                        on_progress(base + off)
+                    data = bytes(data)
+                else:
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
+                    data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
                 if image_size:
                     image[lo:lo + len(data)] = data
                 else:
@@ -319,9 +338,23 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
             for addr, data in fw.chunks:
                 if should_stop():
                     break
+                # The old tool erased each region (Routine Control 0xFF00) right
+                # before transferring it, on the UDS platforms. Match that order;
+                # without the erase a real UDS ECU refuses the download. KWP/TP2.0
+                # ECUs carry their own erase inside the download flow, so only the
+                # UDS kind erases here.
+                if kind == "uds" and hasattr(client, "erase"):
+                    on_status(f"Erasing 0x{len(data):X} bytes at 0x{addr:X} (UDS routine 0xFF00)...")
+                    client.erase(addr, len(data))
                 on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
                 written += client.download(addr, bytes(data), on_progress=on_progress)
-            on_status("Written (NEVER TESTED -- verify on the car).")
+            if kind == "uds":
+                gap = ("a UDS flash also needs the ECU's secondary bootloader and a "
+                       "valid-application check, not yet built")
+            else:  # tp20 / kwp (VAG): the key is only one piece
+                gap = ("a VAG flash image also needs Bosch compression, the internal "
+                       "checksums and the full programming sequence, not yet built")
+            on_status(f"Written (NEVER TESTED -- verify on the car; {gap}).")
     except BaseException as exc:
         if rec is not None:
             rec.close(error=exc)
@@ -1712,6 +1745,87 @@ class Edc17LoggerSession(LoggerSession):
         return values
 
 
+class _UdsLogConnection:
+    """Context manager: opens a UDS platform's engine ECU (module 0x10) for
+    logging and enters the extended diagnostic session. NEVER TESTED on a car."""
+
+    def __init__(self, device, platform, pins=None):
+        self._cc = ClientConnection(device, platform, pins=pins, ecu=0x10)
+
+    def __enter__(self):
+        conn = self._cc.__enter__()
+        if hasattr(conn.client, "session"):
+            try:
+                conn.client.session(0x03)        # extended diagnostic session
+            except Exception:
+                pass
+        return _Edc17LogLink(conn)               # holds client+channel; protocol-agnostic
+
+    def __exit__(self, *exc):
+        return self._cc.__exit__(*exc)
+
+
+class UdsLoggerSession(LoggerSession):
+    """Logging on the Volvo/Ford/Haval UDS platforms (P1_UDS, P2_UDS, P3, SPA,
+    Ford_UDS, Haval_UDS). Reads each channel's RAM address with UDS Read Memory
+    By Address (0x23) -- the same read command the old tool used -- one request
+    per channel, assembled big-endian. Same poll loop, CSV and UI as the Volvo
+    logger. Read-only. NEVER TESTED on a car.
+
+    The old tool's UDSLoggerImpl batched channels into a dynamic data identifier
+    (define with 0x2C, read with 0x22); per-channel 0x23 reads the same
+    addresses more simply and reuses the read path already traced against the
+    old tool. An address the ECU refuses is reported once and then shown as 0;
+    only an ECU that refuses everything ends the session.
+    """
+
+    POLL_PERIOD_S = 0.0
+
+    def __init__(self, device, parameters, pins=None, platform="P3", on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._platform = platform
+        self._refused = set()
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _UdsLogConnection(self.device, self._platform, self.pins)
+
+    def _register(self, can):
+        self._refused = set()
+
+    def _poll(self, can):
+        values, answered, last = [], 0, None
+        for param in self.parameters:
+            key = (param.addr, param.size)
+            if key in self._refused:
+                values.append(0)
+                continue
+            try:
+                raw = can.client.read_memory_by_address(param.addr, param.size,
+                                                         addr_bytes=4, size_bytes=2)
+            except uds_proto.UdsError as exc:
+                last = exc
+                values.append(0)
+                self._refused.add(key)
+                self._say(f"{param.name}: the ECU refused this address ({exc}); skipping it.")
+                continue
+            except Exception as exc:  # noqa: BLE001 - transient (timeout/transport)
+                last = exc
+                values.append(0)
+                continue
+            value = int.from_bytes(bytes(raw[:param.size]).rjust(param.size, b"\x00"), "big")
+            values.append(value)
+            answered += 1
+        if answered == 0:
+            if self.parameters and all((p.addr, p.size) in self._refused for p in self.parameters):
+                raise RuntimeError(
+                    "The ECU refused every channel. Read Memory By Address (0x23) may be "
+                    "restricted on this ECU, or the addresses are wrong for this software.")
+            if last is not None:
+                raise last
+        return values
+
+
 class _ListenLink:
     """What LoggerSession.run needs from a connection: a `.can` with
     clear_rx()/clear_tx(). Wraps the listen-only D2 channel so the Haldex
@@ -1853,6 +1967,11 @@ def logger_session(device, parameters, pins, platform=None, on_status=None):
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
         return Edc17LoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "uds":
+        # UDS platforms read each channel with 0x23 (the old tool's read
+        # command); NOT the D2 logger below, which speaks D2 a UDS ECU ignores.
+        return UdsLoggerSession(device, parameters, pins=pins, platform=platform,
+                                on_status=on_status)
     return LoggerSession(device, parameters, pins=pins)
 
 
@@ -2410,6 +2529,39 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
     return plan
 
 
+def flash_incomplete_reason(platform):
+    """Why NoDiCE will NOT start a flash on this platform yet, or None if it will.
+
+    A flash path that cannot complete must refuse BEFORE anything is erased or
+    the ECU is unlocked -- a "never tested" label is not enough once the path
+    erases (UDS) or unlocks (VAG). Says exactly what is missing.
+
+    Only the non-D2 kinds are judged here; D2 (P1, and P2/P80 via loader_problem)
+    is handled on its own path. When a path is completed, this returns None for
+    it and the flash runs.
+    """
+    if platform is None:
+        return None
+    proto = registry.protocol(platform)
+    if proto == "uds":
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't "
+                "start it. It can unlock and erase a UDS ECU, but it can't yet load the ECU's "
+                "secondary bootloader or run the valid-application check, so the write can't "
+                "complete -- and starting would erase the ECU without being able to finish. "
+                "Reading, logging and the PIN page work.\n\n"
+                "Missing: a per-ECU secondary-bootloader (SBL) file. It has to come from VIDA "
+                "or the ECU's software package; there's no way to supply one yet. This can't be "
+                "finished here without that file.")
+    if proto in ("tp20", "kwp"):
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't start "
+                "it. It can unlock the ECU and knows the download sequence, but it can't yet "
+                "Bosch-compress the image or write the internal checksums the ECU checks, so the "
+                "write can't complete -- and starting would unlock and erase the ECU without "
+                "being able to finish. Reading and logging work.\n\n"
+                "Missing: the Bosch image compression and the per-ECU checksum step.")
+    return None
+
+
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
@@ -2447,6 +2599,10 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
+    # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
+    if reason := flash_incomplete_reason(platform):
+        raise ValueError(reason)
     if platform is not None and registry.protocol(platform) != "d2":
         from .protocols import security as _sec
         sec = security or {}

@@ -82,6 +82,52 @@ def test_volvo_key_validates_lengths():
         security.volvo_uds_key(b"\x00\x00\x00", b"\x01\x02\x03")
 
 
+# -- VAG fixed seed->key (old tool's generateKeyCommon) ----------------------
+
+def _ref_generate_key_common(seed):
+    """Independent reimplementation of the old tool's generateKeyCommon, line
+    for line from KWPProtocolCommonSteps.cpp, to check the module against."""
+    s = seed & 0xFFFFFFFF
+    for _ in range(5):
+        if s & 0x80000000:
+            s = (0x5FBD5DBD ^ (((s << 1) | (s >> 31)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        else:
+            s = ((s << 1) | (s >> 31)) & 0xFFFFFFFF
+    return s
+
+
+@pytest.mark.parametrize("seed", [
+    0x00000000, 0x00000001, 0x80000000, 0xFFFFFFFF, 0x12345678,
+    0xDEADBEEF, 0x0CF4233D, 0xFAF0FE11, 0xA5A5A5A5, 0x7FFFFFFF,
+])
+def test_vag_fixed_key_matches_old_tool(seed):
+    seed_bytes = seed.to_bytes(4, "big")
+    expected = _ref_generate_key_common(seed).to_bytes(4, "big")
+    assert security.vag_kwp_fixed_key(seed_bytes) == expected
+
+
+def test_vag_fixed_key_known_anchors():
+    # Hand-computed from generateKeyCommon, as fixed checks on the reference too.
+    assert security.vag_kwp_fixed_key(b"\x00\x00\x00\x01") == b"\x00\x00\x00\x20"
+    assert security.vag_kwp_fixed_key(b"\x80\x00\x00\x00") == b"\x85\x20\xAD\x30"
+
+
+def test_build_key_fn_vag_defaults_to_fixed_key():
+    # No SA2 program: KWP/TP20 must fall back to the old tool's fixed algorithm
+    # (not None), so a VAG flash unlocks the way the old tool did.
+    for proto in ("tp20", "kwp"):
+        fn = security.build_key_fn(proto)
+        assert fn is not None
+        assert fn(b"\x00\x00\x00\x01") == b"\x00\x00\x00\x20"
+
+
+def test_build_key_fn_vag_prefers_sa2_when_given():
+    # SA2 still wins when supplied (NoDiCE's extra capability, not downgraded).
+    prog = [0x93, 0x00, 0x00, 0x37, 0x19, 0x4C]
+    fn = security.build_key_fn("tp20", sa2_program=prog)
+    assert fn(b"\x06\x06\x06\x07") == b"\x06\x06\x3D\x20"
+
+
 def test_pin_to_bytes_forms():
     assert security.pin_to_bytes("0x123456789A") == b"\x12\x34\x56\x78\x9A"
     assert security.pin_to_bytes(0x9A) == b"\x00\x00\x00\x00\x9A"

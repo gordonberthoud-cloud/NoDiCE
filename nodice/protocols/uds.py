@@ -243,3 +243,18 @@ class UdsClient:
         req = [ROUTINE_CONTROL, sub_function,
                (routine_id >> 8) & 0xFF, routine_id & 0xFF, *bytes(data)]
         return self.request(req)
+
+    # Routine id the old VolvoTools used for the flash-erase routine.
+    ERASE_ROUTINE = 0xFF00
+
+    def erase(self, address, size, addr_bytes=4, size_bytes=4):
+        """Erase a flash region before writing it, exactly as the old tool did:
+        Routine Control start (0x31 0x01) of routine 0xFF00, with the 4-byte
+        address and 4-byte size as the routine's data -- i.e.
+        `31 01 FF 00 <addr:4> <size:4>`, and the ECU answers `71 01 FF 00 ..`.
+
+        The old UDS flasher ran this before transferring each chunk; without it
+        a real UDS ECU rejects the download. NEVER TESTED on a car."""
+        data = bytes(int(address).to_bytes(addr_bytes, "big")
+                     + int(size).to_bytes(size_bytes, "big"))
+        return self.routine_control(0x01, self.ERASE_ROUTINE, data)
