@@ -303,9 +303,23 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
             for addr, data in fw.chunks:
                 if should_stop():
                     break
+                # The old tool erased each region (Routine Control 0xFF00) right
+                # before transferring it, on the UDS platforms. Match that order;
+                # without the erase a real UDS ECU refuses the download. KWP/TP2.0
+                # ECUs carry their own erase inside the download flow, so only the
+                # UDS kind erases here.
+                if kind == "uds" and hasattr(client, "erase"):
+                    on_status(f"Erasing 0x{len(data):X} bytes at 0x{addr:X} (UDS routine 0xFF00)...")
+                    client.erase(addr, len(data))
                 on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
                 written += client.download(addr, bytes(data), on_progress=on_progress)
-            on_status("Written (NEVER TESTED -- verify on the car).")
+            if kind == "uds":
+                gap = ("a UDS flash also needs the ECU's secondary bootloader and a "
+                       "valid-application check, not yet built")
+            else:  # tp20 / kwp (VAG): the key is only one piece
+                gap = ("a VAG flash image also needs Bosch compression, the internal "
+                       "checksums and the full programming sequence, not yet built")
+            on_status(f"Written (NEVER TESTED -- verify on the car; {gap}).")
     except BaseException as exc:
         if rec is not None:
             rec.close(error=exc)

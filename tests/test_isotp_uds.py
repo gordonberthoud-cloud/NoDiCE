@@ -315,3 +315,31 @@ def test_kwp_upload_stops_on_empty_payload():
     ch = FakeChannel(responder)
     client = kwp.KwpClient(link(ch), timeout_ms=50)
     assert client.upload(0x1000, 0x100, block=8) == b""
+
+
+# -- UDS erase routine, matching the old VolvoTools eraseChunk ----------------
+
+def test_uds_erase_sends_routine_ff00_addr_size():
+    """UdsClient.erase must emit the old tool's exact erase routine:
+    31 01 FF 00 <addr:4> <size:4>, and accept the 71 01 FF 00 .. reply."""
+    def responder(frame):
+        kind = frame.data[0] >> 4
+        if kind == 0x1:                                  # First Frame of the 12-byte request
+            fc = CanFrame(0x7E8, b"\x30\x00\x00\x00\x00\x00\x00\x00", extended=False)
+            reply = CanFrame(0x7E8, b"\x05\x71\x01\xFF\x00\x00\x00\x00", extended=False)
+            return [fc, reply]
+        return None                                      # consecutive frames
+
+    ch = FakeChannel(responder)
+    resp = uds.UdsClient(link(ch), timeout_ms=50).erase(0x00080000, 0x00000100)
+    # Reassemble the outgoing ISO-TP payload (First Frame + one Consecutive Frame).
+    ff, cf = ch.sent[0].data, ch.sent[1].data
+    payload = (bytes(ff[2:8]) + bytes(cf[1:7]))[:12]
+    assert payload == bytes([0x31, 0x01, 0xFF, 0x00,
+                             0x00, 0x08, 0x00, 0x00,     # address 0x00080000, big-endian
+                             0x00, 0x00, 0x01, 0x00])    # size 0x100, big-endian
+    assert resp[:2] == b"\x71\x01"       # positive response to routine control start
+
+
+def test_uds_erase_routine_id_constant():
+    assert uds.UdsClient.ERASE_ROUTINE == 0xFF00
