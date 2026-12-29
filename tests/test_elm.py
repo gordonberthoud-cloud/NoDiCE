@@ -406,6 +406,29 @@ class OtherCars(Base):
                 operations.flash_firmware(a, 0x10, path, on_status=self.said.append, platform="P3")
         self.assertFalse(self.car.uds.written, "nothing may be erased or written on a refused flash")
 
+    def test_full_uds_flash_sequence_against_a_simulated_ecu(self):
+        # The flash itself stays gated in flash_firmware; here we drive the built
+        # sequence directly against the fake UDS ECU to prove it loads + starts the
+        # SBL, erases + writes each chunk, and runs the valid-application check.
+        a = self.adapter(self.uds_car(block=8))
+        fw = os.urandom(0x300)
+        sbl_data = b"\xAA" * 0x40
+        body = (0x1000).to_bytes(4, "big") + len(sbl_data).to_bytes(4, "big") + sbl_data + b"\x00\x00"
+        sbl_vbf = b"vbf_version = 2.6;\nheader {\n\tcall = 0x00001000;\n}\n" + body
+        said = []
+        with tempfile.TemporaryDirectory() as tmp:
+            fwp = os.path.join(tmp, "tune.bin"); open(fwp, "wb").write(fw)
+            sblp = os.path.join(tmp, "sbl.vbf"); open(sblp, "wb").write(sbl_vbf)
+            operations._client_flash(a, "P3", 0x10, fwp, 0, p1.PINS_DEFAULT,
+                                     said.append, lambda n: None, lambda: False,
+                                     key_fn=lambda s: b"\0\0\0", sbl_path=sblp)
+        asked = [bytes(x) for x in self.car.uds.asked]
+        self.assertIn(b"\x31\x01\x03\x01", [x[:4] for x in asked], "started the bootloader (0301)")
+        self.assertIn(b"\x31\x01\x03\x04", asked, "ran the valid-application check (0304)")
+        self.assertTrue(any(x[:4] == b"\x31\x01\xFF\x00" for x in asked), "erased each chunk (FF00)")
+        self.assertTrue(self.car.uds.written.startswith(sbl_data), "SBL loaded to RAM first")
+        self.assertTrue(self.car.uds.written.endswith(fw), "then the firmware written")
+
 
 STN = "STN2232 v5.10.3"
 

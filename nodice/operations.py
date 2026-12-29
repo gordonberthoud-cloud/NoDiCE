@@ -25,7 +25,7 @@ import time
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
 from . import checksums, j2534, obd
-from .platforms import p1, generic, registry, tcu_aw55
+from .platforms import p1, generic, registry, tcu_aw55, vag_flash
 from .protocols import d2, isotp
 from .protocols import uds as uds_proto
 from .protocols import kwp as kwp_proto
@@ -294,13 +294,25 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
 
 
 def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
-                  pins, on_status, on_progress, should_stop, key_fn=None):
+                  pins, on_status, on_progress, should_stop, key_fn=None, sbl_path=None):
     """Write firmware to a UDS/KWP ECU via the standard download sequence.
     NEVER TESTED. Most ECUs require a security unlock; `key_fn(seed)->key` does
     it (built from the car's PIN on Volvo UDS, or the ECU's SA2 bytecode on
-    VAG). Without it the ECU refuses at that step, reported plainly."""
+    VAG). Without it the ECU refuses at that step, reported plainly.
+
+    On the UDS platforms, if `sbl_path` names a secondary-bootloader .vbf, it is
+    downloaded to RAM and started (routine 0x0301 at the VBF's `call` address)
+    before the flash, and a valid-application check (routine 0x0304) is run
+    after -- the old tool's loadBootloader / startBootloader / checkValidApplication.
+    On VAG (tp20/kwp) the image is Bosch/LZSS-packed and its EDC17 checksums are
+    corrected to what the ECU expects before the download."""
     kind = registry.protocol(platform)
     fw = load_firmware(firmware_path, base_address=base_address)
+    chunks = list(fw.chunks)
+    if kind in ("tp20", "kwp"):
+        chunks, notes = vag_flash.prepare_chunks(chunks, on_status)
+        for note in notes:
+            on_status(note)
     rec = _new_recorder("Flash")
     on_status = noting(rec, on_status)
     written = 0
@@ -319,7 +331,16 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                 else:
                     client.unlock(key_fn)
                     on_status("Security access granted.")
-            for addr, data in fw.chunks:
+            # UDS: download the secondary bootloader to RAM and start it, like the
+            # old tool's loadBootloader + startBootloader, before touching flash.
+            if kind == "uds" and sbl_path:
+                sbl = load_firmware(sbl_path)
+                for addr, data in sbl.chunks:
+                    on_status(f"Loading the bootloader: 0x{len(data):X} bytes to 0x{addr:X}...")
+                    client.download(addr, bytes(data))
+                on_status(f"Starting the bootloader at 0x{sbl.call:X} (routine 0x0301)...")
+                client.start_bootloader(sbl.call)
+            for addr, data in chunks:
                 if should_stop():
                     break
                 # The old tool erased each region (Routine Control 0xFF00) right
@@ -332,13 +353,10 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                     client.erase(addr, len(data))
                 on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
                 written += client.download(addr, bytes(data), on_progress=on_progress)
-            if kind == "uds":
-                gap = ("a UDS flash also needs the ECU's secondary bootloader and a "
-                       "valid-application check, not yet built")
-            else:  # tp20 / kwp (VAG): the key is only one piece
-                gap = ("a VAG flash image also needs Bosch compression, the internal "
-                       "checksums and the full programming sequence, not yet built")
-            on_status(f"Written (NEVER TESTED -- verify on the car; {gap}).")
+            if kind == "uds" and hasattr(client, "check_valid_application"):
+                on_status("Checking the application is valid (routine 0x0304)...")
+                client.check_valid_application()
+            on_status("Written (NEVER TESTED -- verify on a spare ECU before a real car).")
     except BaseException as exc:
         if rec is not None:
             rec.close(error=exc)
@@ -2395,20 +2413,20 @@ def flash_incomplete_reason(platform):
     proto = registry.protocol(platform)
     if proto == "uds":
         return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't "
-                "start it. It can unlock and erase a UDS ECU, but it can't yet load the ECU's "
-                "secondary bootloader or run the valid-application check, so the write can't "
-                "complete -- and starting would erase the ECU without being able to finish. "
-                "Reading, logging and the PIN page work.\n\n"
-                "Missing: a per-ECU secondary-bootloader (SBL) file. It has to come from VIDA "
-                "or the ECU's software package; there's no way to supply one yet. This can't be "
-                "finished here without that file.")
+                "start it. The whole sequence is now built -- unlock, erase, load and start the "
+                "ECU's secondary bootloader, write, and the valid-application check -- but none "
+                "of it has been checked on a car, and each ECU needs its own secondary-bootloader "
+                "(SBL) file (from VIDA or the ECU's software package). So it stays refused until "
+                "you have that file and have proven the flash on a spare ECU. Reading, logging "
+                "and the PIN page work.")
     if proto in ("tp20", "kwp"):
         return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't start "
-                "it. It can unlock the ECU and knows the download sequence, but it can't yet "
-                "Bosch-compress the image or write the internal checksums the ECU checks, so the "
-                "write can't complete -- and starting would unlock and erase the ECU without "
-                "being able to finish. Reading and logging work.\n\n"
-                "Missing: the Bosch image compression and the per-ECU checksum step.")
+                "it. It can unlock the ECU, knows the download sequence and can now Bosch/LZSS "
+                "compress the image, but it can't yet write the internal (EDC17) checksums the "
+                "ECU checks -- that's the ECU's own routine, not something safely worked out from "
+                "a few sample reads (it needs the ECU's checksum code, read with Ghidra, or a "
+                "tuning tool's definitions). Without it the ECU would reject the flash, so it "
+                "stays refused. Reading and logging work.\n\nMissing: the per-ECU checksum step.")
     return None
 
 
@@ -2460,7 +2478,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                                    pin=sec.get("pin"), sa2_program=sec.get("sa2"))
         on_state("write")
         res = _client_flash(device, platform, ecu_addr, firmware_path, base_address,
-                            pins, on_status, on_progress, should_stop, key_fn=key_fn)
+                            pins, on_status, on_progress, should_stop, key_fn=key_fn,
+                            sbl_path=sbl_path)
         on_state("done")
         return res
 
