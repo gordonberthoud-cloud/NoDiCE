@@ -86,7 +86,7 @@ def detail(code, p1_ecm=False):
     if causes:
         text += "\n\nCommon causes:\n" + "\n".join(f"  \u2022 {c}" for c in causes)
     if meanings(code):
-        text += "\n\nVolvo code list: " + "  or  ".join(meanings(code))
+        text += "\n\nA public Volvo code list, which isn't confirmed for your car, says: " + "  or  ".join(meanings(code))
     return text
 
 
