@@ -124,6 +124,28 @@ class Window(RealWindow):
         self.app.platform_var.set("P1")
         self.assertNotIn("checksum", self.app._nav)
 
+    def test_every_fault_code_read_can_be_seen(self):
+        """Gordon, 2026-12-29: "3 codes found", but his small table only showed the first."""
+        a, dtc = self.app, self.app.dtc
+        a._show("dtc"); self.pump()
+        pane = dtc._left_pane
+        self.addCleanup(pane.reset)
+        pane._dragged(5000, True); self.pump()
+        kept = pane._height
+        codes = ["ECM-740C", "ECM-2200", "ECM-710B"]
+        dtc.show({"volvo": {"raw": bytes.fromhex("740C2200710B"), "codes": codes}}); self.pump()
+        rows = dtc.tree.get_children()
+        self.assertEqual([dtc.tree.set(r, "code") for r in rows], codes)
+        self.assertTrue(all(dtc.tree.bbox(r) for r in rows))
+        self.assertIn("Rear oxygen sensor", dtc.tree.set(rows[1], "title"))
+        self.assertEqual(pane._height, kept)                      # his own height is still remembered
+        dtc.tree.selection_set(rows[2]); self.pump()
+        self.assertIn("isn't confirmed for your car", dtc._detail.get("1.0", "end"))
+        # More than fit: the scrollbar comes.
+        dtc.show_module({"label": "Airbag", "codes": [f"SRS-{i:04X}" for i in range(60)]}); self.pump()
+        self.assertGreater(len(dtc.tree.get_children()), 50)
+        self.assertLess(dtc.tree.yview()[1], 1.0)
+
     # -- Wireless does whatever Wired does ----------------------------------------
     def wireless(self, server):
         """Pick this pretend WiCAN, the way the Connection page does."""

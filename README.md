@@ -125,7 +125,8 @@ temperature, ratio, torque and solenoids. Its fault codes are on the DTCs page.
 Try it on a spare TCU first.
 
 **DTCs** — **Read codes** (OBD-II stored/pending/permanent with plain-English
-text, freeze frame, emissions readiness, plus Volvo's D2 code list as numbers)
+text, freeze frame, emissions readiness, plus Volvo's own D2 codes with every meaning
+a public list gives them, not confirmed per car)
 and **Clear codes**. Ignition on, engine off.
 
 **Dash and buses** — set the clock to PC time, wake the buses, find and listen to

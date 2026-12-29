@@ -1,0 +1,2420 @@
+# What Volvo's own (D2) fault codes point at, in NoDiCE's own words: module, code, then every meaning, tab separated.
+# Which code belongs to which part comes from a public third-party list that covers several models and years
+# ("Volvo Fault Codes DTC", 35 pages). Not confirmed for any one car. Who made that list and its licence are
+# unknown: settle that before NoDiCE goes public.
+CCM	0001	Cabin fan motor	Module not set up for this car (configuration)
+CCM	0002	Cabin fan motor	Evaporator temperature sensor
+CCM	0003	Cabin fan motor cabin temperature sensor	Evaporator temperature sensor
+CCM	0004	Compressor	Cabin temperature sensor
+CCM	0005	Evaporator temperature sensor	Cabin temperature sensor
+CCM	0006	Cabin fan motor cabin temperature sensor	Evaporator temperature sensor	Temperature air flap motor position sensor
+CCM	0007	Cabin temperature sensor	Temperature air flap motor position sensor
+CCM	0008	Cabin fan motor cabin temperature sensor	Sun sensor
+CCM	0009	Cabin fan motor cabin temperature sensor	Sun sensor
+CCM	000A	Air distribution air flap motor position sensor	Light level sensor
+CCM	000B	Air distribution air flap motor position sensor	Left temperature air flap motor
+CCM	000C	Right temperature air flap motor
+CCM	000D	Recirculation air flap motor
+CCM	000E	Air flap motor, floor / ventilation
+CCM	000F	Air flap motor defroster
+CCM	0010	Air distribution air flap motor	Fault in the module itself
+CCM	0011	Fault in the module itself	Left temperature air flap motor
+CCM	0012	Right temperature air flap motor	Temperature air flap motor
+CCM	0013	Air distribution air flap motor	Recirculation air flap motor
+CCM	0014	Air flap motor, floor and ventilation
+CCM	0015	Air flap motor defroster
+CCM	0016	Air distribution air flap motor
+CCM	0017	Air flap motor direction control	Direction regulator air flap motor
+CCM	0018	Air flap motor direction control	Direction regulator air flap motor
+CCM	0019	Function button
+CCM	001A	Cabin fan knob
+CCM	001B	Cabin fan motor	Lower switch
+CCM	001C	Lower switch
+CCM	001D	Left temperature knob
+CCM	001E	Right Temperature knob
+CCM	001F	Air quality sensor	Cabin fan motor
+CCM	0020	Air quality sensor	Cabin fan power unit	Function button
+CCM	0021	Air quality sensor	Cabin fan power unit
+CCM	0022	Air quality sensor
+CCM	0030	Left heater pad
+CCM	0031	Sensor left seat heater
+CCM	0032	Left seat heater
+CCM	0033	Left seat heater
+CCM	0034	Right heater pad
+CCM	0035	Sensor right seat heater
+CCM	0036	Right seat heater
+CCM	0037	Right seat heater
+CCM	0040	Air quality sensor
+CCM	0045	Cabin fan relay
+CCM	0046	Cabin fan relay
+CCM	0050	Cabin fan knob
+CCM	0051	Temperature control left
+CCM	0052	Left seat heater	Temperature control right
+CCM	0053	Air distribution control	Right seat heater
+CCM	0056	No or bad communication with left seat heater
+CCM	0057	No or bad communication with right seat heater
+CCM	0058	No or bad communication with left seat heater
+CCM	0059	No or bad communication with right seat heater
+CCM	0060	Air flap motor defroster
+CCM	0061	Rear defroster, heated door mirrors	Recirculation air flap motor
+CCM	0062	Left temperature air flap motor	Rear defroster, heated door mirrors
+CCM	0063	Request AC, ECC, MCC	Right temperature air flap motor
+CCM	0064	Air distribution air flap motor	Request AC, ECC, MCC
+CCM	0065	Temperature/recirculation air flap motor
+CCM	0067	Recirculation air flap motor
+CCM	0068	Recirculation air flap motor
+CCM	0070	Module not set up for this car (configuration)
+CCM	0071	Air flap motor	Temperature/air distribution air flap motor
+CCM	0072	Air flap motor
+CCM	0073	Air distribution air flap motor
+CCM	0079	Coolant temperature sensor, ECC
+CCM	007A	Coolant temperature sensor, ECC
+CCM	007C	Evaporator temperature sensor, ECC, MCC
+CCM	007D	Evaporator temperature sensor, ECC, MCC
+CCM	007E	Outside temperature sensor ECC
+CCM	007F	Outside temperature sensor, ECC
+CCM	0080	Air distribution air flap motor
+CCM	0081	Temperature air flap motor
+CCM	0085	Power feed 30
+CCM	0086	Left seat heater switch
+CCM	0087	AC switch, ECC, MCC
+CCM	0088	REC switch
+CCM	0089	Rear defroster switch
+CCM	008A	Right seat heater switch
+CCM	008B	Climate control module ECC
+CCM	0090	Lower switch
+CCM	0091	Lower switch
+CCM	00A0	Cabin fan motor
+CCM	00A1	Cabin fan motor
+CCM	DD00	LIN bus 1
+CCM	DD01	LIN bus 1
+CCM	DD02	LIN bus 1
+CCM	DD10	Air quality sensor (AQS)
+CCM	DD12	Left seat heater
+CCM	DD14	Recirculation air flap motor
+CCM	DD15	Left temperature air flap motor
+CCM	DD16	Air flap motor air distribution
+CCM	DD20	LIN bus 2
+CCM	DD21	LIN bus 2
+CCM	DD22	LIN bus 2
+CCM	DD30	Right seat heater
+CCM	DD31	Recirculation air flap motor
+CCM	DD32	Right temperature air flap motor
+CCM	DD33	Air flap motor defroster
+CCM	DD34	Air quality sensor (AQS)
+CCM	E001	Module can't communicate properly
+CCM	E003	Module not set up for this car (configuration)
+CCM	E010	Power supply
+CEM	0001	Fault in the module itself
+CEM	0002	High beam flash
+CEM	0003	Lighting switch
+CEM	0009	Power feed 15/2
+CEM	000A	Power feed 75
+CEM	000B	Switch, front fog light
+CEM	000C	Switch, rear fog light
+CEM	000D	Dimmer dial, input
+CEM	000E	Speed signal
+CEM	000F	High beam
+CEM	0010	High beam
+CEM	001E	Dimmer dial, output
+CEM	0021	Internal fault in the module
+CEM	0022	Windshield wiper, parking position switch
+CEM	0023	Windshield wiper, parking position switch
+CEM	0024	Internal fault in the module
+CEM	0025	Bulb failure warning sensor
+CEM	0026	Bulb failure warning sensor
+CEM	0027	Battery voltage
+CEM	1010	Internal fault in the module
+CEM	1011	Internal fault in the module
+CEM	1012	Internal fault in the module
+CEM	1A03	Power feed S
+CEM	1A04	Power feed X
+CEM	1A05	Power feed X	Power feed 30
+CEM	1A06	Power feed 15
+CEM	1A07	Power feed 15
+CEM	1A08	Power feed 50
+CEM	1A09	Power feed 50
+CEM	1A21	Engine module (ECM)	Increased power supply relay
+CEM	1A22	Engine module (ECM)
+CEM	1A23	Increased power supply relay
+CEM	1A24	Relay Ext X2-Power supply
+CEM	1A25	Relay Ext X2-Power supply
+CEM	1A26	Relay, 15i power supply
+CEM	1A27	Relay, 15i power supply
+CEM	1A40	Power feed 50
+CEM	1A41	Ignition switch	Real time clock
+CEM	1A42	Real time clock
+CEM	1A51	No or bad communication with airbag system (SRS)
+CEM	1A52	No or bad communication with driver door module (DDM)
+CEM	1A53	No or bad communication with passenger door module (PDM)
+CEM	1A54	No or bad communication with power seat module (PSM)
+CEM	1A55	No or bad communication with climate module (CCM)
+CEM	1A56	No or bad communication with dash (DIM)
+CEM	1A57	No or bad communication with navigation (RTI)
+CEM	1A58	No or bad communication with phone module (PHM)
+CEM	1A59	No or bad communication with audio module (AUM)
+CEM	1A5A	No or bad communication with rear module (REM)
+CEM	1A5B	No or bad communication with steering wheel module (SWM)
+CEM	1A5C	No or bad communication with roof / mirror module (UEM)
+CEM	1A5D	No or bad communication with electronic throttle
+CEM	1A5E	No or bad communication with steering angle sensor (SAS)
+CEM	1A5F	No or bad communication with brake module (ABS)	No or bad communication with brake module (BCM)
+CEM	1A61	No or bad communication with gearbox module (TCM)
+CEM	1A62	No or bad communication with engine module (ECM)
+CEM	1A63	No or bad communication with accessory module (AEM)
+CEM	1A64	No or bad communication with AWD module (DEM)
+CEM	1A65	No or bad communication with suspension module (SUM)
+CEM	1A66	No or bad communication with infotainment module (ICM)
+CEM	1C01	L signal
+CEM	1C02	L signal
+CEM	1C04	Power feed 30
+CEM	1C05	Power feed 30
+CEM	1C06	Alternator control (ACM)
+CEM	1C07	Alternator control (ACM)
+CEM	1C08	Alternator control (ACM)
+CEM	1C0A	Alternator control (ACM)
+CEM	1C21	Relay, infotainment
+CEM	1C22	Relay, infotainment
+CEM	1D01	Internal fault in the module
+CEM	1D02	Internal fault in the module
+CEM	1D03	Module not set up for this car (configuration)
+CEM	1D04	Engine module (ECM), software
+CEM	1D05	Fault in the module itself	Gearbox module (TCM), software
+CEM	1D06	Fault in the module itself
+CEM	1D07	Fault in the module itself
+CEM	1D08	Fault in the module itself
+CEM	1D09	Fault in the module itself
+CEM	1D0A	Fault in the module itself
+CEM	1D0B	Fault in the module itself
+CEM	1D0C	Fault in the module itself
+CEM	1E04	No or bad communication with light switch module (LSM)
+CEM	1E05	No or bad communication with additional heater module
+CEM	1F00	Engine module (ECM), software
+CEM	1F01	Gearbox module (TCM), software
+CEM	2E01	Power steering
+CEM	2E03	Power steering
+CEM	2E04	Power steering
+CEM	2F01	Seat position sensor, driver
+CEM	2F02	Seat position sensor, driver
+CEM	2F03	Seat position sensor, driver
+CEM	2F04	Seat position sensor, passenger
+CEM	2F05	Seat position sensor, passenger
+CEM	2F06	Seat position sensor, passenger
+CEM	2F60	Light level sensor
+CEM	2F61	Light level sensor
+CEM	2FA1	Driver seat belt lock
+CEM	2FA2	Driver seat belt lock
+CEM	2FA3	Driver seat belt lock
+CEM	2FA4	Passenger seat belt lock
+CEM	2FA5	Passenger seat belt lock
+CEM	2FA6	Passenger seat belt lock
+CEM	3A00	Engine module (ECM) software
+CEM	3A01	Fuel pump
+CEM	3A02	Fuel pump
+CEM	3A03	Fuel pump
+CEM	3A04	Fuel pump
+CEM	3A05	Fuel pump
+CEM	3A07	Fuel pump	Relay, fuel tank leak tester pump heating
+CEM	3A08	Fuel pump	Relay, fuel tank leak tester pump heating
+CEM	3F01	Clutch pedal position sensor	Back up gear inhibitor
+CEM	3F02	Clutch pedal position sensor	Back up gear inhibitor	Shift lock signal
+CEM	3F03	Clutch pedal position sensor	Shift lock signal
+CEM	3F81	Immobilizer
+CEM	3F82	Immobilizer
+CEM	3F83	Immobilizer
+CEM	3F84	Immobilizer
+CEM	3F90	Fuel pump relay
+CEM	3F91	Fuel pump relay
+CEM	3F92	Gas pedal position sensor
+CEM	3F93	Gas pedal position sensor
+CEM	4A00	Total mileage
+CEM	4A31	Ejector senso
+CEM	4A33	Fuel level sensor
+CEM	4A34	Fuel level sensor
+CEM	4A35	Fuel level sensor
+CEM	4A37	Fuel level sensor
+CEM	4A38	Fuel level sensor
+CEM	4C01	Outside temperature sensor
+CEM	4C02	Outside temperature sensor
+CEM	4E24	Check-engine light (MIL)
+CEM	4E25	Check-engine light (MIL)
+CEM	4F00	Reset button
+CEM	4F01	Read button
+CEM	4F30	Battery temperature
+CEM	4F31	Battery temperature
+CEM	4F32	Battery temperature
+CEM	4F40	Seat belt buckle, right rear seat
+CEM	4F41	Light emitting diode, left camera module	Seat belt buckle, right rear seat
+CEM	4F42	Light emitting diode, right camera module	Seat belt buckle, rear right
+CEM	4F43	Light emitting diode, left camera module
+CEM	4F44	Light emitting diode, right camera module	Seat belt buckle, rear center
+CEM	4F45	Light emitting diode, left camera module	Seat belt buckle, rear center
+CEM	4F46	Light emitting diode, right camera module	Seat belt buckle, rear center
+CEM	4F47	Left camera module
+CEM	4F48	Right camera module (RCM)	Seat belt buckle, rear left
+CEM	4F49	Seat belt buckle, rear left
+CEM	4F4A	Seat belt buckle, rear left
+CEM	4F81	Light, seat belt reminder
+CEM	4F82	Light, seat belt reminder
+CEM	4F90	Seat belt reminder
+CEM	4F91	Seat belt reminder
+CEM	4F92	Seat belt reminder
+CEM	4F93	Seat belt reminder
+CEM	5A00	Sun sensor
+CEM	5A01	Sun sensor
+CEM	5A10	Cabin fan motor
+CEM	5A12	Cabin fan motor
+CEM	5A13	Cabin fan motor
+CEM	5A15	Cabin fan motor
+CEM	5A60	PTC heater
+CEM	5A61	PTC heater
+CEM	5B01	Left heating element
+CEM	5B02	Right heating element
+CEM	5B05	Left seat heater
+CEM	5B06	Right seat heater
+CEM	5B07	Left seat heater
+CEM	5B08	Right seat heater
+CEM	5B09	No or bad communication with seat heater module
+CEM	5B10	No or bad communication with seat heater module
+CEM	5E01	Sun sensor
+CEM	5E02	Sun sensor
+CEM	5F11	Relay, auxiliary heater
+CEM	5F13	Relay, auxiliary heater
+CEM	5F31	Coolant temperature sensor
+CEM	5F32	Coolant temperature sensor
+CEM	5F36	Flame indicator	Flame sensor
+CEM	5F37	Factory set DTC
+CEM	5F39	Flame indicator	Flame sensor
+CEM	5F3A	Water pump
+CEM	5F3B	Water pump
+CEM	5F3C	Combustion fan
+CEM	5F3D	Combustion fan
+CEM	5F3E	Combustion fan
+CEM	5F3F	Fuel pump
+CEM	5F40	Fuel pump
+CEM	5F41	Overheat thermostat
+CEM	5F42	Power supply
+CEM	5F43	Power supply
+CEM	5F46	Glow plug
+CEM	5F47	Control module power supply
+CEM	5F4C	Power supply	Undervoltage
+CEM	5F4D	OBD system
+CEM	5F4F	Start attempt
+CEM	5F50	Overheat thermostat
+CEM	6A01	Rear left door unlocked
+CEM	6A02	Rear right door unlocked
+CEM	6A03	Rear left door locked
+CEM	6A04	Rear right door locked
+CEM	6C05	Central locking driver door
+CEM	6C06	Central locking passenger door
+CEM	6C07	Central locking left rear door
+CEM	6C08	Central locking right rear door
+CEM	6C11	Glass breakage loop, rear windows
+CEM	6C12	Glass breakage loop, rear windows
+CEM	6C13	Deadlock, driver door
+CEM	6C14	Deadlock, passenger door
+CEM	6C15	Deadlock, left rear door
+CEM	6C16	Deadlock, right rear door
+CEM	6C17	Glass breakage loop
+CEM	6C18	Glass breakage loop
+CEM	6C19	Child-proof lock, left rear door
+CEM	6C20	Child-proof lock, right rear door
+CEM	6C28	Alarm LED
+CEM	6C29	Alarm LED
+CEM	6C30	Siren
+CEM	6C31	Siren
+CEM	6C32	Movement sensor
+CEM	6C33	Movement sensor
+CEM	6C34	Switch reduced alarm
+CEM	6C41	Antenna/light ring wire clock-signal (ICK)	Antenna/light ring-clock signal cable	Start button module (SCU)
+CEM	6C42	Antenna / light ring - clock signal cable	Antenna/light ring wire clock-signal (ICK)	Start button module (SCU)
+CEM	6C43	Antenna / light ring - data communication cable	Antenna/light ring wire data communication (IDS)	Start button module (SCU)
+CEM	6C44	Antenna / light ring - data communication cable	Antenna/light ring wire data communication (IDS)	Steering lock (SCL)
+CEM	6C45	Steering lock (SCL)	Antenna/light ring
+CEM	6C46	Antenna / light ring	Steering lock (SCL)
+CEM	6C47	Steering lock (SCL)
+CEM	6C48	Transponder type
+CEM	6C49	Steering lock (SCL)	Transponder, communication
+CEM	6C50	Steering lock (SCL)
+CEM	6C51	Steering lock (SCL)
+CEM	6C52	Steering lock (SCL)
+CEM	6C53	Steering lock (SCL)
+CEM	6C54	Engine module (ECM), communication
+CEM	6C56	Steering lock (SCL)
+CEM	6D01	Relay, window lift LR up
+CEM	6D03	Relay, window lift LR up
+CEM	6D04	Relay, window lift LR down
+CEM	6D06	Relay, window lift LR down
+CEM	6D07	Relay, window lift RR up
+CEM	6D09	Relay, window lift RR up
+CEM	6D0A	Relay, window lift RR down
+CEM	6D0C	Relay, window lift RR down
+CEM	6D0D	Relay, child safety blocking
+CEM	6D0F	Relay, child safety blocking
+CEM	6E01	Switch, fuel door
+CEM	6F01	Cruise control ON/OFF button
+CEM	6F02	Cruise control Set+ button
+CEM	6F03	Cruise control Set- button
+CEM	6F04	Cruise control, Resume button
+CEM	6F05	Cruise control, Cancel button
+CEM	6F06	Cruise control
+CEM	6F07	Cruise control
+CEM	6F10	Sunroof
+CEM	6F11	Sunroof
+CEM	6F12	Sunroof
+CEM	6F13	Sunroof
+CEM	6F51	Tailgate handle
+CEM	6F52	Tailgate handle
+CEM	6F53	Tailgate handle
+CEM	6F71	Switch, fuel door
+CEM	6F83	Dimmer
+CEM	6F85	Dimmer
+CEM	6F86	Gas cap
+CEM	6F87	Gas cap
+CEM	7A01	Scan- button
+CEM	7A02	Scan+ button
+CEM	7A03	Scan- button
+CEM	7A04	Volume+ button
+CEM	7A05	Phone YES button
+CEM	7A06	Phone NO button
+CEM	7A07	RTI Right button
+CEM	7A08	RTI Left button
+CEM	7A09	RTI Down button
+CEM	7A0A	RTI Up button
+CEM	7A0B	RTI Back button
+CEM	7A0C	RTI Enter button
+CEM	8A01	Invalid switch position for light switch
+CEM	8A02	Main beam relay	Relay, high beam
+CEM	8A03	Relay, high beam
+CEM	8A04	Main beam relay
+CEM	8A05	Dipped headlight relay
+CEM	8A07	Dipped headlight relay
+CEM	8A08	Extra light relay	Low beam right
+CEM	8A09	Low beam right
+CEM	8A0A	Extra light relay
+CEM	8A0B	Relay, daytime running light
+CEM	8A0C	Relay, daytime running light
+CEM	8A11	Low beam left
+CEM	8A12	Low beam left
+CEM	8A20	Xenon light unit (GDL) left	Low beam left
+CEM	8A21	Xenon light unit (GDL) left	Low beam right
+CEM	8A22	Xenon light unit (GDL) left
+CEM	8A23	Xenon light unit (GDL) right
+CEM	8A24	Xenon light unit (GDL) left
+CEM	8A25	Xenon light unit (GDL) right
+CEM	8A26	Xenon light unit (GDL) left
+CEM	8A27	Xenon light unit (GDL) right
+CEM	8A28	Xenon light unit (GDL) left
+CEM	8A29	Xenon light unit (GDL) right
+CEM	8A30	Daytime running light, left	Xenon light unit (GDL) left
+CEM	8A31	Daytime running light, right	Xenon light unit (GDL) left
+CEM	8A32	Xenon light unit (GDL) right	High beam flash
+CEM	8A33	Xenon light unit (GDL) left
+CEM	8A34	Xenon light unit (GDL) right
+CEM	8A35	Xenon light unit (GDL) left
+CEM	8A36	Xenon light unit (GDL) right
+CEM	8A37	Xenon light unit (GDL) left
+CEM	8A38	Xenon light unit (GDL) right
+CEM	8A39	Xenon light unit (GDL) left
+CEM	8A40	Xenon light unit (GDL) left
+CEM	8B01	Parking light	Position light relay
+CEM	8B02	Left parking light
+CEM	8B03	Left parking light	Position light relay
+CEM	8B05	Right parking light
+CEM	8B06	Right parking light
+CEM	8B08	Light switch module (LSM)
+CEM	8B09	Light switch module (LSM)
+CEM	8C10	Relay, front fog light
+CEM	8C11	Front fog light switch	Relay, front fog light	Switch, front fog light
+CEM	8C12	Switch, rear fog light	Rear fog light switch
+CEM	8C13	Front fog light relay
+CEM	8C15	Front fog light relay
+CEM	8C20	Rear fog light
+CEM	8C21	Rear fog light
+CEM	8D01	Ignition lock light and extra brake light	Ignition switch lighting and third brake light	Brake light switch	Brake lights
+CEM	8D02	Ignition switch lighting and third brake light	Brake lights
+CEM	8D03	Third brake light
+CEM	8D04	Third brake light
+CEM	8D05	Right brake light
+CEM	8D06	Right brake light
+CEM	8D07	Left brake light
+CEM	8D08	Left brake light
+CEM	8E01	Back-up (reversing) light switch	Reversing light
+CEM	8F01	Switch, hazard warning signal flashers	Warning flasher and glovebox light
+CEM	8F02	Left turn signal	Switch, hazard warning signal flashers	Left turn signal light
+CEM	8F03	Right turn signal	Right turn signal light
+CEM	8F04	Turn signal light
+CEM	8F05	Switch, hazard warning signal flashers
+CEM	8F06	Switch, hazard warning signal flashers
+CEM	8F07	Switch, hazard warning signal flashers
+CEM	8F08	Engine module (ECM)
+CEM	8F09	Engine module (ECM)
+CEM	8F11	Central module (CEM) headlight beam height control	Light width control
+CEM	8F12	Beam setting control	Central module (CEM) headlight beam height control
+CEM	8F13	Light switch module (LSM) headlight beam height control	Light width control
+CEM	8F14	Light switch module (LSM) headlight beam height control	Light width control
+CEM	8F15	Xenon light left
+CEM	8F16	Xenon light left
+CEM	8F17	Xenon light left
+CEM	8F18	Xenon light left
+CEM	8F19	Xenon light right
+CEM	8F1A	Xenon light right
+CEM	8F1B	Xenon light right
+CEM	8F1C	Xenon light right
+CEM	8F1D	Power feed X relay circuit
+CEM	8F21	Windshield wiper	Wiper motor (WMM)	Wipers
+CEM	8F22	Windshield wiper	Wiper motor (WMM)	Wipers
+CEM	8F23	Relay, windshield wiper	Wiper motor (WMM)
+CEM	8F24	Wiper motor (WMM)
+CEM	8F25	Relay, windshield wiper
+CEM	8F26	Relay, front windshield washer pump	Windshield wiper, high speed relay
+CEM	8F27	Relay, front windshield washer pump
+CEM	8F28	Tailgate washer motor relay	Windshield wiper, high speed relay
+CEM	8F29	Relay, windshield washer pump	Tailgate washer motor relay
+CEM	8F2B	Windshield washer pump, relay
+CEM	8F2C	Windshield wiper	Wipers
+CEM	8F2D	Windshield wiper	Wipers
+CEM	8F2E	Windshield wiper	Wipers
+CEM	8F30	Relay, headlight wash / wipe	Windshield wiper lever
+CEM	8F31	Relay, headlight wash / wipe	Windshield wiper lever
+CEM	8F32	Windshield wiper lever
+CEM	8F33	Right turn signal light
+CEM	8F34	Right turn signal light
+CEM	8F37	Left turn signal light
+CEM	8F38	Left turn signal light
+CEM	8F41	Relay, tailgate wiper	Tailgate washer motor relay
+CEM	8F42	Relay, tailgate wiper
+CEM	8F43	Tailgate washer motor relay
+CEM	8F44	Windshield wiper lever
+CEM	8F45	Windshield wiper lever
+CEM	8F51	Relay, headlight wash / wipe
+CEM	8F52	Relay, headlight wash / wipe
+CEM	8F61	Relay, defroster
+CEM	8F62	Relay, defroster
+CEM	8FA1	Relay, horn
+CEM	8FA2	Relay, horn
+CEM	8FA3	Relay, signal horn
+CEM	8FB1	Rain sensor (RSM)
+CEM	8FB2	Rain sensor (RSM)
+CEM	8FF0	Rain sensor button
+CEM	8FF1	Light emitting diode, Rain sensor button
+CEM	9A01	Interior lighting
+CEM	9A02	Interior lighting
+CEM	9C01	Glove compartment lighting
+CEM	9C02	Antenna / light ring
+CEM	9C03	Antenna / light ring
+CEM	9E01	Entrance lighting
+CEM	9F20	Light level sensor
+CEM	9F21	Light level sensor
+CEM	9F24	Dimmer dial
+CEM	9F25	Dimmer dial
+CEM	9F31	Dimmer
+CEM	9F32	Dimmer
+CEM	DD00	LIN bus 2	LIN bus 3	No or bad communication with light switch module (LSM)
+CEM	DD01	LIN bus 2	LIN bus 3	No or bad communication with light switch module (LSM)
+CEM	DD02	LIN bus 1	LIN bus 3	No or bad communication with light switch module (LSM)
+CEM	DD10	No or bad communication with steering lock (SCL)	No or bad communication with RRX module	No or bad communication with light switch module (LSM)
+CEM	DD11	No or bad communication with start button module (SCU)	No or bad communication with SCM	No or bad communication with extra heater module (CPM)
+CEM	DD12	No or bad communication with left xenon light unit (GDL)
+CEM	DD13	No or bad communication with right xenon light unit (GDL)
+CEM	DD20	LIN bus 9	LIN-bus 2
+CEM	DD21	LIN bus 9	LIN-bus 2
+CEM	DD22	LIN bus 9	LIN-bus 2
+CEM	DD30	No or bad communication with ACM	No or bad communication with wiper motor (WMM)
+CEM	DD31	No or bad communication with LCM	No or bad communication with rain sensor (RSM)
+CEM	DD32	No or bad communication with LCM
+CEM	DD40	No or bad communication with steering wheel module (SWM)
+CEM	DD41	No or bad communication with steering wheel module (SWM)
+CEM	DD42	No or bad communication with steering wheel module (SWM)
+CEM	DD50	No or bad communication with steering wheel module (SWM)
+CEM	DD51	No or bad communication with steering wheel module (SWM)
+CEM	DD52	No or bad communication with steering wheel module (SWM)
+CEM	DE01	No or bad communication with brake module (BCM)
+CEM	DE0B	No or bad communication with fuel additive module (ADM)
+CEM	DE11	No or bad communication with engine module (ECM)
+CEM	DE18	No or bad communication with extra heater module (CPM)
+CEM	DE23	No or bad communication with trailer module (TRM)
+CEM	DE29	No or bad communication with climate module (CCM)
+CEM	DE2E	No or bad communication with power seat module (PSM)
+CEM	DE30	No or bad communication with power steering (EPS)
+CEM	DE43	No or bad communication with driver door module (DDM)
+CEM	DE45	No or bad communication with passenger door module (PDM)
+CEM	DE49	No or bad communication with steering wheel module (SWM)
+CEM	DE51	No or bad communication with dash (DIM)
+CEM	DE52	No or bad communication with accessory module (AEM)
+CEM	DE54	No or bad communication with infotainment module (ICM)
+CEM	DE58	No or bad communication with airbag system (SRS)
+CEM	DE63	No or bad communication with parking sensor module (PAM)
+CEM	DE64	No or bad communication with phone module (PHM)
+CEM	DE6E	No or bad communication with gearbox module (TCM)
+CEM	DF01	CAN-H, low speed network
+CEM	DF03	CAN-H, low speed network
+CEM	DF04	CAN-L, low speed network
+CEM	DF05	CAN-H, low speed network
+CEM	DF06	CAN-L, low speed network
+CEM	DF07	CAN-H, low speed network	CAN-L, low speed network
+CEM	DF11	CAN-H, high speed network
+CEM	DF13	CAN-H, high speed network
+CEM	DF14	CAN-L, high speed network
+CEM	DF15	CAN-H, high speed network
+CEM	DF16	CAN-L, high speed network
+CEM	DF17	CAN-H, high speed network	CAN-L, high speed network
+CEM	E000	Module can't communicate properly
+CEM	E001	Module can't communicate properly
+DEM	0001	Temperature sensor
+DEM	0002	Pressure sensor
+DEM	0003	Battery voltage
+DEM	0005	Control valve
+DEM	0006	Feed pump
+DEM	0007	Hydraulic pressure
+DEM	0008	Control module calibration fault
+DEM	0009	Control module Analog/Digital converter
+DEM	000A	Power supply, Faulty voltage
+DEM	000B	Oil pressure
+DEM	000C	Fault in the module itself
+DEM	E000	Module can't communicate properly
+DEM	E003	Module not set up for this car (configuration)
+DIM	0001	Driving distance	Mileage	Vehicle speed signal
+DIM	0002	Brake module (ABS) warning light	Fuel level sensor
+DIM	0003	Fuel level sensor	Airbag light
+DIM	0004	Fuel level sensor
+DIM	0005	Coolant temperature sensor	Red general warning light
+DIM	0006	Vehicle speed signal	Orange general warning light
+DIM	0007	Vehicle speed signal	Global parameter
+DIM	0008	Fuel level sensor
+DIM	0009	Fuel ejector
+DIM	000A	D+ signal
+DIM	000B	Outside temperature sensor
+DIM	000C	Fault in the module itself
+DIM	000D	No or bad communication with engine module (ECM)
+DIM	000E	Fault in the module itself
+DIM	DF13	CAN bus H-signal
+DIM	DF14	CAN bus L signal
+DIM	DF15	CAN bus H signal
+DIM	DF16	CAN bus L signal
+DIM	E000	Module can't communicate properly
+DIM	E001	Module can't communicate properly
+DIM	E003	Module not set up for this car (configuration)	Software fault
+ECM	0000	Engine speed sensor
+ECM	0001	Secondary engine speed	Secondary speed
+ECM	0002	Fuel volume control valve	System relay output signal
+ECM	0003	Fuel volume control valve	Needle lift sensor
+ECM	0004	Gas pedal position sensor	Fuel volume control valve
+ECM	0005	Coolant temperature sensor
+ECM	0006	Air temperature sensor
+ECM	0008	Fuel temperature sensor
+ECM	0009	Boost / intake pressure sensor (MAP)
+ECM	000A	Outside air pressure sensor
+ECM	000B	Air mass sensor (MAF)
+ECM	000D	Reference voltage of control module
+ECM	000F	Microprocessor of control module
+ECM	0011	Injection timing control
+ECM	0012	A/C pressure sensor
+ECM	0014	A/C compressor relay
+ECM	0017	Glow plug relay
+ECM	001D	Turbo boost control valve
+ECM	001E	EGR control
+ECM	0020	Injection timing valve
+ECM	0021	Fuel cut-off valve
+ECM	0022	Brake pedal position sensor
+ECM	0023	Clutch pedal position sensor
+ECM	0024	Engine coolant heater relay 1+2
+ECM	0025	Internal fault in the module
+ECM	0028	System relay
+ECM	0029	Fuel quantity control
+ECM	002A	Power feed 15 to the control module
+ECM	002C	Fuel quantity
+ECM	002F	Fuel quantity regulator position sensor
+ECM	0030	Front oxygen sensor heater, bank 1	Temperature sensor of control module
+ECM	0031	Front oxygen sensor heater, bank 1
+ECM	0032	Radiator fan control module	Front oxygen sensor heater, bank 1
+ECM	0033	Gas pedal position sensor	Intercooler / turbo bypass valve
+ECM	0034	Intercooler / turbo bypass valve
+ECM	0035	Intercooler / turbo bypass valve
+ECM	0036	Rear oxygen sensor heater, bank 1
+ECM	0037	Rear oxygen sensor heater, bank 1
+ECM	0038	Rear oxygen sensor heater, bank 1
+ECM	0039	Turbo boost control
+ECM	003A	Alternator / charging
+ECM	003B	Central module (CEM)
+ECM	003C	Gearbox module (TCM)
+ECM	0046	Turbo boost control valve
+ECM	0047	Turbo boost control valve
+ECM	0048	Turbo boost control valve
+ECM	0053	Front oxygen sensor heater, bank 1
+ECM	0054	Rear oxygen sensor heater, bank 1
+ECM	0069	Boost / intake pressure sensor (MAP)
+ECM	0070	Outside temperature sensor
+ECM	0089	Fuel pressure control valve
+ECM	0091	Fuel pressure control valve
+ECM	0092	Fuel pressure control valve
+ECM	0097	Intake air temperature sensor
+ECM	0098	Intake air temperature sensor
+ECM	0099	Intake air temperature sensor
+ECM	0100	Air mass sensor (MAF)
+ECM	0101	Air mass sensor (MAF)
+ECM	0104	Air mass sensor (MAF)
+ECM	0105	Outside air pressure sensor	Boost / intake pressure sensor (MAP)
+ECM	0106	Boost / intake pressure sensor (MAP)
+ECM	0107	Boost / intake pressure sensor (MAP)
+ECM	0108	Boost / intake pressure sensor (MAP)
+ECM	0109	Boost / intake pressure sensor (MAP)
+ECM	010F	Air mass sensor (MAF)
+ECM	0110	Intake air temperature sensor
+ECM	0112	Intake air temperature sensor	Air mass sensor (MAF)
+ECM	0113	Intake air temperature sensor	Air mass sensor (MAF)
+ECM	0114	Air mass sensor (MAF)
+ECM	0115	Coolant temperature sensor
+ECM	0116	Coolant temperature sensor
+ECM	0117	Coolant temperature sensor
+ECM	0118	Coolant temperature sensor
+ECM	0119	Coolant temperature sensor
+ECM	0120	Throttle position sensor, channel 1	Electronic throttle, position sensor 1
+ECM	0121	Electronic throttle, position sensor 1
+ECM	0122	Gas pedal position sensor	Electronic throttle, position sensor 1
+ECM	0123	Gas pedal position sensor	Electronic throttle, position sensor 1
+ECM	0125	Oxygen sensor
+ECM	0130	Front oxygen sensor, bank 1	Front oxygen sensor
+ECM	0131	Front oxygen sensor, bank 1
+ECM	0132	Front oxygen sensor, bank 1
+ECM	0133	Front oxygen sensor, bank 1
+ECM	0134	Front oxygen sensor, bank 1
+ECM	0135	Front oxygen sensor, bank 1	Front oxygen sensor heater
+ECM	0136	Rear oxygen sensor, bank 1	Rear oxygen sensor
+ECM	0137	Rear oxygen sensor, bank 1
+ECM	0138	Rear oxygen sensor, bank 1
+ECM	0139	Rear oxygen sensor, bank 1
+ECM	0140	Rear oxygen sensor, bank 1
+ECM	0141	Rear oxygen sensor, bank 1	Rear oxygen sensor heater
+ECM	0170	Short-term fuel trim (lambda integrator)	Long-term fuel trim, bank 1
+ECM	0171	Long-term fuel trim, bank 1
+ECM	0172	Long-term fuel trim, bank 1
+ECM	0182	Fuel temperature sensor
+ECM	0183	Fuel temperature sensor
+ECM	0184	Fuel temperature sensor
+ECM	0190	Fuel pressure sensor
+ECM	0191	Fuel pressure sensor
+ECM	0192	Fuel pressure sensor
+ECM	0193	Fuel pressure sensor
+ECM	0194	Fuel pressure sensor
+ECM	0200	Injector driver circuit
+ECM	0201	Injector, cylinder 1
+ECM	0202	Injector, cylinder 2
+ECM	0203	Injector, cylinder 3
+ECM	0204	Injector, cylinder 4
+ECM	0220	Gas pedal position sensor, channel 1	Electronic throttle, position sensor 2
+ECM	0221	Electronic throttle, position sensor 2
+ECM	0222	Gas pedal position sensor	Electronic throttle, position sensor 2
+ECM	0223	Gas pedal position sensor	Electronic throttle, position sensor 2
+ECM	0225	Throttle position sensor
+ECM	0230	Fuel pump
+ECM	0231	Fuel pump
+ECM	0232	Fuel pump
+ECM	0234	Turbo boost control
+ECM	0236	Boost / intake pressure sensor (MAP)
+ECM	0237	Boost / intake pressure sensor (MAP)
+ECM	0238	Boost / intake pressure sensor (MAP)
+ECM	0261	Injector, cylinder 1
+ECM	0262	Injector, cylinder 1
+ECM	0264	Injector, cylinder 2
+ECM	0265	Injector, cylinder 2
+ECM	0267	Injector, cylinder 3
+ECM	0268	Injector, cylinder 3
+ECM	0270	Injector, cylinder 4
+ECM	0271	Injector, cylinder 4
+ECM	0299	Turbo boost control
+ECM	0300	Misfire, one or more cylinders
+ECM	0301	Misfire, cylinder 1
+ECM	0302	Misfire, cylinder 2
+ECM	0303	Misfire, cylinder 3
+ECM	0304	Misfire, cylinder 4
+ECM	0315	Engine speed sensor
+ECM	0320	Engine speed sensor
+ECM	0324	Knock sensor
+ECM	0325	Knock sensor
+ECM	0335	Engine speed sensor
+ECM	0336	Engine speed sensor
+ECM	0340	Camshaft position sensor
+ECM	0341	Camshaft position sensor
+ECM	0351	Ignition coil, cylinder 1
+ECM	0352	Ignition coil, cylinder 2
+ECM	0353	Ignition coil, cylinder 3
+ECM	0354	Ignition coil, cylinder 4
+ECM	0380	Glow plug relay
+ECM	0400	EGR control
+ECM	0403	EGR control
+ECM	0405	EGR position sensor
+ECM	0406	EGR position sensor
+ECM	0420	Catalytic converter efficiency, bank 1
+ECM	0425	Catalytic converter temperature sensor
+ECM	0426	Front temperature sensor, catalytic converter
+ECM	0427	Front temperature sensor, catalytic converter
+ECM	0428	Front temperature sensor, catalytic converter
+ECM	042B	Rear temperature sensor, catalytic converter
+ECM	042C	Rear temperature sensor, catalytic converter
+ECM	042D	Rear temperature sensor, catalytic converter
+ECM	0443	Fuel vapor purge valve
+ECM	0444	Fuel vapor purge valve
+ECM	0458	Fuel vapor purge valve
+ECM	0459	Fuel vapor purge valve
+ECM	0460	Fuel level sensor
+ECM	0480	Radiator fan
+ECM	0489	EGR control
+ECM	0490	EGR control
+ECM	0500	Vehicle speed signal
+ECM	0504	Brake pedal position sensor	Brake light switch
+ECM	0513	Immobilizer
+ECM	0530	A/C pressure switch
+ECM	0532	A/C pressure sensor
+ECM	0533	A/C pressure sensor
+ECM	0551	Power steering
+ECM	0562	Battery voltage
+ECM	0563	Battery voltage
+ECM	0571	Brake pedal position sensor	Brake light switch
+ECM	0572	Brake pedal position sensor
+ECM	0573	Brake pedal position sensor
+ECM	0575	Cruise control
+ECM	0578	Cruise control
+ECM	0579	Cruise control
+ECM	0603	Engine module (ECM)
+ECM	0604	Engine module (ECM)
+ECM	0605	Engine module (ECM)
+ECM	0606	Engine module (ECM)
+ECM	0607	Engine module (ECM)
+ECM	060A	Engine module (ECM)
+ECM	060B	Engine module (ECM)
+ECM	060C	Engine module (ECM)	Injector driver circuit
+ECM	060D	Gas pedal position sensor
+ECM	0610	Engine module (ECM)
+ECM	0617	Starter motor relay
+ECM	061A	Engine speed sensor
+ECM	061B	Engine module (ECM)
+ECM	061C	Engine module (ECM)	Engine speed sensor
+ECM	061E	No or bad communication with steering wheel module (SWM)
+ECM	0620	Alternator / charging
+ECM	0622	Alternator / charging
+ECM	0625	Alternator / charging
+ECM	0626	Alternator / charging
+ECM	062B	Injector driver circuit
+ECM	062F	Engine module (ECM)
+ECM	0641	Reference voltage A
+ECM	0642	Power supply 1	Reference voltage A
+ECM	0643	Power supply 1	Reference voltage A
+ECM	0645	A/C compressor relay
+ECM	0646	A/C compressor relay
+ECM	0647	A/C compressor relay
+ECM	0651	Reference voltage B
+ECM	0652	Power supply 2	Reference voltage B
+ECM	0653	Power supply 2	Reference voltage B
+ECM	0685	Engine module (ECM)	System relay
+ECM	0686	Engine module (ECM)	System relay
+ECM	0687	Engine module (ECM)	System relay
+ECM	0691	Radiator fan
+ECM	0692	Radiator fan
+ECM	0703	Brake pedal position sensor
+ECM	0704	Clutch pedal position sensor
+ECM	0A09	Transformer
+ECM	0A10	Transformer
+ECM	1000	Outside air pressure sensor	Engine module (ECM)
+ECM	1001	Engine module (ECM)
+ECM	100A	Engine module (ECM)
+ECM	1100	Outside temperature sensor
+ECM	110A	Outside temperature sensor
+ECM	1111	Gas pedal position sensor
+ECM	1112	Engine speed sensor	Intake air temperature sensor
+ECM	1113	Needle lift sensor
+ECM	1114	Secondary speed
+ECM	1116	Coolant temperature sensor
+ECM	1117	Coolant temperature sensor
+ECM	1121	Engine temperature sensor
+ECM	1122	Intake air temperature sensor
+ECM	1123	Fuel temperature sensor
+ECM	1124	Outside air pressure sensor
+ECM	1127	Oxygen sensor
+ECM	112C	Outside air pressure sensor
+ECM	112D	Outside air pressure sensor
+ECM	1130	Outside air pressure sensor	Front oxygen sensor, bank 1
+ECM	1131	Front oxygen sensor, bank 1	Air mass sensor (MAF)
+ECM	1132	Front oxygen sensor, bank 1	Speed signal
+ECM	1133	Battery voltage
+ECM	1134	Engine module (ECM)
+ECM	1137	Rear oxygen sensor, bank 1
+ECM	1138	Rear oxygen sensor, bank 1
+ECM	113B	Outside air pressure sensor
+ECM	113C	Outside air pressure sensor
+ECM	113D	Outside air pressure sensor
+ECM	1142	Brake pedal switch
+ECM	1144	Cruise control switch
+ECM	1200	Injector driver circuit	Intake air temperature sensor
+ECM	1201	Injector driver circuit
+ECM	1202	Injector driver circuit
+ECM	1203	Injector driver circuit
+ECM	1204	Injector driver circuit
+ECM	120A	Intake air temperature sensor
+ECM	120C	Air mass sensor (MAF)
+ECM	120D	Intake air temperature sensor
+ECM	120E	Fuel pressure sensor
+ECM	120F	Fuel pressure control valve
+ECM	1210	Air mass sensor (MAF)
+ECM	1213	Injector driver circuit
+ECM	121B	Air mass sensor (MAF)
+ECM	121C	Air mass sensor (MAF)
+ECM	121D	Air mass sensor (MAF)
+ECM	1220	Electronic throttle
+ECM	1221	Electronic throttle signal
+ECM	1223	Electronic throttle, communication
+ECM	1224	Electronic throttle, servo 1
+ECM	1225	Gas pedal position sensor, channel 2
+ECM	1228	Electronic throttle, servo 2
+ECM	122C	Air mass sensor (MAF)
+ECM	122D	Air mass sensor (MAF)
+ECM	1230	Air mass sensor (MAF)
+ECM	123B	Air mass sensor (MAF)
+ECM	1246	Alternator / charging
+ECM	125C	Boost / intake pressure sensor (MAP)
+ECM	125D	Boost / intake pressure sensor (MAP)
+ECM	1260	Boost / intake pressure sensor (MAP)	Immobilizer
+ECM	126B	Boost / intake pressure sensor (MAP)
+ECM	126C	Boost / intake pressure sensor (MAP)
+ECM	126D	Boost / intake pressure sensor (MAP)
+ECM	1300	Air mass sensor (MAF)
+ECM	130A	Intake air leakage	Air mass sensor (MAF)
+ECM	130C	Air mass sensor (MAF)
+ECM	1310	Air mass sensor (MAF)
+ECM	131C	Intake air temperature sensor
+ECM	131D	Intake air temperature sensor
+ECM	1320	Intake air temperature sensor	Air mass sensor (MAF)
+ECM	132C	Intake air temperature sensor
+ECM	132D	Intake air temperature sensor
+ECM	1335	EGR control
+ECM	135F	Air mass sensor (MAF)
+ECM	136F	Air mass sensor (MAF)
+ECM	13AD	Air temperature sensor
+ECM	1400	Boost / intake pressure sensor (MAP)
+ECM	1408	EGR control
+ECM	1409	EGR control
+ECM	140A	Boost / intake pressure sensor (MAP)
+ECM	140B	Outside temperature sensor
+ECM	140C	Outside temperature sensor
+ECM	140D	Outside temperature sensor
+ECM	1410	Alternator / charging	Outside temperature sensor
+ECM	1412	EGR control
+ECM	141A	EGR position sensor
+ECM	141B	Outside temperature sensor
+ECM	141E	Temperature sensor, catalytic converter
+ECM	1420	Alternator / charging
+ECM	1430	Alternator / charging
+ECM	1440	Alternator / charging
+ECM	1460	A/C compressor relay
+ECM	1461	A/C pressure sensor
+ECM	1462	A/C pressure sensor
+ECM	1464	A/C pressure sensor
+ECM	1500	Alternator / charging
+ECM	1507	Turbo boost control
+ECM	150A	Air mass sensor (MAF)
+ECM	1515	Brake vacuum sensor
+ECM	1517	Turbo boost control
+ECM	1549	Throttle system
+ECM	1551	Injector driver circuit
+ECM	1552	Injector driver circuit
+ECM	1553	Injector driver circuit
+ECM	1554	Injector driver circuit
+ECM	1563	Engine switch-off
+ECM	1572	Brake light switch/pedal position sensor
+ECM	1600	Boost / intake pressure sensor (MAP)
+ECM	1609	Module can't communicate properly
+ECM	160A	Electronic throttle
+ECM	1610	Immobilizer
+ECM	1631	Engine module (ECM)
+ECM	1632	Alternator / charging
+ECM	1639	Engine module (ECM)
+ECM	1656	Module can't communicate properly
+ECM	1667	Injector driver circuit
+ECM	1696	Engine module (ECM)
+ECM	1703	Brake pedal position sensor
+ECM	1705	Gear position sensor
+ECM	1709	Clutch pedal position sensor
+ECM	170F	Outside air pressure sensor / boost / intake pressure sensor (MAP) range check
+ECM	1794	Battery voltage
+ECM	1801	Coolant temperature sensor
+ECM	1802	Intake air temperature sensor
+ECM	1803	Outside air pressure sensor
+ECM	1804	Boost / intake pressure sensor (MAP)
+ECM	1805	Fuel temperature sensor
+ECM	1806	Air mass sensor (MAF)
+ECM	1807	Engine speed sensor
+ECM	1808	Camshaft position sensor / engine speed sensor
+ECM	1809	Fuel pressure sensor
+ECM	180A	Gas pedal position sensor 1
+ECM	180B	Gas pedal position sensor 2
+ECM	180C	EGR position sensor
+ECM	180F	Power supply sensor 1
+ECM	1810	Power supply sensor 2
+ECM	1811	Vehicle speed signal
+ECM	1813	System relay
+ECM	1814	EGR valve
+ECM	1815	Turbo boost control valve
+ECM	1816	Glow plug relay
+ECM	1817	Radiator fan relay, half speed
+ECM	1818	Radiator fan relay, full speed
+ECM	181A	A/C pressure sensor
+ECM	181C	Glow plug light
+ECM	181D	Check-engine light (MIL)
+ECM	181E	Coolant temperature warning light
+ECM	1822	Fuel pressure control valve
+ECM	1826	Glow plug relay, position
+ECM	1828	Brake pedal switch
+ECM	1829	Clutch pedal switch
+ECM	182A	Battery voltage
+ECM	182B	Power supply +15
+ECM	182C	Cruise control
+ECM	182E	Injector, cylinder 1
+ECM	182F	Injector, cylinder 4
+ECM	1830	Injector, cylinder 3
+ECM	1831	Injector, cylinder 2
+ECM	1834	Relay, engine coolant heater 1
+ECM	1836	Relay, engine coolant heater 2
+ECM	1837	Fuel consumption signal
+ECM	183A	Injector driver circuit
+ECM	183E	Immobilizer, communication
+ECM	183F	Engine module (ECM)
+ECM	1880	Engine module (ECM)
+ECM	1881	Fuel pressure control valve
+ECM	1882	Fuel pressure
+ECM	1885	Engine module (ECM)
+ECM	1886	Engine module (ECM)
+ECM	1888	Engine module (ECM)
+ECM	1889	Stop shutter
+ECM	1934	Vehicle speed signal
+ECM	1935	Brake light switch
+ECM	193A	Engine module (ECM)
+ECM	2000	Coolant temperature sensor
+ECM	2002	Diesel particle filter
+ECM	2008	Throttle system
+ECM	200A	Coolant temperature sensor
+ECM	200B	Injector, cylinder 1
+ECM	200C	Injector, cylinder 1
+ECM	200D	Injector, cylinder 1
+ECM	200F	Coolant temperature sensor
+ECM	201A	Thermostat
+ECM	201B	Injector, cylinder 2
+ECM	201C	Injector, cylinder 2
+ECM	201D	Injector, cylinder 2
+ECM	202B	Injector, cylinder 3
+ECM	202C	Injector, cylinder 3
+ECM	202D	Injector, cylinder 3
+ECM	203B	Injector, cylinder 4
+ECM	203C	Injector, cylinder 4
+ECM	203D	Injector, cylinder 4
+ECM	204B	Injector, cylinder 5
+ECM	204C	Injector, cylinder 5
+ECM	204D	Injector, cylinder 5
+ECM	2080	Front temperature sensor, catalytic converter
+ECM	2084	Rear temperature sensor, catalytic converter
+ECM	2100	Fuel pressure sensor	Front oxygen sensor	Throttle motor
+ECM	2101	Throttle motor
+ECM	2107	Electronic throttle
+ECM	2108	Electronic throttle
+ECM	210A	Front oxygen sensor
+ECM	210C	Long-term fuel trim, bank 1
+ECM	210D	Long-term fuel trim, bank 1
+ECM	210E	Front oxygen sensor
+ECM	210F	Front oxygen sensor
+ECM	2110	Electronic throttle	Front oxygen sensor
+ECM	2111	Electronic throttle
+ECM	2112	Electronic throttle
+ECM	2119	Electronic throttle
+ECM	211A	Fuel pressure
+ECM	211C	Long-term fuel trim, bank 2
+ECM	211D	Long-term fuel trim, bank 2
+ECM	2120	Gas pedal position sensor, circuit 1	Front oxygen sensor	Fuel pump control module
+ECM	2121	Gas pedal position sensor, circuit 1
+ECM	2122	Gas pedal position sensor, circuit 1
+ECM	2123	Gas pedal position sensor, circuit 1
+ECM	2124	Gas pedal position sensor, circuit 1
+ECM	2125	Gas pedal position sensor, circuit 2
+ECM	2126	Gas pedal position sensor, circuit 2
+ECM	2127	Gas pedal position sensor, circuit 2
+ECM	2128	Gas pedal position sensor, circuit 2
+ECM	2129	Gas pedal position sensor, circuit 2
+ECM	212C	Long-term fuel trim, bank 1
+ECM	212D	Long-term fuel trim, bank 1
+ECM	2130	Fuel temperature sensor
+ECM	2135	Gas pedal position sensor, circuit 2
+ECM	2138	Gas pedal position sensor, circuit 2
+ECM	213C	Long-term fuel trim, bank 2
+ECM	213D	Long-term fuel trim, bank 2
+ECM	2141	Control valve inlet
+ECM	2142	Control valve inlet
+ECM	216C	Long-term fuel trim, bank 1
+ECM	216D	Long-term fuel trim, bank 1
+ECM	2176	Electronic throttle motor
+ECM	217C	Long-term fuel trim, bank 2
+ECM	217D	Long-term fuel trim, bank 2
+ECM	21AC	Long-term fuel trim load, bank1
+ECM	21AD	Long-term fuel trim load, bank1
+ECM	21CC	Long-term fuel trim, idling, bank 1
+ECM	21CD	Long-term fuel trim, idling, bank 1
+ECM	21E0	Long-term fuel trim, bank 1
+ECM	21EB	Long-term fuel trim, bank 1
+ECM	21EC	Long-term fuel trim, bank 1
+ECM	21ED	Long-term fuel trim, bank 1
+ECM	21F0	Long-term fuel trim, bank 2
+ECM	21FB	Long-term fuel trim, bank 2
+ECM	21FC	Long-term fuel trim, bank 2
+ECM	21FD	Long-term fuel trim, bank 2
+ECM	2200	Rear oxygen sensor
+ECM	220A	Rear oxygen sensor
+ECM	220B	Rear oxygen sensor
+ECM	220F	Rear oxygen sensor
+ECM	2210	Rear oxygen sensor
+ECM	2211	Check-engine light (MIL)
+ECM	2212	Glow plug light
+ECM	2213	System relay
+ECM	2214	Glow plug relay control
+ECM	221B	Rear oxygen sensor aging, bank 1
+ECM	221C	Rear oxygen sensor aging, bank 1
+ECM	221D	Rear oxygen sensor aging, bank 1
+ECM	2220	Rear oxygen sensor, bank 1
+ECM	2221	Injection timing valve
+ECM	2222	EGR control
+ECM	2223	A/C compressor relay
+ECM	2224	Auxiliary heater relay
+ECM	2228	Outside air pressure sensor
+ECM	2229	Outside air pressure sensor
+ECM	222B	Rear oxygen sensor, bank 1
+ECM	222C	Rear oxygen sensor, bank 1
+ECM	222D	Rear oxygen sensor, bank 1
+ECM	223B	Rear oxygen sensor, bank 1
+ECM	223C	Rear oxygen sensor, bank 1
+ECM	223D	Rear oxygen sensor, bank 1
+ECM	2240	Rear oxygen sensor
+ECM	2262	Turbo boost control valve
+ECM	2263	Turbo boost control
+ECM	2297	Front oxygen sensor, bank 1
+ECM	2299	Gas pedal position sensor/brake light switch	Brake pedal position sensor/gas pedal position sensor
+ECM	2300	Ignition coil, cylinder 1	Injector, cylinder 1	Rear oxygen sensor heater, bank 2
+ECM	2301	Ignition coil, cylinder 1
+ECM	2303	Ignition coil, cylinder 2
+ECM	2304	Ignition coil, cylinder 2
+ECM	230A	Fuel system
+ECM	2310	Injector, cylinder 1
+ECM	2311	Injector, cylinder 1
+ECM	2312	Injector, cylinder 2
+ECM	2313	Injector, cylinder 3
+ECM	2314	Injector, cylinder 4
+ECM	2315	Injector, cylinder 5
+ECM	231B	Rear oxygen sensor aging, bank 2
+ECM	231C	Rear oxygen sensor aging, bank 2
+ECM	231D	Rear oxygen sensor aging, bank 2
+ECM	2320	Injector, cylinder 2	Rear oxygen sensor, bank 2
+ECM	232B	Rear oxygen sensor, bank 2
+ECM	232C	Rear oxygen sensor, bank 2
+ECM	232D	Rear oxygen sensor, bank 2
+ECM	2330	Injector, cylinder 3	Injector, cylinder 4
+ECM	233B	Rear oxygen sensor, bank 2
+ECM	233C	Rear oxygen sensor, bank 2
+ECM	233D	Rear oxygen sensor, bank 2
+ECM	2340	Injector, cylinder 4	Injector, cylinder 5
+ECM	2350	Injector, cylinder 5
+ECM	2360	Injector, cylinder 6
+ECM	23A0	Injector, cylinder 1
+ECM	23B0	Injector, cylinder 2
+ECM	23C0	Injector, cylinder 3
+ECM	23D0	Injector, cylinder 4
+ECM	2400	Front oxygen sensor heater, bank 1	Fuel pump relay
+ECM	240B	Front oxygen sensor heater, bank 1
+ECM	240C	Front oxygen sensor heater, bank 1
+ECM	240D	Front oxygen sensor heater, bank 1
+ECM	2410	Fuel system
+ECM	242D	Front oxygen sensor, bank 1
+ECM	242F	Diesel particle filter
+ECM	2430	Fuel system
+ECM	243B	Front oxygen sensor, bank 1
+ECM	2440	Fuel system
+ECM	244B	Front oxygen sensor heater, bank 1
+ECM	244C	Front oxygen sensor heater, bank 1
+ECM	244D	Front oxygen sensor heater, bank 1
+ECM	2450	Front oxygen sensor, bank 1
+ECM	2452	Diesel particle filter pressure sensor
+ECM	2453	Pressure sensor, diesel particle filter
+ECM	2454	Pressure sensor, diesel particle filter
+ECM	2455	Pressure sensor, diesel particle filter
+ECM	2456	Pressure sensor, diesel particle filter
+ECM	245B	Front oxygen sensor, bank 1
+ECM	245C	Front oxygen sensor, bank 1
+ECM	245D	Front oxygen sensor, bank 1
+ECM	246B	Front oxygen sensor, bank 1
+ECM	2470	Front oxygen sensor, bank 1
+ECM	247B	Front oxygen sensor, bank 1
+ECM	247C	Front oxygen sensor, bank 1
+ECM	248C	Front oxygen sensor, bank 1
+ECM	248D	Front oxygen sensor, bank 1
+ECM	249B	Front oxygen sensor, bank 1
+ECM	24A0	Engine module (ECM)	Front oxygen sensor (switching type)
+ECM	24AB	Front oxygen sensor, bank 1
+ECM	24B0	Engine module (ECM)	Front oxygen sensor, bank 1
+ECM	24BB	Front oxygen sensor, bank 1
+ECM	24BC	Front oxygen sensor, bank 1
+ECM	24BD	Front oxygen sensor, bank 1
+ECM	24C0	Front oxygen sensor, bank 1
+ECM	24CB	Front oxygen sensor, bank 1
+ECM	24CC	Front oxygen sensor, bank 1
+ECM	24CD	Front oxygen sensor, bank 1
+ECM	24D0	Front oxygen sensor, bank 1
+ECM	2500	Front oxygen sensor heater, bank 2	Fuel pressure sensor
+ECM	2501	Fuel pressure too high
+ECM	2502	Alternator / charging	Fuel pressure too high
+ECM	2503	Alternator / charging	Fuel pressure too low
+ECM	2504	Alternator / charging	Fuel pressure too high
+ECM	2505	Fuel pressure too low
+ECM	2509	Fuel pressure too low
+ECM	250A	Long-term fuel trim
+ECM	250B	Front oxygen sensor heater, bank 2
+ECM	250C	Front oxygen sensor heater, bank 2
+ECM	250D	Front oxygen sensor heater, bank 2
+ECM	2510	Fuel pressure sensor
+ECM	2520	Fuel pressure
+ECM	252D	Front oxygen sensor, bank 2
+ECM	253B	Front oxygen sensor, bank 2
+ECM	2540	Fuel pressure
+ECM	254B	Front oxygen sensor heater, bank 2
+ECM	254C	Front oxygen sensor heater, bank 2
+ECM	254D	Front oxygen sensor heater, bank 2
+ECM	2550	Front oxygen sensor, bank 2	Fuel pressure too low
+ECM	255B	Front oxygen sensor, bank 2
+ECM	255C	Front oxygen sensor, bank 2
+ECM	255D	Front oxygen sensor, bank 2
+ECM	2560	Fuel pressure too high
+ECM	2564	Position sensor turbo
+ECM	2565	Position sensor turbo
+ECM	2566	Position sensor turbo
+ECM	256B	Front oxygen sensor, bank 2
+ECM	2570	Front oxygen sensor, bank 2
+ECM	257B	Front oxygen sensor, bank 2
+ECM	257C	Front oxygen sensor, bank 2
+ECM	2584	Fuel additive module (ADM)
+ECM	2585	Fuel additive module (ADM)
+ECM	258C	Front oxygen sensor, bank 2
+ECM	258D	Front oxygen sensor, bank 2
+ECM	259B	Front oxygen sensor, bank 2
+ECM	25AB	Front oxygen sensor, bank 2
+ECM	25B0	Front oxygen sensor, bank 2
+ECM	25BB	Front oxygen sensor, bank 2
+ECM	25BC	Front oxygen sensor, bank 2
+ECM	25BD	Front oxygen sensor, bank 2
+ECM	25C0	Front oxygen sensor, bank 2
+ECM	2600	Fuel pressure sensor
+ECM	260A	Fuel pressure sensor	Long-term fuel trim
+ECM	2610	Fuel pump control module
+ECM	261A	Fuel pressure system	Long-term fuel trim
+ECM	262A	Long-term fuel trim
+ECM	263A	Long-term fuel trim
+ECM	2682	Intercooler / turbo bypass valve
+ECM	2683	Intercooler / turbo bypass valve
+ECM	268A	Long-term fuel trim
+ECM	26F0	Fuel system
+ECM	2700	Fuel pressure sensor	Fuel system
+ECM	270A	Long-term fuel trim, bank 2
+ECM	270B	Coolant temperature sensor
+ECM	271A	Long-term fuel trim, bank 2
+ECM	2720	Coolant temperature sensor
+ECM	272A	Long-term fuel trim, bank 2
+ECM	272D	Coolant temperature sensor
+ECM	273C	Coolant temperature sensor
+ECM	273D	Coolant temperature sensor
+ECM	2740	Coolant temperature sensor
+ECM	274D	Coolant temperature sensor
+ECM	278A	Long-term fuel trim, bank 2
+ECM	2800	Front oxygen sensor, bank 1	Fuel level	Fuel pressure control valve
+ECM	280A	Front oxygen sensor
+ECM	280B	Fuel pressure sensor
+ECM	280C	Fuel pressure sensor	Front oxygen sensor (switching type)
+ECM	280D	Fuel pressure sensor
+ECM	2810	Front oxygen sensor heater, bank 1	Fuel level too low
+ECM	2820	Front oxygen sensor heater, bank 1	Oxygen sensor heater, bank 1	Fuel level too low
+ECM	2830	Front oxygen sensor, bank 1	Fuel level too low
+ECM	2840	Front oxygen sensor, bank 1
+ECM	2850	Front oxygen sensor, bank 1
+ECM	2860	Front oxygen sensor, bank 1
+ECM	2870	Front oxygen sensor, bank 1
+ECM	288A	Front oxygen sensor, bank 1
+ECM	289A	Front oxygen sensor, bank 1
+ECM	28AA	Front oxygen sensor, bank 1
+ECM	28C0	Front oxygen sensor, bank 1
+ECM	2900	Fuel pressure control valve
+ECM	290A	Front oxygen sensor, bank 2
+ECM	290B	Fuel pressure
+ECM	290C	Fuel pressure
+ECM	290D	Fuel pressure
+ECM	2910	Front oxygen sensor heater, bank 2
+ECM	291B	Fuel pump control module
+ECM	291C	Fuel pump control module
+ECM	291D	Fuel pump control module
+ECM	2920	Oxygen sensor heater, bank 2
+ECM	2A00	Center oxygen sensor	Pressure sensor diesel particle filter
+ECM	2A0A	Center oxygen sensor	Rear oxygen sensor, bank 1
+ECM	2A0C	Fuel temperature sensor
+ECM	2A0D	Fuel temperature sensor
+ECM	2A10	Center oxygen sensor	Temperature sensor, diesel particle filter
+ECM	2A1A	Rear oxygen sensor, bank 1, aging
+ECM	2A20	Diesel particle filter	Rear oxygen sensor heater, bank 1
+ECM	2A2A	Rear oxygen sensor heater, bank 1
+ECM	2A30	Diesel particle filter, Blocked
+ECM	2A40	Diesel particle filter, Overloaded
+ECM	2A50	Diesel particle filter, Defective signal
+ECM	2B00	Fuel temperature sensor	Thermostat
+ECM	2B0A	Fuel temperature sensor	Rear oxygen sensor, bank 2
+ECM	2B1A	Rear oxygen sensor aging, bank 2
+ECM	2B20	Oxygen sensor heater, bank 2
+ECM	2B2A	Rear oxygen sensor heater, bank 2
+ECM	2C00	Fuel temperature sensor
+ECM	2C0B	Injector, cylinder 1
+ECM	2C0C	Injector, cylinder 1
+ECM	2C0D	Injector, cylinder 1
+ECM	2C1B	Injector, cylinder 2
+ECM	2C1C	Injector, cylinder 2
+ECM	2C1D	Injector, cylinder 2
+ECM	2C2B	Injector, cylinder 3
+ECM	2C2C	Injector, cylinder 3
+ECM	2C2D	Injector, cylinder 3
+ECM	2C3B	Injector, cylinder 4
+ECM	2C3C	Injector, cylinder 4
+ECM	2C3D	Injector, cylinder 4
+ECM	2C4B	Injector, cylinder 5
+ECM	2C4C	Injector, cylinder 5
+ECM	2C4D	Injector, cylinder 5
+ECM	2C5B	Injector, cylinder 6
+ECM	2C5C	Injector, cylinder 6
+ECM	2C5D	Injector, cylinder 6
+ECM	2E00	Fuel pressure control valve
+ECM	2E10	Fuel pressure control valve
+ECM	2E20	Fuel pressure control valve
+ECM	2E30	Fuel pressure control valve
+ECM	3000	Camshaft position sensor	Engine module (ECM) internal fault
+ECM	300A	Camshaft position sensor, intake
+ECM	3010	Camshaft position sensor, exhaust	Engine module (ECM) internal fault
+ECM	301A	Camshaft position sensor, exhaust
+ECM	3020	Camshaft position sensor	Engine module (ECM) internal fault
+ECM	303C	Front knock sensor
+ECM	303D	Front knock sensor
+ECM	304C	Rear knock sensor
+ECM	304D	Rear knock sensor
+ECM	3050	Knock control
+ECM	305C	Knock control
+ECM	305D	Knock control
+ECM	3060	Knock control
+ECM	3100	Engine speed sensor	Misfire, one or more cylinders
+ECM	310A	Engine speed sensor
+ECM	310C	Misfire, one or more cylinders
+ECM	310D	Misfire, one or more cylinders
+ECM	3110	Engine speed sensor	Misfire, cylinder 1
+ECM	311C	Misfire, cylinder 1
+ECM	311D	Misfire, cylinder 1
+ECM	3120	Misfire, cylinder 2
+ECM	312C	Misfire, cylinder 2
+ECM	312D	Misfire, cylinder 2
+ECM	3130	Misfire, cylinder 3
+ECM	313C	Misfire, cylinder 3
+ECM	313D	Misfire, cylinder 3
+ECM	3140	Misfire, cylinder 4
+ECM	314C	Misfire, cylinder 4
+ECM	314D	Misfire, cylinder 4
+ECM	3150	Misfire, cylinder 5
+ECM	315C	Misfire, cylinder 5
+ECM	315D	Misfire, cylinder 5
+ECM	3200	Ignition coil
+ECM	3210	Misfire, cylinder 1
+ECM	321C	Misfire, cylinder 1
+ECM	321D	Misfire, cylinder 1
+ECM	3220	Misfire, cylinder 2
+ECM	322C	Misfire, cylinder 2
+ECM	322D	Misfire, cylinder 2
+ECM	3230	Misfire, cylinder 3
+ECM	323C	Misfire, cylinder 3
+ECM	323D	Misfire, cylinder 3
+ECM	3240	Misfire, cylinder 4
+ECM	324C	Misfire, cylinder 4
+ECM	324D	Misfire, cylinder 4
+ECM	3250	Misfire, cylinder 5
+ECM	325C	Misfire, cylinder 5
+ECM	325D	Misfire, cylinder 5
+ECM	3260	Misfire, cylinder 6
+ECM	326C	Misfire, cylinder 6
+ECM	326D	Misfire, cylinder 6
+ECM	3300	Engine speed sensor	Ignition coil, cylinder 1
+ECM	330B	Engine speed sensor
+ECM	3310	Ignition coil, cylinder 2
+ECM	3311	Injection timing
+ECM	3320	Ignition coil, cylinder 3
+ECM	3330	Ignition coil, cylinder 4
+ECM	3340	Ignition coil, cylinder 5
+ECM	3350	Ignition coil, cylinder 6
+ECM	3400	Camshaft position sensor, intake	Knock sensor
+ECM	340A	Knock sensor
+ECM	340B	Camshaft position sensor, intake
+ECM	340C	Camshaft position sensor, intake
+ECM	340D	Camshaft position sensor, intake
+ECM	3410	Camshaft position sensor, exhaust	Knock sensor front	Rear knock sensor
+ECM	341A	Knock sensor, rear
+ECM	341B	Camshaft position sensor, exhaust
+ECM	341C	Camshaft position sensor, exhaust
+ECM	341D	Camshaft position sensor, exhaust
+ECM	3420	Knock sensor rear
+ECM	342B	Camshaft position sensor
+ECM	3450	Knock sensor, test pulse
+ECM	3460	Knock sensor, test pulse
+ECM	34E0	Knock sensor, offset
+ECM	34F0	Knock sensor, test pulse
+ECM	3502	Misfire, one or more cylinders
+ECM	3503	Misfire, one or more cylinders	Misfire that can damage the catalytic converter
+ECM	350B	Ignition coil, cylinder 1
+ECM	350C	Ignition coil, cylinder 1
+ECM	350D	Ignition coil, cylinder 1
+ECM	3512	Misfire that raises emissions
+ECM	3513	Misfire, cylinder 1	Misfire that can damage the catalytic converter
+ECM	351B	Ignition coil, cylinder 2
+ECM	351C	Ignition coil, cylinder 2
+ECM	351D	Ignition coil, cylinder 2
+ECM	3522	Misfire that raises emissions
+ECM	3523	Misfire, cylinder 2	Misfire that can damage the catalytic converter
+ECM	352B	Ignition coil, cylinder 3
+ECM	352C	Ignition coil, cylinder 3
+ECM	352D	Ignition coil, cylinder 3
+ECM	3532	Misfire that raises emissions
+ECM	3533	Misfire, cylinder 3	Misfire that can damage the catalytic converter
+ECM	353B	Ignition coil, cylinder 4
+ECM	353C	Ignition coil, cylinder 4
+ECM	353D	Ignition coil, cylinder 4
+ECM	3542	Misfire that raises emissions
+ECM	3543	Misfire, cylinder 4	Misfire that can damage the catalytic converter
+ECM	354B	Ignition coil, cylinder 5
+ECM	354C	Ignition coil, cylinder 5
+ECM	354D	Ignition coil, cylinder 5
+ECM	3552	Misfire that raises emissions
+ECM	3553	Misfire, cylinder 5	Misfire that can damage the catalytic converter
+ECM	3562	Misfire that raises emissions
+ECM	3563	Misfire, cylinder 6
+ECM	3600	Engine shut down
+ECM	360B	Ignition coil, cylinder 1
+ECM	360C	Ignition coil, cylinder 1
+ECM	360D	Ignition coil, cylinder 1
+ECM	361B	Ignition coil, cylinder 2
+ECM	361C	Ignition coil, cylinder 2
+ECM	361D	Ignition coil, cylinder 2
+ECM	362B	Ignition coil, cylinder 3
+ECM	362C	Ignition coil, cylinder 3
+ECM	362D	Ignition coil, cylinder 3
+ECM	363B	Ignition coil, cylinder 4
+ECM	363C	Ignition coil, cylinder 4
+ECM	363D	Ignition coil, cylinder 4
+ECM	364B	Ignition coil, cylinder 5
+ECM	364C	Ignition coil, cylinder 5
+ECM	364D	Ignition coil, cylinder 5
+ECM	365B	Ignition coil, cylinder 6
+ECM	365C	Ignition coil, cylinder 6
+ECM	365D	Ignition coil, cylinder 6
+ECM	4000	Fuel vapor purge valve
+ECM	4007	Fuel vapor system (EVAP)
+ECM	4008	Fuel vapor purge valve, leakage
+ECM	400A	Fuel vapor purge valve
+ECM	400C	Fuel tank vapor system, leakage	Catalytic converter efficiency, bank 1
+ECM	4010	Charcoal canister shut-off valve	Fuel tank leak tester, pump
+ECM	4019	Charcoal canister shut-off valve
+ECM	401C	Catalytic converter efficiency, bank 2
+ECM	4020	Fuel tank pressure sensor
+ECM	4024	Fuel tank leak tester, pump
+ECM	402A	Fuel tank pressure sensor
+ECM	4030	Fuel tank leak tester, heating
+ECM	4038	Gas cap missing, large leak
+ECM	4047	Fuel vapor purge valve / charcoal canister shut-off valve
+ECM	404C	Fuel tank vapor system, major leak
+ECM	4050	Fuel level sensor
+ECM	405A	Fuel level sensor
+ECM	405C	Fuel level sensor
+ECM	406C	Fuel tank vapor system, minor leak
+ECM	4201	Catalytic converter efficiency
+ECM	420C	Fuel vapor purge valve, open
+ECM	420D	Fuel vapor purge valve, closed
+ECM	421B	Fuel vapor purge valve
+ECM	421C	Fuel vapor purge valve
+ECM	421D	Fuel vapor purge valve
+ECM	4308	Fuel tank vapor system, leakage
+ECM	430C	Fuel tank vapor system, leakage
+ECM	430D	Fuel tank leak tester
+ECM	4310	Fuel tank leak tester, pump
+ECM	431A	Fuel tank leak tester, pump
+ECM	431B	Fuel tank leak tester, heating
+ECM	431C	Fuel tank leak tester, heating
+ECM	431D	Fuel tank leak tester, heating
+ECM	4320	Fuel tank leak tester, valve
+ECM	432A	Fuel tank leak tester, valve
+ECM	432B	Fuel tank leak tester, valve
+ECM	432C	Fuel tank leak tester, heating
+ECM	432D	Fuel tank leak tester, heating
+ECM	4338	Gas cap missing
+ECM	433B	Fuel tank leak tester, pump
+ECM	433C	Fuel tank leak tester, pump
+ECM	433D	Fuel tank leak tester, pump
+ECM	4340	Fuel door, lock
+ECM	434C	Fuel tank vapor system, leakage
+ECM	4350	Fuel tank leak tester, heating
+ECM	4360	Fuel tank leak tester
+ECM	436B	Fuel tank leak tester
+ECM	436C	Fuel tank leak tester
+ECM	436D	Fuel tank leak tester
+ECM	4380	Gas cap missing
+ECM	439C	Fuel tank vapor system, leakage
+ECM	4400	EGR valve	Fuel level sensor	Gas system
+ECM	4405	EGR control
+ECM	440A	Long-term fuel trim
+ECM	440B	Fuel level sensor
+ECM	440C	Fuel level sensor
+ECM	440D	Fuel level sensor
+ECM	4411	Fuel cut-off valve
+ECM	4412	Fuel quantity regulation
+ECM	4413	Position sensor
+ECM	441D	EGR control
+ECM	4420	EGR position sensor
+ECM	4421	Engine module (ECM)
+ECM	4422	Engine module (ECM)
+ECM	4423	Engine module (ECM)
+ECM	4433	Immobilizer, communication
+ECM	4438	EGR control
+ECM	444D	EGR control
+ECM	445D	EGR control
+ECM	4460	EGR control
+ECM	4477	EGR control
+ECM	4487	EGR control
+ECM	4490	EGR valve
+ECM	44A0	EGR valve
+ECM	44B0	EGR valve
+ECM	4801	Catalytic converter efficiency, bank 1
+ECM	4901	Catalytic converter efficiency, bank 2
+ECM	4A30	Starter relay
+ECM	5000	A/C pressure sensor	Engine speed sensor
+ECM	500A	A/C pressure sensor
+ECM	500B	Engine speed sensor
+ECM	500C	Engine speed sensor
+ECM	500D	Engine speed sensor
+ECM	5100	Check-engine light (MIL), gearbox module (TCM)	Vehicle speed signal
+ECM	510D	Vehicle speed signal
+ECM	510F	Vehicle speed signal
+ECM	5110	Check-engine light (MIL), central module (CEM)
+ECM	511D	Vehicle speed signal
+ECM	512B	Check-engine light (MIL)
+ECM	512D	Vehicle speed signal
+ECM	5130	Check-engine light (MIL), gearbox module (TCM)
+ECM	513B	Check-engine light (MIL), gearbox module (TCM)
+ECM	5200	Engine speed sensor	Starter motor signal	A/C pressure sensor
+ECM	520B	A/C pressure sensor
+ECM	520C	A/C pressure sensor
+ECM	520D	A/C pressure sensor
+ECM	5300	Vehicle speed signal
+ECM	530B	Communication, gearbox module (TCM)	Vehicle speed signal
+ECM	530C	Speed signal too high
+ECM	530D	DTC in another control module	Speed signal too low
+ECM	5310	No or bad communication with gearbox module (TCM)
+ECM	531D	Fault in the module itself
+ECM	532D	Check-engine light (MIL) requested by throttle unit
+ECM	5340	No or bad communication with central module (CEM)
+ECM	5400	Oil quality sensor
+ECM	540A	Oil quality sensor
+ECM	540B	Oil grade, level and temperature sensor
+ECM	540C	Oil grade, level and temperature sensor
+ECM	540D	Oil grade, level and temperature sensor
+ECM	5500	Oil level
+ECM	550D	Oil level
+ECM	5600	Oil level sensor
+ECM	5630	Oil level
+ECM	5700	Gear position sensor
+ECM	5800	Module not set up for this car (configuration)
+ECM	580F	Engine module (ECM)
+ECM	5840	Engine module (ECM)
+ECM	5850	Module not set up for this car (configuration)
+ECM	586F	Module not set up for this car (configuration)
+ECM	6000	A/C compressor relay
+ECM	600B	Turbo boost control valve
+ECM	600C	Turbo boost control valve
+ECM	600D	Turbo boost control valve
+ECM	601C	Turbo boost control
+ECM	602D	Turbo boost control
+ECM	603C	Turbo boost control
+ECM	603D	Turbo boost control
+ECM	6100	Radiator fan
+ECM	6110	Camshaft timing, intake	Radiator fan
+ECM	611B	Camshaft timing, intake
+ECM	6120	Radiator fan
+ECM	612B	Camshaft timing valve, intake
+ECM	612C	Camshaft timing valve, intake
+ECM	612D	Camshaft timing valve, intake
+ECM	6140	Camshaft timing, exhaust
+ECM	614B	Camshaft timing, exhaust
+ECM	616B	Camshaft timing valve, exhaust	Camshaft timing valve, intake
+ECM	616C	Camshaft timing valve, exhaust	Camshaft timing valve, intake
+ECM	616D	Camshaft timing valve, exhaust	Camshaft timing valve, intake
+ECM	6200	AACV	Radiator fan
+ECM	6207	AACV
+ECM	620A	Idling speed
+ECM	620B	Radiator fan control module
+ECM	620C	Radiator fan
+ECM	620D	Radiator fan
+ECM	621B	Radiator fan
+ECM	621C	Radiator fan
+ECM	621D	Radiator fan
+ECM	6220	Radiator fan
+ECM	6300	Battery voltage	Electronic throttle (ETS) warning light
+ECM	630B	A/C compressor relay
+ECM	630C	A/C compressor relay
+ECM	630D	A/C compressor relay
+ECM	6310	Electronic throttle (ETS) warning light	Fuel shut-off valve	Electronic throttle (ETS) check-engine light (MIL)
+ECM	639A	Injector class not programmed
+ECM	6400	Camshaft timing valve, intake
+ECM	640A	Camshaft timing, intake	Camshaft timing valve
+ECM	640C	Turbo boost control
+ECM	640D	Turbo boost control
+ECM	640F	Camshaft timing, intake	Camshaft timing valve
+ECM	6410	Camshaft timing valve, exhaust
+ECM	641A	Camshaft timing, exhaust	Camshaft timing valve, exhaust
+ECM	641F	Camshaft timing, exhaust	Camshaft timing valve, exhaust
+ECM	643A	Camshaft timing, exhaust	Camshaft timing, intake
+ECM	6440	Camshaft timing valve
+ECM	644A	Camshaft timing, exhaust
+ECM	650B	Radiator fan
+ECM	650C	Radiator fan
+ECM	650D	Radiator fan
+ECM	6600	Glow plug relay	Starter motor relay
+ECM	660B	Check-engine light (MIL)
+ECM	660C	Check-engine light (MIL)
+ECM	660D	Check-engine light (MIL)
+ECM	6620	Glow plug control
+ECM	6630	Glow plug
+ECM	6700	Engine pads
+ECM	670C	Camshaft timing, intake
+ECM	670D	Camshaft timing, intake
+ECM	6710	EGR flow too low
+ECM	671C	Camshaft timing, exhaust, High
+ECM	671D	Camshaft timing, exhaust, Low
+ECM	6720	EGR flow too high
+ECM	673C	Camshaft timing, exhaust, High
+ECM	673D	Camshaft timing, exhaust, Low	Air mass sensor (MAF), poor performance
+ECM	674C	Camshaft timing, intake, High
+ECM	674D	Camshaft timing, intake, Low
+ECM	6750	Camshaft timing, exhaust, locking
+ECM	6760	Camshaft timing, intake, locking
+ECM	6800	Turbo boost control valve	Variable turbo (VNT) control
+ECM	6805	Turbo boost control valve
+ECM	6806	Turbo boost control flow fault
+ECM	680B	Radiator fan control module
+ECM	680C	Radiator fan control module
+ECM	680D	Radiator fan control module
+ECM	6810	Turbo boost control valve
+ECM	6814	Turbo boost control
+ECM	6820	Turbo boost control valve
+ECM	683D	Turbo boost control valve
+ECM	6870	Intercooler / turbo bypass valve
+ECM	6880	Intercooler / turbo bypass valve
+ECM	688D	Intercooler / turbo bypass valve
+ECM	6890	Intercooler / turbo bypass valve
+ECM	6898	Intercooler / turbo bypass valve
+ECM	68AD	Intercooler / turbo bypass valve
+ECM	68BD	Intercooler / turbo bypass valve
+ECM	68C7	Intercooler / turbo bypass valve
+ECM	68D7	Intercooler / turbo bypass valve
+ECM	6A00	Interlock
+ECM	6B00	Check-engine light (MIL)
+ECM	700C	Engine module (ECM)
+ECM	700D	Engine module (ECM)
+ECM	7010	Engine module (ECM)
+ECM	7020	Engine module (ECM)
+ECM	7100	Engine module (ECM)	Immobilizer, communication
+ECM	710A	CAN, communication	Real time clock
+ECM	710B	Immobilizer, communication
+ECM	710C	Immobilizer, communication
+ECM	710D	Immobilizer, communication
+ECM	7110	Engine module (ECM)	Immobilizer
+ECM	711A	Engine module (ECM)
+ECM	711B	Immobilizer
+ECM	711C	Immobilizer
+ECM	7120	Engine module (ECM)
+ECM	7140	Engine module (ECM)
+ECM	7150	Engine module (ECM)
+ECM	715D	Engine module (ECM)
+ECM	7160	Engine module (ECM)
+ECM	716D	Engine module (ECM)
+ECM	7170	Engine module (ECM)	Radiator fan control module
+ECM	7180	Engine module (ECM), temperature sensor
+ECM	720A	Engine module (ECM)	Immobilizer, communication
+ECM	720B	Engine module (ECM)
+ECM	721A	Immobilizer
+ECM	7300	Gear position sensor
+ECM	730A	Engine module (ECM)
+ECM	730B	Gear position sensor
+ECM	740A	Engine module (ECM)
+ECM	740B	No or bad communication with central module (CEM)
+ECM	740C	No or bad communication with central module (CEM)
+ECM	7500	Speed signal
+ECM	7510	Speed signal
+ECM	7520	Engine module (ECM)
+ECM	7600	Immobilizer
+ECM	7610	Immobilizer
+ECM	7620	Immobilizer
+ECM	7700	Engine module (ECM)
+ECM	8000	Power feed +30 to control module	Battery power feed	Battery voltage
+ECM	800B	System relay
+ECM	800C	System relay
+ECM	800D	System relay
+ECM	8010	Battery voltage	System relay output
+ECM	801A	System relay
+ECM	801B	System relay
+ECM	801C	System relay
+ECM	801D	System relay
+ECM	810C	5 volt power supply
+ECM	810D	5 volt power supply
+ECM	8200	Battery voltage
+ECM	820A	System relay
+ECM	820C	Battery voltage
+ECM	820D	Battery voltage
+ECM	8210	System relay
+ECM	821B	System relay
+ECM	8300	Alternator control (ACM)
+ECM	830B	Alternator control (ACM)
+ECM	830C	Alternator control (ACM)
+ECM	830D	Alternator control (ACM)
+ECM	8400	5 volt power supply
+ECM	8410	5 volt power supply
+ECM	8420	Power supply 2
+ECM	8430	Power supply 3
+ECM	8500	5 volt power supply
+ECM	850C	5 volt power supply
+ECM	850D	5 volt power supply
+ECM	8510	5 volt power supply
+ECM	851C	5 volt power supply
+ECM	851D	5 volt power supply
+ECM	8520	5 volt power supply
+ECM	852C	5 volt power supply
+ECM	852D	5 volt power supply
+ECM	8700	Power supply
+ECM	8800	Power feed 15 to the control module
+ECM	880F	Ignition switch
+ECM	9000	Brake pedal position sensor
+ECM	900B	Brake pedal position sensor
+ECM	900C	Brake pedal position sensor	Engine module (ECM)
+ECM	900D	Brake pedal position sensor
+ECM	900E	Engine module (ECM)
+ECM	9011	Brake pedal position sensor, signal via CAN
+ECM	901A	Module can't communicate properly
+ECM	901B	Brake pedal position sensor, signal via CAN
+ECM	901D	Brake pedal position sensor, signal via CAN
+ECM	901E	Fault in the module itself
+ECM	902A	Module can't communicate properly	Electronic throttle, communication
+ECM	902B	Electronic throttle, communication
+ECM	902C	Engine module (ECM)
+ECM	903C	Throttle position sensor
+ECM	903F	Electronic throttle, internal fault
+ECM	904C	Check-engine light (MIL) requested by throttle unit
+ECM	904D	Pedal sensor fault
+ECM	9050	Internal memory fault (RAM)
+ECM	9060	Internal memory fault (ROM)
+ECM	9070	Engine module (ECM)
+ECM	9100	Clutch pedal position sensor	Control valve inlet	Engine module (ECM)
+ECM	910B	Clutch pedal position sensor
+ECM	910C	Clutch pedal position sensor
+ECM	910D	Clutch pedal position sensor
+ECM	910E	Electronic throttle, internal fault
+ECM	9110	Clutch pedal position sensor	Control valve inlet
+ECM	9117	Electronic throttle
+ECM	911A	Electronic throttle, communication
+ECM	911B	Clutch pedal position sensor
+ECM	911C	Clutch pedal position sensor
+ECM	911D	Clutch pedal position sensor
+ECM	9120	Control valve inlet
+ECM	912A	Engine module (ECM), communication
+ECM	9130	Control valve inlet
+ECM	913C	Electronic throttle
+ECM	913F	Engine module (ECM)	Electronic throttle
+ECM	9140	Control valve inlet
+ECM	914C	Electronic throttle
+ECM	914F	Electronic throttle
+ECM	9150	Control valve inlet	Electronic throttle
+ECM	9160	Electronic throttle
+ECM	9170	Electronic throttle
+ECM	917F	Gas pedal position sensor	Electronic throttle
+ECM	9180	Gas pedal position sensor
+ECM	918A	Engine module (ECM)
+ECM	918F	Gas pedal position sensor
+ECM	9190	Control valve inlet	Electronic throttle
+ECM	919A	Engine module (ECM)
+ECM	91A0	Control valve inlet
+ECM	91A7	Electronic throttle
+ECM	91AC	Electronic throttle
+ECM	91B0	Control valve inlet
+ECM	91B7	Electronic throttle
+ECM	91C7	Electronic throttle
+ECM	91CF	Engine module (ECM)
+ECM	91DF	Brake light switch
+ECM	91E0	Battery voltage
+ECM	91F0	Electronic throttle
+ECM	9200	Cruise control	Throttle position sensor
+ECM	9210	Cruise control	Electronic throttle, position sensor 1
+ECM	921C	Electronic throttle, position sensor 1
+ECM	921D	Electronic throttle, position sensor 1
+ECM	921F	Clutch pedal position sensor
+ECM	9220	Electronic throttle, position sensor 2
+ECM	922A	Cruise control
+ECM	922C	Cruise control	Electronic throttle, position sensor 2
+ECM	922D	Electronic throttle, position sensor 2
+ECM	9240	Engine module (ECM)
+ECM	925C	Electronic throttle
+ECM	925D	Electronic throttle
+ECM	926C	Electronic throttle
+ECM	926D	Electronic throttle
+ECM	9270	Electronic throttle
+ECM	9280	Electronic throttle
+ECM	928C	Module can't communicate properly
+ECM	9290	Engine module (ECM)
+ECM	929C	Engine module (ECM)
+ECM	929D	Engine module (ECM)
+ECM	92B0	Electronic throttle
+ECM	92CC	Electronic throttle
+ECM	92CD	Electronic throttle
+ECM	92D0	Electronic throttle
+ECM	92E0	Engine module (ECM)
+ECM	9300	Clutch pedal position sensor
+ECM	930A	Clutch pedal position sensor
+ECM	930C	Clutch pedal position sensor
+ECM	930D	Module can't communicate properly
+ECM	930F	Clutch pedal position sensor
+ECM	9342	Engine module (ECM)
+ECM	9400	Gas pedal position sensor	Brake pedal position sensor
+ECM	940A	Brake pedal position sensor
+ECM	940C	Gas pedal position sensor	Brake pedal position sensor
+ECM	940D	Gas pedal position sensor
+ECM	940F	Brake pedal position sensor
+ECM	941C	Gas pedal position sensor	Brake light switch
+ECM	941D	Gas pedal position sensor
+ECM	941F	Brake pedal position sensor
+ECM	9430	Gas pedal position sensor
+ECM	943B	Gas pedal position sensor
+ECM	943C	Gas pedal position sensor
+ECM	943D	Gas pedal position sensor
+ECM	950A	Gas pedal position sensor
+ECM	950C	Gas pedal position sensor
+ECM	950F	Gas pedal position sensor
+ECM	951C	Engine module (ECM), idle air trim
+ECM	951D	Engine module (ECM), idle air trim
+ECM	951F	Gas pedal position sensor
+ECM	9520	Gas pedal position sensor
+ECM	952F	Gas pedal position sensor
+ECM	9530	Gas pedal position sensor
+ECM	953F	Gas pedal position sensor/brake light switch
+ECM	9540	5 volt power supply	Gas pedal position sensor
+ECM	958F	Gas pedal position sensor
+ECM	959F	Electronic throttle
+ECM	9600	Engine module (ECM)
+ECM	960C	Engine module (ECM)
+ECM	9700	Gas pedal position sensor
+ECM	970B	Gas pedal position sensor
+ECM	970C	Gas pedal position sensor
+ECM	970D	Gas pedal position sensor
+ECM	9800	Engine module (ECM)
+ECM	980A	Fault in the module itself
+ECM	980F	Boost / intake pressure sensor (MAP), Faulty signal 12
+ECM	9810	Engine module (ECM), engine speed sensor
+ECM	9818	Brake vacuum leakage
+ECM	981A	Fault in the module itself
+ECM	9820	Engine module (ECM)
+ECM	982A	Fault in the module itself
+ECM	983A	Engine module (ECM)
+ECM	983B	Engine module (ECM)
+ECM	983C	Engine module (ECM)
+ECM	983D	Engine module (ECM)
+ECM	9840	Engine module (ECM)
+ECM	984A	Engine module (ECM)
+ECM	984B	Engine module (ECM)
+ECM	9850	Engine module (ECM)
+ECM	985A	Engine module (ECM)
+ECM	985C	Engine module (ECM)
+ECM	9860	Engine module (ECM)
+ECM	986A	Engine module (ECM)
+ECM	987A	Engine module (ECM)
+ECM	988A	Engine module (ECM)
+ECM	989A	Engine module (ECM)
+ECM	990A	Fault in the module itself	Idle air trim
+ECM	990F	Torque monitoring
+ECM	9918	Electronic throttle
+ECM	9970	Internal memory fault (RAM)
+ECM	9980	Internal memory fault (ROM)
+ECM	9990	Engine module (ECM)
+ECM	999B	Engine module (ECM)
+ECM	999D	Engine module (ECM)
+ECM	9A0A	Vehicle behavior
+ECM	9A0B	Engine module (ECM)	Vehicle behavior
+ECM	9A0C	Engine module (ECM)
+ECM	9A0D	Engine module (ECM)
+ECM	A00B	No or bad communication with gearbox module (TCM)
+ECM	A02B	No or bad communication with brake module (ABS)	No or bad communication with brake module (BCM)
+ECM	A02F	Speed signal
+ECM	A038	Speed signal, front wheel pair
+ECM	A03B	No or bad communication with central module (CEM)
+ECM	A048	Speed signal, rear wheel pair
+ECM	A10B	Alternator control (ACM)
+ECM	A10D	Alternator control (ACM)
+ECM	A12B	Speed signal
+ECM	A12C	Speed signal
+ECM	A130	Module can't communicate properly
+ECM	A20B	Engine module (ECM)
+ECM	A20C	Engine module (ECM)
+ECM	A400	Engine module (ECM)
+ECM	A500	Control area network (CAN) fault
+ECM	A600	Fuel additive module (ADM)
+ECM	A610	Fuel additive module (ADM)
+ECM	A620	Fuel additive module (ADM)
+ECM	A630	Brake module (BCM)
+ECM	A640	Gearbox module (TCM)
+ECM	A660	Gearbox module (TCM)
+ECM	A670	No or bad communication with gearbox module (TCM)
+ECM	A680	Gearbox module (TCM)
+ECM	A690	Gearbox module (TCM)
+ECM	A6A0	Ignition switch
+ECM	C001	Module can't communicate properly
+ECM	C002	Module can't communicate properly
+ECM	C073	Module can't communicate properly
+ECM	C118	No or bad communication with fuel additive module (ADM)
+ECM	C121	No or bad communication with brake module (BCM)
+ECM	C122	No or bad communication with brake module (BCM)
+ECM	C131	No or bad communication with power steering (EPS)
+ECM	C140	No or bad communication with central module (CEM)
+ECM	C155	No or bad communication with dash (DIM)
+ECM	C167	No or bad communication with central module (CEM)
+ECM	C168	No or bad communication with brake module (BCM)
+ECM	C322	Module memory checksum error
+ECM	C326	Module can't communicate properly
+ECM	C400	Module can't communicate properly
+ECM	C415	No or bad communication with brake module (BCM)
+ECM	C416	No or bad communication with brake module (BCM)
+ECM	C422	No or bad communication with central module (CEM)
+ECM	C423	No or bad communication with dash (DIM)
+ECM	C426	No or bad communication with central module (CEM)
+ECM	C427	No or bad communication with brake module (BCM)
+ECM	D00E	Front oxygen sensor
+ECM	D039	Speed signal
+ECM	D900	Module not set up for this car (configuration)
+ECM	E000	Module can't communicate properly	Internal fault in the module
+ECM	E003	Module not set up for this car (configuration)	Internal fault in the module
+ECM	E010	Module not set up for this car (configuration)
+ECM	E013	Module not set up for this car (configuration)
+ECM	F00D	Gas pressure sensor governor
+SRS	0001	Fault in the module itself	Airbag light
+SRS	0002	Airbag light
+SRS	0003	PAD light
+SRS	0004	PAD light
+SRS	0005	Battery power feed
+SRS	0006	Battery power feed
+SRS	0010	Driver airbag, stage 1
+SRS	0011	Driver airbag, stage 1
+SRS	0012	Driver airbag, stage 1
+SRS	0013	Driver airbag, stage 1
+SRS	0014	Driver airbag stage 1
+SRS	0015	Driver airbag, stage 1
+SRS	0016	Driver airbag, stage 1	Driver airbag stage 2
+SRS	0017	Driver airbag stage 2
+SRS	0018	Driver airbag stage 2
+SRS	0019	Driver airbag stage 2
+SRS	001A	Driver airbag stage 2
+SRS	001B	Driver airbag stage 2
+SRS	001C	Driver airbag, stage 2	Driver seat belt tensioner
+SRS	001D	Driver airbag, stage 2	Driver seat belt tensioner
+SRS	001E	Driver airbag stage 2	Driver seat belt tensioner
+SRS	001F	Driver seat belt tensioner
+SRS	0020	Driver seat belt tensioner	Passenger airbag, stage 1
+SRS	0021	Driver seat belt tensioner	Passenger airbag, stage 1
+SRS	0022	Driver lap belt tensioner	Passenger airbag, stage 1
+SRS	0023	Driver lap belt tensioner	Passenger airbag, stage 1
+SRS	0024	Driver lap belt tensioner	Passenger airbag, stage 1
+SRS	0025	Driver lap belt tensioner	Passenger airbag, stage 1
+SRS	0026	Module not set up for this car (configuration)	Driver lap belt tensioner	Passenger airbag, stage 1
+SRS	0027	Driver lap belt tensioner
+SRS	0028	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	0029	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	002A	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	002B	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	002C	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	002D	Driver seat belt force limiter	Passenger airbag, stage 2
+SRS	002E	Adaptive steering column	Module not set up for this car (configuration)	Passenger airbag, stage 2
+SRS	002F	Adaptive steering column
+SRS	0030	Adaptive steering column	Front left side airbag
+SRS	0031	Adaptive steering column	Front left side airbag
+SRS	0032	Adaptive steering column	Front left side airbag
+SRS	0033	Adaptive steering column	Front left side airbag
+SRS	0034	Front left side airbag	Passenger airbag stage 1
+SRS	0035	Front left side airbag	Passenger airbag stage 1
+SRS	0036	Module not set up for this car (configuration)	Left front side airbag	Passenger airbag stage 1
+SRS	0037	Passenger airbag stage 1
+SRS	0038	Left curtain airbag	Passenger airbag stage 1
+SRS	0039	Left curtain airbag	Passenger airbag stage 1
+SRS	003A	Left curtain airbag	Passenger airbag stage 2
+SRS	003B	Left curtain airbag	Passenger airbag stage 2
+SRS	003C	Left curtain airbag	Passenger airbag stage 2
+SRS	003D	Left curtain airbag	Passenger airbag stage 2
+SRS	003E	Left curtain airbag	Passenger airbag stage 2
+SRS	003F	Passenger airbag stage 2
+SRS	0040	Front right side airbag	Passenger seat belt tensioner
+SRS	0041	Front right side airbag	Passenger seat belt tensioner
+SRS	0042	Front right side airbag	Passenger seat belt tensioner
+SRS	0043	Front right side airbag	Passenger seat belt tensioner
+SRS	0044	Front right side airbag	Passenger seat belt tensioner
+SRS	0045	Front right side airbag	Passenger seat belt tensioner
+SRS	0046	Right front side airbag
+SRS	0048	Right curtain airbag
+SRS	0049	Right curtain airbag
+SRS	004A	Passenger lap belt tensioner	Right curtain airbag
+SRS	004B	Passenger lap belt tensioner	Right curtain airbag
+SRS	004C	Passenger seat belt force limiter	Right curtain airbag
+SRS	004D	Passenger seat belt force limiter	Right curtain airbag
+SRS	004E	Passenger seat belt force limiter	Right curtain airbag
+SRS	004F	Passenger seat belt force limiter
+SRS	0050	Passenger airbag stage 3	Passenger seat belt force limiter
+SRS	0051	Passenger airbag, stage 3	Passenger seat belt force limiter
+SRS	0052	Front left side airbag	Passenger airbag, stage 3
+SRS	0053	Front left side airbag	Passenger airbag, stage 3
+SRS	0054	Front left side airbag	Passenger airbag, stage 3
+SRS	0055	Front left side airbag	Passenger airbag, stage 3
+SRS	0056	Front left seat belt tensioner	Front left side airbag	Passenger airbag, stage 3
+SRS	0057	Front left side airbag
+SRS	0058	Driver airbag, stage 3	Front right side airbag
+SRS	0059	Driver airbag, stage 3	Front right side airbag
+SRS	005A	Driver airbag, stage 3	Front right side airbag
+SRS	005B	Driver airbag, stage 3	Front right side airbag
+SRS	005C	Driver airbag, stage 3	Front right side airbag
+SRS	005D	Driver airbag, stage 3	Front right side airbag
+SRS	005E	Driver airbag stage 3	Front right seat belt tensioner	Left curtain airbag
+SRS	005F	Left curtain airbag
+SRS	0060	Front left seat belt tensioner	Left curtain airbag
+SRS	0061	Front left seat belt tensioner	Left curtain airbag
+SRS	0062	Front left seat belt tensioner	Left curtain airbag
+SRS	0063	Front left seat belt tensioner	Left curtain airbag
+SRS	0064	Front left seat belt tensioner	Right curtain airbag
+SRS	0065	Front left seat belt tensioner	Right curtain airbag	Airbag light
+SRS	0066	Front left seat belt tensioner	Right curtain airbag	Airbag light
+SRS	0067	Battery voltage	Right curtain airbag
+SRS	0068	Driver airbag	Front right seat belt tensioner	Right curtain airbag
+SRS	0069	Driver airbag	Front right seat belt tensioner	Right curtain airbag
+SRS	006A	Driver seat belt tensioner	Front right seat belt tensioner	Rear left seat belt tensioner
+SRS	006B	Driver seat belt tensioner	Front right seat belt tensioner	Rear left seat belt tensioner
+SRS	006C	Front right seat belt tensioner	Passenger seat belt tensioner	Rear left seat belt tensioner
+SRS	006D	Front right seat belt tensioner	Passenger seat belt tensioner	Rear left seat belt tensioner
+SRS	006E	Front right seat belt tensioner	Passenger airbag	Rear left seat belt tensioner
+SRS	006F	Passenger airbag	Rear left seat belt tensioner
+SRS	0070	Rear left seat belt tensioner
+SRS	0071	Rear left seat belt tensioner
+SRS	0072	Rear left seat belt tensioner
+SRS	0073	Rear left seat belt tensioner
+SRS	0074	Left side airbag	Rear left seat belt tensioner
+SRS	0075	Left side airbag	Rear left seat belt tensioner
+SRS	0076	Rear left seat belt tensioner	Rear right seat belt tensioner	Right side airbag
+SRS	0077	Rear right seat belt tensioner	Right side airbag
+SRS	0078	Driver airbag	Rear center seat belt tensioner	Rear right seat belt tensioner
+SRS	0079	Driver airbag	Rear center seat belt tensioner	Rear right seat belt tensioner
+SRS	007A	Driver seat belt tensioner	Rear center seat belt tensioner	Rear right seat belt tensioner
+SRS	007B	Driver seat belt tensioner	Rear center seat belt tensioner	Rear right seat belt tensioner
+SRS	007C	Passenger seat belt tensioner	Rear center seat belt tensioner
+SRS	007D	Passenger seat belt tensioner	Rear center seat belt tensioner
+SRS	007E	Passenger airbag	Rear center seat belt tensioner
+SRS	007F	Passenger airbag
+SRS	0080	Rear right seat belt tensioner
+SRS	0081	Rear right seat belt tensioner
+SRS	0082	Rear right seat belt tensioner
+SRS	0083	Rear right seat belt tensioner
+SRS	0084	Left side airbag	Rear right seat belt tensioner
+SRS	0085	Left side airbag	Rear right seat belt tensioner
+SRS	0086	Rear right seat belt tensioner	Right side airbag
+SRS	0087	Right side airbag
+SRS	0088	Driver airbag
+SRS	0089	Driver seat belt tensioner
+SRS	008A	Passenger seat belt tensioner
+SRS	008B	Passenger airbag
+SRS	008E	Left side airbag
+SRS	0090	Driver seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0091	Driver seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0092	Driver seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0093	Driver seat belt buckle	Passenger seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0094	Passenger seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0095	Passenger seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0096	Driver seat belt buckle	Passenger seat belt buckle	Seat belt tensioner 3rd row left
+SRS	0097	Passenger seat belt buckle
+SRS	0098	Seat belt tensioner 3rd row right
+SRS	0099	Seat belt tensioner 3rd row right
+SRS	009A	Rear seat belt buckle	Seat belt tensioner 3rd row right
+SRS	009B	Rear seat belt buckles	Seat belt tensioner 3rd row right
+SRS	009C	Driver seat position sensor	Seat belt tensioner 3rd row right
+SRS	009D	Driver seat position sensor	Seat belt tensioner 3rd row right
+SRS	009E	Driver seat position sensor	Seat belt tensioner 3rd row right
+SRS	009F	Driver seat position sensor
+SRS	00A0	Left rear curtain airbag	Left side crash sensor	Passenger seat position sensor
+SRS	00A1	Left rear curtain airbag	Left side crash sensor	Passenger seat position sensor
+SRS	00A2	Left rear curtain airbag	Passenger seat position sensor	Right side crash sensor
+SRS	00A3	Left rear curtain airbag	Passenger seat position sensor	Right side crash sensor
+SRS	00A4	Left rear curtain airbag	Left side crash sensor	Passenger airbag switch in On position
+SRS	00A5	Left rear curtain airbag	Right side crash sensor	Passenger airbag switch in On position
+SRS	00A6	Left rear curtain airbag	Passenger airbag switch in On position
+SRS	00A7	Passenger airbag switch in On/Off position
+SRS	00A8	Right rear curtain airbag	Passenger airbag switch in Off position
+SRS	00A9	Right rear curtain airbag	Passenger airbag switch in Off position
+SRS	00AA	Right rear curtain airbag	Passenger airbag switch in Off position
+SRS	00AB	Right rear curtain airbag	Passenger airbag switch
+SRS	00AC	Right rear curtain airbag
+SRS	00AD	Right rear curtain airbag
+SRS	00AE	Right rear curtain airbag
+SRS	00B0	Front left side crash sensor
+SRS	00B1	Front left side crash sensor
+SRS	00B2	Front left side crash sensor
+SRS	00B3	Front left side crash sensor
+SRS	00B4	Front left side crash sensor
+SRS	00B5	Front left side crash sensor	Front right side crash sensor
+SRS	00B6	Front right side crash sensor
+SRS	00B7	Front right side crash sensor
+SRS	00B8	Front right side crash sensor
+SRS	00B9	Front right side crash sensor	Rear left side crash sensor
+SRS	00BA	Rear left side crash sensor
+SRS	00BB	Rear left side crash sensor
+SRS	00BC	Rear left side crash sensor
+SRS	00BD	Rear left side crash sensor
+SRS	00BE	Rear left side crash sensor
+SRS	00BF	Rear right side crash sensor
+SRS	00C0	Rear right side crash sensor
+SRS	00C1	Rear right side crash sensor
+SRS	00C2	Front right side crash sensor	Rear right side crash sensor
+SRS	00C3	Front right side crash sensor	Rear right side crash sensor
+SRS	00C4	Front left side crash sensor	Front right side crash sensor
+SRS	00C5	Front right side crash sensor
+SRS	00C6	Front right side crash sensor	Rear left side crash sensor
+SRS	00C7	Fault in the module itself	Front right side crash sensor	Rear right side crash sensor
+SRS	00CB	Rear right side crash sensor
+SRS	00CC	Rear right side crash sensor
+SRS	00CD	Rear right side crash sensor
+SRS	00CE	Rear right side crash sensor
+SRS	00CF	Rear right side crash sensor
+SRS	00D0	Driver seat belt buckle	Rear right side crash sensor
+SRS	00D1	Passenger seat belt buckle
+SRS	00D3	Crash signal
+SRS	00D4	Front left front crash sensor	Airbag light
+SRS	00D5	Front left front crash sensor	Airbag light
+SRS	00D6	Front left front crash sensor	Front seat belt buckle
+SRS	00D7	Crash signal	Front left front crash sensor
+SRS	00D8	Fault in the module itself	Front left front crash sensor
+SRS	00D9	Front left front crash sensor	Passenger weight sensor (OWS)	Switch, Faulty function
+SRS	00DA	Model, Faulty signal
+SRS	00DB	Passenger airbag
+SRS	00DC	Number of seats
+SRS	00DD	CAN signal	Front right front crash sensor
+SRS	00DE	Front right front crash sensor
+SRS	00DF	Front right front crash sensor
+SRS	00E0	Front right front crash sensor
+SRS	00E1	Front right front crash sensor
+SRS	00E2	CAN signal	Front right front crash sensor
+SRS	00E3	CAN signal
+SRS	00E4	CAN signal
+SRS	00E5	CAN signal
+SRS	00E6	CAN signal	Driver seat belt reel sensor
+SRS	00E7	CAN signal	Driver seat belt reel sensor
+SRS	00E8	Driver seat belt reel sensor	Steering column
+SRS	00E9	Driver seat belt reel sensor	Steering column
+SRS	00EA	Driver seat belt reel sensor	Steering column
+SRS	00EB	Driver seat belt reel sensor	Steering column
+SRS	00EC	Driver seat belt reel sensor	Steering column
+SRS	00ED	Driver seat belt reel sensor	Steering column
+SRS	00EE	Steering column
+SRS	00EF	Passenger seat belt reel sensor
+SRS	00F0	Front left seat belt buckle	Passenger seat belt reel sensor
+SRS	00F1	Front left seat belt buckle	Passenger seat belt reel sensor
+SRS	00F2	Front left seat belt buckle	Passenger seat belt reel sensor
+SRS	00F3	Front right seat belt buckle	Passenger seat belt reel sensor
+SRS	00F4	Front right seat belt buckle	Passenger seat belt reel sensor
+SRS	00F5	Front right seat belt buckle	Passenger seat belt reel sensor
+SRS	00F6	Front seat belt buckle	Passenger seat belt reel sensor
+SRS	00F7	Front seat belt buckle
+SRS	00F8	Rear right seat belt buckle
+SRS	00F9	Rear center seat belt buckle
+SRS	00FA	Rear left seat belt buckle
+SRS	00FB	Rear seat belt buckle
+SRS	00FC	Seat belt buckle 3rd row, left
+SRS	00FD	Seat belt buckle 3rd row right
+SRS	0101	Fault in the module itself	Airbag light
+SRS	0102	Fault in the module itself	Airbag light
+SRS	0103	Battery voltage	Fault in the module itself
+SRS	0104	Fault in the module itself	Driver airbag, stage 1
+SRS	0105	Fault in the module itself	Driver airbag, stage 1
+SRS	0106	Fault in the module itself	Driver airbag, stage 1
+SRS	0107	Fault in the module itself	Driver airbag, stage 1
+SRS	0108	Fault in the module itself	Driver airbag, stage 1
+SRS	0109	Fault in the module itself	Driver airbag, stage 1
+SRS	010A	Fault in the module itself	Driver seat belt tensioner
+SRS	010B	Fault in the module itself	Driver seat belt tensioner
+SRS	010C	Fault in the module itself	Driver seat belt tensioner
+SRS	010D	Fault in the module itself	Driver seat belt tensioner
+SRS	010E	Fault in the module itself	Driver seat belt tensioner
+SRS	010F	Fault in the module itself	Driver seat belt tensioner
+SRS	0110	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0111	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0112	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0113	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0114	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0115	Fault in the module itself	Passenger weight sensor (OWS)	Passenger seat belt tensioner
+SRS	0116	Fault in the module itself	Passenger weight sensor (OWS)	Passenger airbag, stage 1
+SRS	0117	Fault in the module itself	Passenger airbag, stage 1
+SRS	0118	Fault in the module itself	Passenger weight sensor (OWS)	Passenger airbag, stage 1
+SRS	0119	Fault in the module itself	Passenger airbag, stage 1
+SRS	011A	Fault in the module itself	Passenger airbag, stage 1
+SRS	011B	Fault in the module itself	Passenger airbag, stage 1
+SRS	011C	Fault in the module itself	Driver airbag, stage 2
+SRS	011D	Fault in the module itself	Driver airbag, stage 2
+SRS	011E	Fault in the module itself	Driver airbag, stage 2
+SRS	011F	Fault in the module itself	Driver airbag, stage 2
+SRS	0120	Fault in the module itself	Driver airbag, stage 2	Local CAN network, airbag system (SRS)
+SRS	0121	Fault in the module itself	Driver airbag, stage 2
+SRS	0122	Fault in the module itself	Left curtain airbag
+SRS	0123	Fault in the module itself	Left curtain airbag
+SRS	0124	Fault in the module itself	Left curtain airbag
+SRS	0125	Fault in the module itself	Left curtain airbag
+SRS	0126	Fault in the module itself	Left curtain airbag	Local CAN network, airbag system (SRS)
+SRS	0127	Fault in the module itself	Left curtain airbag
+SRS	0128	CAN signal	Fault in the module itself	Right curtain airbag
+SRS	0129	CAN signal	Fault in the module itself	Right curtain airbag
+SRS	012A	CAN signal	Fault in the module itself	Right curtain airbag
+SRS	012B	CAN signal	Fault in the module itself	Right curtain airbag
+SRS	012C	CAN signal	Fault in the module itself	Right curtain airbag
+SRS	012D	Right curtain airbag
+SRS	012E	Passenger airbag, stage 2
+SRS	012F	Passenger airbag, stage 2
+SRS	0130	Fault in the module itself	Passenger airbag, stage 2
+SRS	0131	Fault in the module itself	Passenger airbag, stage 2
+SRS	0132	Fault in the module itself	Passenger airbag, stage 2
+SRS	0133	Fault in the module itself	Passenger airbag, stage 2
+SRS	0134	Right side airbag
+SRS	0135	Fault in the module itself	Right side airbag
+SRS	0136	Fault in the module itself	Right side airbag
+SRS	0137	Fault in the module itself	Right side airbag
+SRS	0138	Fault in the module itself	Right side airbag
+SRS	0139	Fault in the module itself	Right side airbag
+SRS	013A	Crash signal	Fault in the module itself	Left side airbag
+SRS	013B	Fault in the module itself	Left side airbag
+SRS	013C	Left side airbag
+SRS	013D	Left side airbag
+SRS	013E	Left side airbag
+SRS	013F	Left side airbag
+SRS	014A	Weight sensor/Passenger airbag switch
+SRS	014B	Force limiter/lap tensioner
+SRS	0154	Driver seat belt buckle
+SRS	0155	Driver seat belt buckle
+SRS	0156	Driver seat belt buckle
+SRS	0157	Driver seat belt buckle
+SRS	0158	Passenger seat belt buckle
+SRS	0159	Passenger seat belt buckle
+SRS	015A	Passenger seat belt buckle
+SRS	015B	Passenger seat belt buckle
+SRS	015C	Left front side crash sensor
+SRS	015D	Left front side crash sensor
+SRS	015E	Left front side crash sensor
+SRS	015F	Left front side crash sensor
+SRS	0160	Right front side crash sensor
+SRS	0161	Right front side crash sensor
+SRS	0162	Right front side crash sensor
+SRS	0163	Right front side crash sensor
+SRS	0164	Rear left side crash sensor
+SRS	0165	Rear left side crash sensor
+SRS	0166	Rear left side crash sensor
+SRS	0167	Rear left side crash sensor
+SRS	0168	Right rear side crash sensor
+SRS	0169	Right rear side crash sensor
+SRS	016A	Right rear side crash sensor
+SRS	016B	Right rear side crash sensor
+SRS	017A	Seat belt reminder
+SRS	017C	Central locking
+SRS	017D	Seat belt reminder
+SRS	017E	Fault in the module itself
+SRS	020C	AOS
+SRS	0210	Front right front crash sensor
+SRS	0211	Front right front crash sensor
+SRS	0212	Front right front crash sensor
+SRS	0213	Front right front crash sensor
+SRS	0214	Front right front crash sensor
+SRS	0215	Front right front crash sensor
+SRS	0218	Front left front crash sensor
+SRS	0219	Front left front crash sensor
+SRS	021A	Front left front crash sensor
+SRS	021B	Front left front crash sensor
+SRS	021C	Front left front crash sensor
+SRS	021D	Front left front crash sensor
+SRS	0220	CAN signal
+SRS	0221	CAN signal
+SRS	0222	CAN signal
+SRS	0223	CAN signal
+SRS	0224	CAN signal
+SRS	0225	CAN signal
+SRS	0228	Fault in the module itself
+SRS	0230	Passenger airbag switch
+SRS	0231	Passenger airbag switch
+SRS	0232	Passenger airbag switch
+SRS	0233	Passenger airbag switch
+SRS	0234	Passenger airbag switch
+SRS	0235	Passenger airbag switch
+SRS	0236	Passenger airbag switch
+SRS	0237	Passenger airbag switch
+SRS	0238	Passenger airbag switch
+SRS	0239	Passenger airbag switch
+SRS	023A	Passenger airbag switch
+SRS	0240	Passenger airbag
+SRS	0241	Passenger airbag
+SRS	0250	Passenger weight sensor (OWS)
+SRS	0251	Passenger weight sensor (OWS)
+SRS	0252	Passenger weight sensor (OWS)
+SRS	0253	Passenger weight sensor (OWS)
+SRS	0254	Passenger weight sensor (OWS)
+SRS	0256	Passenger weight sensor (OWS)
+SRS	0258	Passenger weight sensor (OWS)
+SRS	025A	Passenger weight sensor (OWS)
+SRS	025B	Passenger weight sensor (OWS)
+SRS	025C	Passenger weight sensor (OWS)
+SRS	025D	Passenger weight sensor (OWS)
+SRS	025E	Passenger weight sensor (OWS)
+SRS	025F	Passenger weight sensor (OWS)
+SRS	0260	Passenger weight sensor (OWS)
+SRS	0262	Passenger weight sensor (OWS)
+SRS	CFFF	Fault in the module itself
+SRS	DD00	Module can't communicate properly
+SRS	DD01	Module can't communicate properly
+SRS	DD02	Module can't communicate properly
+SRS	DD10	Module can't communicate properly
+SRS	E001	Module can't communicate properly
+SRS	E003	Module not set up for this car (configuration)
+SRS	E010	Power supply
+TCM	0001	Shift solenoid S1
+TCM	0002	Shift solenoid S1
+TCM	0003	Shift solenoid S1
+TCM	0007	Shift solenoid S2
+TCM	0008	Shift solenoid S2
+TCM	0009	Shift solenoid S2
+TCM	000B	Shift solenoid S1
+TCM	000C	Shift solenoid S2
+TCM	000D	Line pressure solenoid STH
+TCM	000F	Line pressure solenoid STH
+TCM	0010	Line pressure solenoid STH
+TCM	0012	Lock-up solenoid SL
+TCM	0013	Lock-up solenoid SL
+TCM	0014	Lock-up solenoid SL
+TCM	0015	Lock-up solenoid SL
+TCM	0016	Fault in the module itself
+TCM	001C	Kickdown switch (KD)
+TCM	001E	Gearbox output speed sensor
+TCM	001F	Speed sensor, No signal	Gearbox output speed sensor	Vehicle speed signal
+TCM	0020	Gearbox output speed sensor	Vehicle speed signal
+TCM	0022	Gearbox speed sensor
+TCM	0023	Engine speed sensor	Gearbox input speed sensor	Vehicle speed signal
+TCM	0024	Engine speed sensor	Gearbox input speed sensor
+TCM	0027	Back-up (reverse) gear
+TCM	0028	1st gear
+TCM	0029	2nd gear
+TCM	002A	3rd gear
+TCM	002B	4th gear
+TCM	002C	5th gear
+TCM	002E	Lock-up function
+TCM	002F	Lock-up function
+TCM	0036	Winter mode selector switch
+TCM	0039	Gear position sensor
+TCM	0042	Counter, oil quality	Oil temperature
+TCM	0043	Oil temperature sensor
+TCM	0044	Oil temperature sensor
+TCM	0045	Oil temperature sensor
+TCM	0046	Oil temperature sensor
+TCM	0048	Fault in the module itself
+TCM	0049	Fault in the module itself
+TCM	0050	Solenoid SL
+TCM	0051	Solenoid SL
+TCM	0052	Solenoid SL
+TCM	0053	Lock-up pressure switch
+TCM	0054	Lock-up pressure switch
+TCM	0060	Fault in the module itself
+TCM	0061	Fault in the module itself
+TCM	0062	Fault in the module itself
+TCM	0070	Immobilizer
+TCM	0071	Immobilizer
+TCM	0075	Function, Shift-lock
+TCM	0076	Function, Shift-lock
+TCM	0081	Speed sensor	Gearbox output speed sensor	Vehicle speed signal
+TCM	0082	Gearbox output speed sensor
+TCM	0083	Speed sensor	Gearbox output speed sensor	Vehicle speed signal
+TCM	0087	Engine speed sensor	Gearbox input speed sensor
+TCM	0088	Gearbox speed sensor
+TCM	0089	Engine speed sensor	Gearbox input speed sensor
+TCM	008D	Lock-up pressure switch
+TCM	0090	P position lock solenoid
+TCM	0091	P position lock solenoid
+TCM	0092	P position lock solenoid
+TCM	0093	No or bad communication with gear selector module (GSM)
+TCM	0094	No or bad communication with gear selector module (GSM)
+TCM	0095	No or bad communication with gear selector module (GSM)
+TCM	0096	Gear selector module (GSM)	Quickshift sensor
+TCM	0097	Faulty software
+TCM	0098	Faulty software
+TCM	0099	Gearbox module (TCM)
+TCM	009A	Battery voltage
+TCM	009B	Power supply
+TCM	0100	Control module, Poor gear shifting quality	Gearbox
+TCM	0101	Shift solenoid S3
+TCM	0102	Shift solenoid S3
+TCM	0103	Shift solenoid S3
+TCM	0107	Shift solenoid S4
+TCM	0108	Shift solenoid S4
+TCM	0109	Shift solenoid S4
+TCM	010A	Shift solenoid S5
+TCM	010B	Shift solenoid S5
+TCM	010C	Shift solenoid S5
+TCM	010D	Lock-up solenoid SLU
+TCM	010F	Lock-up solenoid SLU
+TCM	0110	Lock-up solenoid SLU
+TCM	0112	Line pressure solenoid SLS
+TCM	0113	Line pressure solenoid SLS
+TCM	0114	Line pressure solenoid SLS
+TCM	0115	Shift solenoid S3
+TCM	0116	Throttle solenoid SLT
+TCM	0117	Linear pressure solenoid SLT	Throttle solenoid SLT
+TCM	0118	Throttle solenoid SLT
+TCM	0120	Fault in the module itself
+TCM	0121	Fault in the module itself
+TCM	0122	Fault in the module itself	Linear pressure solenoid SLS
+TCM	0123	Fault in the module itself	Lock-up solenoid SLU
+TCM	0124	Fault in the module itself	Linear pressure solenoid SLT
+TCM	012A	Neutral check
+TCM	012B	Neutral check
+TCM	012C	Neutral check
+TCM	0190	Gear selector module (GSM)
+TCM	0191	Gear selector module (GSM)
+TCM	0192	Gear selector module (GSM)
+TCM	0194	Gear selector module (GSM)
+TCM	019B	Gear selector module (GSM)
+TCM	019C	Gear selector module (GSM)
+TCM	0212	Shift solenoid S3
+TCM	0286	Hall sensor in gear selector
+TCM	0287	Hall sensor in the gear selector
+TCM	0291	Hall sensor in the gear selector
+TCM	0292	Hall sensor in the gear selector
+TCM	029A	Gearbox module (TCM)
+TCM	0350	Gearbox
+TCM	0A01	Module can't communicate properly
+TCM	0A11	Gear position sensor
+TCM	0A12	Gear position sensor
+TCM	0A30	Module can't communicate properly
+TCM	0A31	Module can't communicate properly
+TCM	DD00	Module can't communicate properly
+TCM	DD01	Module can't communicate properly
+TCM	DD02	Module can't communicate properly
+TCM	DD10	Module can't communicate properly
+TCM	DF13	Module can't communicate properly
+TCM	DF14	Module can't communicate properly
+TCM	DF15	Module can't communicate properly
+TCM	DF16	Module can't communicate properly
+TCM	DF18	Module can't communicate properly
+TCM	E000	Module can't communicate properly
+TCM	E003	Module not set up for this car (configuration)	Module can't communicate properly
+TCM	E010	Power supply
