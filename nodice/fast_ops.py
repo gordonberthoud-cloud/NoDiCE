@@ -87,14 +87,10 @@ def fast_read(device, ecu_addr, out_path, regions=(FULL,), pins=p1.PINS_DEFAULT,
     return len(image)
 
 
-# P1 ME9.0 "EEPROM" data (VIN-side settings, Bosch records, adaptations) is
-# not a separate chip: bFlash's .bdc carries it as 1 KB tagged with address
-# 0x400000 -- the start of the CPU's internal flash, which Volvo's loader
-# never erases (its erase starts at 0x404000). Volvo's loader can't read it
-# (its 0x9C window ends at 0x1FFFFF); NoDiCE's loader can.
-EEPROM_AREA = (0x400000, 0x400400)
-
-
+# P1 ME9.0 EEPROM: a separate 1 KB serial chip (95080 type) on the CPU's SPI
+# bus. The boot code (0x17698) and the engine software (0x35F28) both read it
+# there. Up to v0.6.3 NoDiCE looked at 0x400000, the address bFlash's .bdc files
+# tag this data with; on the car that is a copy of the main flash (2026-12-29).
 def fast_read_eeprom(device, ecu_addr, out_path, pins=p1.PINS_DEFAULT,
                      on_status=None, on_progress=None, should_stop=None):
     """Read the 1 KB EEPROM data into its own file (bFlash's .bdc layout,
@@ -102,27 +98,37 @@ def fast_read_eeprom(device, ecu_addr, out_path, pins=p1.PINS_DEFAULT,
     on_status = on_status or (lambda m: None)
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
-    lo, hi = EEPROM_AREA
+    size = fl.EE_SIZE
     rec, on_status = _session(device, ecu_addr, pins, "EEPROM", on_status)
     step = _Steps(on_status, 5)
     try:
         with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
             try:
                 loader = _enter(conn, ecu_addr, step, on_status)
-                step(f"Reading the EEPROM data (0x{hi - lo:X} bytes at 0x{lo:X})")
-                data = loader.read(lo, hi - lo, on_progress, should_stop)
-                if len(data) != hi - lo:
+                step(f"Reading the EEPROM chip ({size} bytes)")
+                info = loader.eeprom_info()
+                on_status(f"(CPU ID 0x{info['cpu_id']:08X}, EEPROM on chip select {info['select']}, "
+                          f"chip status 0x{info['status']:02X}.)")
+                data = loader.read(fl.EE_BASE, size, on_progress, should_stop)
+                if len(data) != size or should_stop():
                     raise fl.FastLoaderError("Stopped before the EEPROM data was read -- nothing saved.")
-                # The engine software reads its calibration at file+0x400000, so the
-                # main flash may also appear at 0x400000. If these bytes are just the
-                # start of the main flash, they are not the EEPROM data: say so.
-                if data == loader.read(0, hi - lo):
+                if len(set(data)) == 1:
                     raise fl.FastLoaderError(
-                        "The bytes at 0x400000 are a copy of the start of the main flash, not the "
-                        "EEPROM data -- nothing saved. Please send the CAN log so this can be fixed.")
+                        f"The EEPROM chip didn't answer (every byte came back 0x{data[0]:02X}) -- nothing "
+                        "saved, and nothing was changed on the ECU. Please send the CAN log so this can be fixed.")
+                if data != loader.read(fl.EE_BASE, size):
+                    raise fl.FastLoaderError(
+                        "Reading the EEPROM twice gave two different answers -- nothing saved, and nothing was "
+                        "changed on the ECU. Please send the CAN log so this can be fixed.")
                 with open(out_path, "wb") as fh:
                     fh.write(data)
                 on_status(f"Saved {len(data)} bytes of EEPROM data to {out_path}")
+                good = fl.eeprom_valid_blocks(data)
+                if good >= 3:
+                    on_status(f"Read twice, the same both times; {good} of its blocks have a right checksum.")
+                else:
+                    on_status("WARNING: read twice, the same both times, but the checksums inside aren't the ones "
+                              "NoDiCE knows. Don't rely on this file yet; please send it with the CAN log.")
             finally:
                 step("Waking the network")
                 _wake_buses(conn, on_status)
@@ -133,7 +139,7 @@ def fast_read_eeprom(device, ecu_addr, out_path, pins=p1.PINS_DEFAULT,
     finally:
         if rec is not None:
             rec.close()
-    return hi - lo
+    return size
 
 
 def load_full_image(path):

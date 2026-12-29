@@ -9,6 +9,7 @@
  *   software watchdog  0x6FC00E   (write 0x556C then 0xAA39)
  *   chip-select BR0    0x6FC100   (external flash, write-protect bit 0x100)
  *   external flash     0x000000   ST M58BW016, 32 bits wide
+ *   QSPI (EEPROM)      0x705000   see spi_eeprom.c
  */
 #include "hal.h"
 #include "protocol.h"
@@ -145,6 +146,18 @@ void hal_reset(void)
 
 uint8_t  hal_read8(uint32_t addr)  { return *(volatile uint8_t *)addr; }
 uint32_t hal_read32(uint32_t addr) { return *(volatile uint32_t *)addr; }
+
+uint8_t  hal_io_read8(uint32_t addr)               { return *(volatile uint8_t *)addr; }
+uint16_t hal_io_read16(uint32_t addr)              { return REG16(addr); }
+void     hal_io_write8(uint32_t addr, uint8_t v)   { *(volatile uint8_t *)addr = v; }
+void     hal_io_write16(uint32_t addr, uint16_t v) { REG16(addr) = v; }
+
+uint32_t hal_immr(void)
+{
+    uint32_t v;
+    __asm__ volatile ("mfspr %0,638" : "=r"(v));
+    return v;
+}
 
 uint8_t hal_flash_type(void) { return PBL_FLASH_TYPE; }
 

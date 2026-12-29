@@ -9,7 +9,11 @@
  *   SIM_FLASH      file with the starting 2 MB flash contents (default: blank)
  *   SIM_FLASH_OUT  where the flash is saved when the ECU resets
  *   SIM_MARKER     address of the "software valid" marker (default 0x1FFFFC)
- *   SIM_CMF        file with the CPU's internal flash at 0x400000 (default: zeros)
+ *   SIM_CMF        file with what the CPU sees at 0x400000 (default: zeros)
+ *   SIM_EEPROM     file with the 1 KB serial EEPROM (default: no chip there)
+ *   SIM_IMMR       CPU ID register (default 0x36000802); 0x3500.... has the
+ *                  EEPROM on chip select 2, the others on 0
+ *   SIM_SPI_STUCK  1 = the serial bus never finishes a transfer
  *   SIM_MARKER2    address of the 0x1E0000 block's marker (default 0x1EFFFC)
  *   SIM_REORDER    1 = hand back buffered frames out of order (like the 13
  *                  receive buffers can on the real chip)
@@ -183,6 +187,101 @@ uint32_t hal_read32(uint32_t addr)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+/* ---- serial bus (QSMCM's QSPI) with a 95080 EEPROM on it ---------------- */
+/* Written from the chip manuals, not from spi_eeprom.c: a wrong setup gives
+   wrong data here too, and any write command to the chip ends the test. */
+
+#define QS_BASE 0x705000u
+static uint8_t  qs[0x200];
+static uint8_t  ee[0x400];
+static int      ee_there, spi_stuck, spif_seen;
+static uint32_t immr = 0x36000802u;
+static int      ee_pos, ee_cmd;         /* position in the current selection */
+static uint32_t ee_addr;
+
+static uint32_t q16(uint32_t off) { return ((uint32_t)qs[off] << 8) | qs[off + 1]; }
+uint32_t hal_immr(void) { return immr; }
+
+static uint8_t ee_byte(uint8_t in)
+{
+    uint8_t out = 0xFF;
+    if (ee_pos == 0) {
+        ee_cmd = in;
+        if (in != 0x03 && in != 0x05) {
+            fprintf(stderr, "sim: command 0x%02X sent to the EEPROM -- only reads are allowed\n", in);
+            save_and_exit(6);
+        }
+    } else if (ee_cmd == 0x05) out = 0x00;
+    else if (ee_pos == 1) ee_addr = (uint32_t)in << 8;
+    else if (ee_pos == 2) ee_addr |= in;
+    else out = ee[ee_addr++ & 0x3FFu];
+    ee_pos++;
+    return out;
+}
+
+static void run_queue(void)
+{
+    uint32_t i = q16(0x1C) & 0x1Fu, last = (q16(0x1C) >> 8) & 0x1Fu, spcr0 = q16(0x18);
+    uint32_t bits = (spcr0 >> 10) & 0xFu;
+    /* pins to the QSPI and driven, master, clock mode 0, a sane clock */
+    int wired = (qs[0x16] & 0x7B) == 0x7B && (qs[0x17] & 0x7E) == 0x7E
+                && (spcr0 & 0xC300u) == 0x8000u && (spcr0 & 0xFFu) >= 6
+                && (qs[0x15] & 0x78) == 0x78 && !(q16(0) & 0x8000u);
+    ee_pos = 0;
+    for (;; i = (i + 1) & 0x1F) {
+        uint8_t cmd = qs[0x1C0 + i];
+        uint32_t n = (cmd & 0x40) ? (bits ? bits : 16) : 8, tx = q16(0x180 + 2 * i), rx = 0xFFFF;
+        if (wired && ee_there && (cmd & 0xFu) == (immr >> 16 == 0x3500u ? 2u : 0u)) {
+            rx = 0;
+            if (n == 16) rx = (uint32_t)ee_byte((uint8_t)(tx >> 8)) << 8;
+            rx |= ee_byte((uint8_t)tx);
+        }
+        qs[0x140 + 2 * i] = (uint8_t)(rx >> 8); qs[0x141 + 2 * i] = (uint8_t)rx;
+        if (!(cmd & 0x80)) ee_pos = 0;               /* deselected */
+        if (i == last) break;
+    }
+    qs[0x1A] &= 0x7F;                                /* SPE clears itself */
+    qs[0x1F] |= 0x80; spif_seen = 0;
+}
+
+static uint32_t qs_off(uint32_t addr, uint32_t n)
+{
+    if (addr < QS_BASE || addr + n > QS_BASE + sizeof qs || (n == 2 && (addr & 1))) {
+        fprintf(stderr, "sim: register 0x%X isn't on the serial bus module\n", addr);
+        save_and_exit(3);
+    }
+    return addr - QS_BASE;
+}
+
+uint8_t hal_io_read8(uint32_t addr)
+{
+    uint32_t o = qs_off(addr, 1);
+    if (o == 0x1F && (qs[o] & 0x80)) spif_seen = 1;
+    return qs[o];
+}
+
+uint16_t hal_io_read16(uint32_t addr)
+{
+    uint16_t hi = hal_io_read8(addr);
+    qs_off(addr, 2);
+    return (uint16_t)((hi << 8) | hal_io_read8(addr + 1));
+}
+
+void hal_io_write8(uint32_t addr, uint8_t v)
+{
+    uint32_t o = qs_off(addr, 1);
+    if (o == 0x1F) { if (!(v & 0x80) && spif_seen) qs[o] = 0; return; }
+    qs[o] = v;
+}
+
+void hal_io_write16(uint32_t addr, uint16_t v)
+{
+    uint32_t o = qs_off(addr, 2);
+    hal_io_write8(addr, (uint8_t)(v >> 8));
+    hal_io_write8(addr + 1, (uint8_t)v);
+    if (o == 0x1A && (v & 0x8000u) && !spi_stuck) run_queue();
+}
+
 /* ---- flash -------------------------------------------------------------- */
 
 uint8_t hal_flash_type(void) { return ram[0x0C]; }
@@ -266,6 +365,17 @@ int main(void)
         if (fread(cmf, 1, CMF_SIZE, f) == 0) { fclose(f); return 2; }
         fclose(f);
     }
+    if ((s = getenv("SIM_EEPROM"))) {
+        FILE *f = fopen(s, "rb");
+        if (!f) { perror(s); return 2; }
+        ee_there = fread(ee, 1, sizeof ee, f) == sizeof ee;
+        fclose(f);
+    }
+    if ((s = getenv("SIM_IMMR"))) immr = (uint32_t)strtoul(s, NULL, 0);
+    if ((s = getenv("SIM_SPI_STUCK"))) spi_stuck = atoi(s);
+    memset(qs, 0xA5, 0x1A);                          /* leftovers, not a clean reset */
+    memset(&qs[0x140], 0xA5, 0xA0);
+    qs[0x1F] = 0x80;
     if ((s = getenv("SIM_MARKER"))) marker = (uint32_t)strtoul(s, NULL, 0);
     if ((s = getenv("SIM_MARKER2"))) marker2 = (uint32_t)strtoul(s, NULL, 0);
     if ((s = getenv("SIM_REORDER"))) reorder = atoi(s);

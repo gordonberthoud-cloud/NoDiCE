@@ -2140,14 +2140,14 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self._run(work, kind="read")
 
     def _read_eeprom(self, d, p, ecu, out):
-        """P1 ME9.0 EEPROM data (1 KB at 0x400000) into its own file. Read-only."""
+        """P1 ME9.0 EEPROM (a separate 1 KB chip) into its own file. Read-only."""
         if not self._fast_loader():
             messagebox.showinfo(
                 "EEPROM needs the fast loader", parent=self,
-                message="Volvo's loader can't reach the EEPROM data (it sits in the CPU's own flash at "
-                        "0x400000). Set Loader to \"NoDiCE fast (experimental)\" and try again.")
+                message="Volvo's loader can't read the EEPROM (it is a separate chip next to the "
+                        "main flash). Set Loader to \"NoDiCE fast (experimental)\" and try again.")
             self._status("EEPROM read not started -- choose the NoDiCE fast loader."); return
-        total = fast_ops.EEPROM_AREA[1] - fast_ops.EEPROM_AREA[0]
+        total = fast_ops.fl.EE_SIZE
         def work():
             inc = self._cb_progress(total)
             operations.last_traffic_log = None
