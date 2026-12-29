@@ -146,6 +146,30 @@ def volvo_uds_key(pin, seed):
     return (result & 0xFFFFFF).to_bytes(3, "big")
 
 
+def vag_kwp_fixed_key(seed):
+    """VAG (VW/Audi, TP2.0/KWP2000) default seed->key, matching the old
+    VolvoTools' `generateKeyCommon` exactly (reimplemented from the algorithm,
+    not copied).
+
+    The old tool's KWP flasher authorised with this fixed algorithm, NOT with a
+    PIN and NOT with the ECU's SA2 program: 5 rounds of "rotate the 32-bit seed
+    left by one; if the bit that rotated out of the top was set, XOR with
+    0x5FBD5DBD". `seed` is the 4 seed bytes the ECU returns (big-endian); the
+    result is 4 key bytes (big-endian), as the old tool sent them.
+
+    SA2 (sa2_key) stays available for ECUs that use it; this is the default that
+    reproduces what the old tool did on a VAG car. NEVER TESTED here on a car.
+    """
+    seed = bytes(seed)
+    s = int.from_bytes(seed.rjust(4, b"\x00")[-4:], "big") & MASK32
+    for _ in range(5):
+        top = s & 0x80000000
+        s = ((s << 1) | (s >> 31)) & MASK32
+        if top:
+            s ^= 0x5FBD5DBD
+    return (s & MASK32).to_bytes(4, "big")
+
+
 def pin_to_bytes(pin):
     """A PIN given as an int or hex/decimal string -> 5 bytes (big-endian)."""
     if isinstance(pin, (bytes, bytearray)):
@@ -167,14 +191,20 @@ def build_key_fn(protocol, pin=None, sa2_program=None):
     access, or None if the secret it needs hasn't been supplied.
 
     * Volvo UDS needs the car's 5-byte PIN.
-    * VAG needs the ECU's SA2 challenge bytecode (from its software file).
+    * VAG (tp20/kwp): if an SA2 challenge program is supplied (from the ECU's
+      software file), use it; otherwise fall back to the old tool's fixed
+      `generateKeyCommon` algorithm, which is what the old VolvoTools KWP flash
+      actually used -- so a VAG flash gets a key the same way the old tool did,
+      with no extra input, and SA2 is still there for ECUs that need it.
     """
     if protocol == "uds" and pin is not None:
         pin_bytes = pin_to_bytes(pin)
         return lambda seed: volvo_uds_key(pin_bytes, seed)
-    if protocol in ("tp20", "kwp") and sa2_program:
-        prog = bytes(sa2_program)
-        return lambda seed: sa2_key_bytes(prog, seed)
+    if protocol in ("tp20", "kwp"):
+        if sa2_program:
+            prog = bytes(sa2_program)
+            return lambda seed: sa2_key_bytes(prog, seed)
+        return vag_kwp_fixed_key
     return None
 
 
