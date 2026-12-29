@@ -1,11 +1,12 @@
 """Meanings of Volvo's own fault codes (nodice/volvo_dtc.py)."""
 
+import gzip
 import os
 import re
 import unittest
 from unittest import mock
 
-from nodice import operations, volvo_dtc
+from nodice import obd, operations, volvo_dtc
 
 
 class Meanings(unittest.TestCase):
@@ -41,7 +42,44 @@ class Meanings(unittest.TestCase):
     def test_it_is_in_both_builds(self):
         for spec in ("NoDiCE.spec", "NoDiCE-folder.spec"):
             with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), spec), encoding="utf-8") as fh:
-                self.assertTrue(re.search(r"data/volvo_dtc\.tsv", fh.read()), spec)
+                text = fh.read()
+            for name in (r"data/volvo_dtc\.tsv", r"data/me9_volvo_pcodes\.tsv"):
+                self.assertTrue(re.search(name, text), (spec, name))
+
+
+class PCodes(unittest.TestCase):
+    """The P-code the P1 engine ECU pairs with each of its Volvo codes."""
+
+    def test_codes_seen_on_gordons_car(self):
+        # U0301, P0141 and P0089 are what his other scan tool showed for the first three.
+        for volvo, sae in (("740C", "U0301"), ("2200", "P0141"), ("2900", "P0089"), ("710B", "U0167")):
+            self.assertEqual(volvo_dtc.pcode(f"ECM-{volvo}", p1_ecm=True), sae)
+            self.assertTrue(volvo_dtc.title(f"ECM-{volvo}", p1_ecm=True).startswith(f"{sae}  "))
+            self.assertIn(f"ECM-{volvo} = {sae}", volvo_dtc.detail(f"ECM-{volvo}", p1_ecm=True))
+
+    def test_the_list_is_exactly_what_the_ecu_software_holds(self):
+        path = os.path.join(os.path.dirname(volvo_dtc.PATH), "xref", "volvo_P010BC00.bin.gz")
+        with gzip.open(path, "rb") as fh:
+            image = fh.read()
+        want = {}
+        for i in range(4, 0x33C):       # the range the ECU's own code walks: 4 codes a fault, faults 1-206
+            volvo, sae = (image[base + 2 * i:base + 2 * i + 2] for base in (0x1D54FE, 0x1D4E7E))
+            if volvo != b"\xff\xff":
+                self.assertNotIn(f"ECM-{volvo.hex().upper()}", want)
+                want[f"ECM-{volvo.hex().upper()}"] = obd.decode_dtc(*sae)
+        volvo_dtc.pcode("", True)       # load the list
+        self.assertEqual(volvo_dtc._pcodes, want)
+        self.assertEqual(len(want), 386)
+
+    def test_only_for_a_p1_engine_ecu(self):
+        self.assertIsNone(volvo_dtc.pcode("ECM-2200", p1_ecm=False))
+        self.assertEqual(volvo_dtc.title("ECM-2200"), "Rear oxygen sensor")
+        self.assertIsNone(volvo_dtc.pcode("CEM-2200", p1_ecm=True))
+        self.assertEqual(volvo_dtc.title("ECM-0ABC", p1_ecm=True), volvo_dtc.UNKNOWN)
+
+    def test_the_makers_own_pcodes_show_the_volvo_text(self):
+        self.assertEqual(volvo_dtc.title("ECM-2450", p1_ecm=True), "P1646  Front oxygen sensor, bank 1")
+        self.assertEqual(volvo_dtc.title("ECM-2140", p1_ecm=True), "P1179")
 
 
 if __name__ == "__main__":

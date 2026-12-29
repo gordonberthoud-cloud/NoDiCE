@@ -30,6 +30,7 @@ datas += [("nodice/data/xref", "nodice/data/xref")]
 # The list of supported adapters (Connection page)
 datas += [("nodice/data/supported_adapters.csv", "nodice/data")]
 datas += [("nodice/data/volvo_dtc.tsv", "nodice/data")]
+datas += [("nodice/data/me9_volvo_pcodes.tsv", "nodice/data")]
 
 block_cipher = None
 
