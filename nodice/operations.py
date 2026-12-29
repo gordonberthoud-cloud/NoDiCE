@@ -70,8 +70,9 @@ class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
 
     def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False, recorder=None,
-                 ms_pass_all=False, baudrate=None, listen_only=False):
+                 ms_pass_all=False, baudrate=None, listen_only=False, kline=True):
         self.device = device
+        self.kline = kline             # False: no K-line message, whatever the speed
         self.listen_only = listen_only  # a 250k car may be listened to without its K-line message, nothing more
         self.baudrate = baudrate       # HS speed for just this connection; None = HS_BAUDRATE
         self.ms_pass_all = ms_pass_all
@@ -96,7 +97,7 @@ class D2Connection:
     def __enter__(self):
         baudrate = self.baudrate or HS_BAUDRATE
         self._lib = j2534.shared.acquire(self.device.function_library)
-        if baudrate == kline_bridge.BAUDRATE:
+        if baudrate == kline_bridge.BAUDRATE and self.kline:
             try:
                 self._bridge = kline_bridge.open_bridge(self._lib)
             except Exception as exc:   # not every adapter has a K-line
@@ -706,23 +707,25 @@ LISTEN_BRIDGE_S = 4.0      # a 250k car may only connect its network after the K
 LISTEN_ENOUGH = 5          # this many messages, and the speed is right
 
 
-def find_can_speed(device, pins=p1.PINS_DEFAULT, on_status=None, first=500000):
+def find_can_speed(device, pins=p1.PINS_DEFAULT, on_status=None, first=500000, kline=True):
     """The engine network's speed (500000 or 250000), or None when it's silent.
 
-    Only listens: a message sent at the wrong speed disturbs the car, and at
-    the wrong speed nothing readable comes in. `first` is tried first, so a car
-    of the selected platform is never listened to at another speed.
+    Asks nothing, because a question at the wrong speed disturbs the car. It
+    isn't perfectly quiet: J2534 04.04 has no listen-only mode, so an adapter at
+    the wrong speed marks what it can't read as an error until its CAN chip
+    backs off. So `first`, the selected platform's speed, is tried first.
+    `kline` = may the K-line message for 250k cars run while it listens at 250k?
     """
     on_status = on_status or (lambda m: None)
     speeds = [first] + [b for b in (500000, 250000) if b != first]
     for baud in speeds:
-        on_status(f"Listening to the car's network at {baud // 1000}k (nothing is sent on it)...")
+        on_status(f"Listening to the car's network at {baud // 1000}k (no questions yet)...")
         heard = 0
-        with D2Connection(device, pins, pass_all=True, baudrate=baud, listen_only=True) as conn:
+        with D2Connection(device, pins, pass_all=True, baudrate=baud, listen_only=True, kline=kline) as conn:
             if conn.bridge_error:
                 on_status(f"(The K-line message couldn't be started on this adapter: {conn.bridge_error}. A 250k car "
                           "may stay silent without it.)")
-            wait = LISTEN_BRIDGE_S if baud == kline_bridge.BAUDRATE else LISTEN_S
+            wait = LISTEN_BRIDGE_S if baud == kline_bridge.BAUDRATE and kline else LISTEN_S
             deadline = time.monotonic() + wait
             while time.monotonic() < deadline and heard < LISTEN_ENOUGH:
                 heard += len(conn.can.receive(max_frames=32, timeout_ms=100))
@@ -737,14 +740,29 @@ NOTHING_HEARD = ("Nothing was heard on the car's engine network, at 500k or at 2
                  "port and try other CAN pins (Advanced).")
 
 
+OLDER_CAR = ("An older P2 (up to about mid 2004) or a P80 can stay silent like this too. If it is one, pick P2 (250k) or P80 "
+             "as the platform and press Identify car again.")
+
+
 def identify_car(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
     """The Identify car button. Volvo D2 platforms: find the network speed by
     listening, only then ask who's there, and say which platform fits. The
-    questions are read_identity's, the same ones as always."""
+    questions are read_identity's, the same ones as always.
+
+    With P1 selected the K-line stays unused, unless the network is heard at
+    250k (so it's no P1), and a silent car is asked at the P1's speed anyway,
+    as NoDiCE always did."""
     if platform is not None and registry.protocol(platform) != "d2":
         return read_identity(device, pins, on_status, platform=platform)
     first = HS_BAUDRATE or registry.default_baud(platform)
-    baud = find_can_speed(device, pins, on_status, first)
+    is_p1 = platform in (None, "P1")
+    baud = find_can_speed(device, pins, on_status, first, kline=not is_p1)
+    if baud is None and is_p1:
+        on_status("Heard nothing. Asking anyway, as on any P1...")
+        res = read_identity(device, pins, on_status, platform=platform, baudrate=first)
+        if "vin_error" in res and "ecu_error" in res:
+            res["hint"] = OLDER_CAR
+        return res
     if baud is None:
         return {"silent": NOTHING_HEARD}
     res = read_identity(device, pins, on_status, platform=platform, baudrate=baud)
