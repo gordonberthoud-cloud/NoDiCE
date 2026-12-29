@@ -25,7 +25,7 @@ import time
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
 from . import checksums, checksums_me7, j2534, obd
-from .platforms import p1, generic, kline_bridge, me7, registry, tcu_aw55
+from .platforms import p1, generic, kline_bridge, me7, registry, tcu_aw55, tcu_tf80
 from .protocols import d2, isotp
 from .protocols import uds as uds_proto
 from .protocols import kwp as kwp_proto
@@ -2154,14 +2154,20 @@ TCU_READ_TRIES = 3
 TCU_BLOCKS = (64, 16, 5)      # bigger reads to try; the old tool only ever read 1 byte at a time
 
 
-def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES):
-    """`size` bytes at `addr` from the running TCU (A7)."""
-    params = [(addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, 1, size]
+def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES, gearbox="aw55"):
+    """`size` bytes at `addr` from the running TCU.
+
+    AW55 uses A7 (3-byte address); the Aisin TF-80SC uses B4 21 34 with a
+    4-byte address and only ever one byte at a time (see tcu_tf80)."""
+    if gearbox == "tf80":
+        request_id, params = tcu_tf80.read_request(addr, size)
+    else:
+        request_id, params = [0xA7], [(addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, 1, size]
     for attempt in range(1, tries + 1):
         # The reply doesn't say its address: never take a late one for this one.
         can.clear_rx()
         try:
-            data = d2.request.process(can, tcu_aw55.TCM, [0xA7], params, trim=size > 1)
+            data = d2.request.process(can, tcu_aw55.TCM, request_id, params, trim=size > 1)
             if len(data) < size or (size > 1 and len(data) != size):
                 raise RuntimeError(f"it sent {len(data)} of {size} bytes")
             return data[:size]
@@ -2171,10 +2177,21 @@ def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES):
             time.sleep(0.3)
 
 
-def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status):
+def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status, gearbox="aw55"):
     """[lo, hi) from the running TCU, added to the empty bytearray `data` as it
-    comes in. Starts with single bytes, like the old tool; reads bigger pieces
-    once one came back identical to its single bytes."""
+    comes in. The AW55 (A7) starts with single bytes, like the old tool, then
+    reads bigger pieces once one came back identical to its single bytes. The
+    TF-80SC (B4) is only ever read one byte at a time, and its address 0 can't
+    be read -- the old tool stored a 0 for it and began at 1."""
+    if gearbox == "tf80":
+        while lo + len(data) < hi and not should_stop():
+            at = lo + len(data)
+            if at == 0 and tcu_tf80.ZERO_UNREADABLE:   # address 0 can't be read; the old tool stored 0
+                data += b"\x00"
+            else:
+                data += _tcu_read_bytes(can, at, 1, gearbox="tf80")
+            on_progress(1)
+        return
     piece = None                              # None = not decided yet
     while lo + len(data) < hi and not should_stop():
         at = lo + len(data)
@@ -2200,9 +2217,12 @@ def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status):
 
 
 def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
-             on_status=None, on_progress=None, should_stop=None, platform=None):
-    """Read the AW55 gearbox computer's memory to a file. Read-only: the TCU
-    keeps running, no bootloader and no sleeping buses. NEVER TESTED.
+             on_status=None, on_progress=None, should_stop=None, platform=None, gearbox="aw55"):
+    """Read the automatic gearbox computer's memory to a file. Read-only: the
+    TCU keeps running, no bootloader and no sleeping buses. NEVER TESTED.
+
+    `gearbox` picks the read command: "aw55" (A7, the Aisin AW55-50/51) or
+    "tf80" (B4, the Aisin TF-80SC fitted to later P2/P80/P3).
 
     A read that is stopped or fails keeps what it got (it can take hours), under
     a name that says so. Returns {"bytes" read, "path", "complete"}."""
@@ -2241,7 +2261,8 @@ def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
                         break
                     on_status(f"Reading 0x{hi - lo:X} bytes from 0x{lo:X} of the TCU")
                     parts.append((lo, bytearray()))
-                    _tcu_read_region(conn.can, lo, hi, parts[-1][1], on_progress, should_stop, on_status)
+                    _tcu_read_region(conn.can, lo, hi, parts[-1][1], on_progress, should_stop, on_status,
+                                     gearbox=gearbox)
         except Exception:
             if any(d for _, d in parts):
                 save()                          # then say what went wrong
@@ -2257,9 +2278,10 @@ def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
 
 
 def _tcu_platform_ok(platform):
-    """AW55 work is only for the P1 cars that speak D2; the later ones' TCU is another one."""
+    """Reading the gearbox computer is only for the Volvo D2 cars (P1/P2/P80)."""
     if platform is not None and not registry.has_cap(platform, "tcu"):
-        raise ValueError(f"NoDiCE only knows the P1 AW55 gearbox computer, not the one in {registry.label(platform)}.")
+        raise ValueError("NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), "
+                         f"not {registry.label(platform)}.")
 
 
 # ---------------------------------------------------------------------------

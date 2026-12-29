@@ -10,16 +10,20 @@ import os
 
 from .. import operations
 from ..platforms import registry as platforms
-from ..platforms import tcu_aw55
+from ..platforms import tcu_aw55, tcu_tf80
 from . import dialogs as messagebox
 from . import theme
 
 UNTESTED_TITLE = "TCU: untested ever before"
 
+# value -> (gearbox, whole). The AW55 (A7) can read its whole 512 KB flash; the
+# TF-80SC (B4) size isn't known, so it's offered as a custom range only.
 TCU_READ_AREAS = (
-    ("Whole TCU flash (512 KB file)", "tcu"),
-    ("Custom address and size...", "custom"),
+    ("Whole AW55 flash (512 KB file)", "tcu"),
+    ("AW55: custom address and size...", "custom"),
+    ("TF-80SC: custom address and size...", "tf80_custom"),
 )
+_TCU_GEARBOX = {"tcu": "aw55", "custom": "aw55", "tf80_custom": "tf80"}
 
 
 class TcuMixin:
@@ -38,7 +42,8 @@ class TcuMixin:
             "Reading only asks the TCU for its memory. Flashing erases it: if that goes wrong, the car may not "
             "drive until the TCU is fixed or replaced.\n\n"
             f"{tcu_aw55.CHECKSUM_WARNING}\n\n"
-            "It's made for the P1 five-cylinder petrol automatic (Aisin AW55-50/51). Try it on a spare TCU first."))
+            "Reading works for the Aisin AW55-50/51 and, on later P2/P80, the TF-80SC (pick which under the read "
+            "area). Flashing is only built for the AW55 (the Saab method). Try it on a spare TCU first."))
 
     def _tcu_here(self):
         """False, after saying so, if this car's TCU isn't the one NoDiCE knows."""
@@ -46,7 +51,7 @@ class TcuMixin:
         if platforms.has_cap(plat, "tcu"):
             return True
         messagebox.showinfo("Not for this car", parent=self, message=(
-            f"NoDiCE only knows the P1 AW55 gearbox computer, not the one in {platforms.label(plat)}. "
+            f"NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), not {platforms.label(plat)}. "
             "Nothing was sent to the car."))
         self._status("Not started: no TCU support for this platform.")
         return False
@@ -68,7 +73,9 @@ class TcuMixin:
     def _tcu_read(self, d, p, out):
         if not self._tcu_here():
             return
-        whole = self._read_area() != "custom"
+        area = self._read_area()
+        gearbox = _TCU_GEARBOX.get(area, "aw55")
+        whole = area == "tcu"
         if whole:
             regions, image_size = [tcu_aw55.WHOLE], tcu_aw55.IMAGE_SIZE
         else:
@@ -87,7 +94,8 @@ class TcuMixin:
             operations.last_traffic_log = None
             try:
                 res = operations.read_tcu(d, regions, out, image_size, pins=p, on_status=self._cb_status(),
-                                          on_progress=inc, should_stop=self._should_stop_or_pause, platform=plat)
+                                          on_progress=inc, should_stop=self._should_stop_or_pause, platform=plat,
+                                          gearbox=gearbox)
                 self._post("log", ("flasher", f"  Read {res['bytes']} bytes of the TCU -> {res['path']}"))
                 if whole and res["complete"]:
                     self._post("log", ("flasher", "  " + self._tcu_checksum_note(out)))
