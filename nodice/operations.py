@@ -785,6 +785,7 @@ def identify_car(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
     With P1 selected the K-line stays unused, unless the network is heard at
     250k (so it's no P1), and a silent car is asked at the P1's speed anyway,
     as NoDiCE always did."""
+    on_status = on_status or (lambda m: None)
     if platform is not None and registry.protocol(platform) != "d2":
         return read_identity(device, pins, on_status, platform=platform)
     first = HS_BAUDRATE or registry.default_baud(platform)
