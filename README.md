@@ -20,17 +20,14 @@ the app but are **not tested on a real car** — see [Platforms](#platforms) and
 2. Run it. It installs into `Program Files\NoDiCE` and adds a Start Menu entry,
    an optional desktop shortcut, and an uninstall entry in *Settings → Apps*.
 
-**To update:** click **Check for Updates** in the app (Settings page). It
-downloads the newer installer, which replaces NoDiCE and restarts it. Your
+**To update:** NoDiCE looks for a newer version when it starts and asks whether
+to install it now or later (offline, it says nothing). **Check for Updates** on
+the Settings page does the same at any time. It downloads the newer installer,
+which replaces NoDiCE and restarts it. No GitHub account or key is needed. Your
 logs, CSVs and presets are never touched.
 
 The exe is **32-bit on purpose** — J2534 adapter drivers (including the
 MongoosePro's) are 32-bit, and a 64-bit program can't load them.
-
-> **Private-repo key:** while the GitHub project is private, the first
-> **Check for Updates** asks you to paste a read-only GitHub token. The dialog
-> walks you through making one and saves it only on your PC
-> (`%APPDATA%\NoDiCE\github-key.txt`).
 
 ---
 

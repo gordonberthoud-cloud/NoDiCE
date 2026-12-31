@@ -6,15 +6,6 @@ import unittest
 from unittest import mock
 
 from nodice import updater
-from tests.test_updater import _fake_resp
-
-
-def _release(tag):
-    return {"tag_name": tag, "assets": [
-        {"name": "NoDiCE.exe", "url": "https://api/asset/exe", "browser_download_url": "https://dl/NoDiCE.exe"},
-        {"name": "NoDiCE-Setup.exe", "url": "https://api/asset/setup",
-         "browser_download_url": "https://dl/NoDiCE-Setup.exe"},
-    ]}
 
 
 class InstalledDetection(unittest.TestCase):
@@ -31,25 +22,6 @@ class InstalledDetection(unittest.TestCase):
             self.assertFalse(updater.is_installed())
 
 
-class AssetChoice(unittest.TestCase):
-    def _check(self, installed):
-        with mock.patch.object(updater, "__version__", "0.3.1"), \
-             mock.patch.object(updater, "is_installed", return_value=installed), \
-             mock.patch.object(updater, "_api_request", return_value=_fake_resp(_release("v0.3.2"))):
-            return updater._release_check()
-
-    def test_installed_copy_wants_setup(self):
-        res = self._check(True)
-        self.assertEqual(res["kind"], "installer")
-        self.assertEqual(res["api_url"], "https://api/asset/setup")
-
-    def test_portable_copy_also_uses_the_installer(self):
-        # Releases carry only NoDiCE-Setup.exe since v0.4.0.
-        res = self._check(False)
-        self.assertEqual(res["kind"], "installer")
-        self.assertNotEqual(res["api_url"], "https://api/asset/exe")
-
-
 class InstallerApply(unittest.TestCase):
     def test_downloads_then_runs_setup_silently(self):
         def fake_download(info, dest):
@@ -63,6 +35,13 @@ class InstallerApply(unittest.TestCase):
         self.assertTrue(setup.endswith("NoDiCE-Setup.exe"))
         self.assertIn("/RELAUNCH=1", updater.SETUP_ARGS)
         self.assertIn("/VERYSILENT", updater.SETUP_ARGS)   # no plain installer window
+
+    def test_a_job_started_during_the_download_is_not_cut_off(self):
+        with mock.patch.object(updater, "_download", return_value=None), \
+             mock.patch.object(updater, "_launch_installer") as launch:
+            res = updater._release_apply({"kind": "installer"}, ready=lambda: False)
+        self.assertEqual(res["status"], "not_now")
+        launch.assert_not_called()
 
     def test_declined_permission_keeps_app_running(self):
         with mock.patch.object(updater, "_download", return_value=None), \

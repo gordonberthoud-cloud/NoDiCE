@@ -45,7 +45,6 @@ from .. import presets
 from . import theme
 from .liveplot import LivePlotSlot
 from .param_dialog import ParamDialog
-from .key_dialog import GitHubKeyDialog
 from .a2l_dialog import A2LPicker, A2LState
 from ..logging_params import a2l_corrections, clash, clash_text, duplicates
 from .flash_warning import FlashWarningDialog, GO_TO_READ, PROCEED
@@ -771,19 +770,24 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 message="NoDiCE is still talking to the car.\n\nClosing now stops it. Stopping a FLASH part-way "
                         "can leave the ECU unable to start until it's flashed again.\n\nClose anyway?"):
             return
+        if self._keep_logger_changes("Save them before closing?"):
+            self._shutdown()
+
+    def _keep_logger_changes(self, question):
+        """Offer to save unsaved logger changes. False = don't close after all."""
         if self.params and self._logger_dirty():
             ans = messagebox.askyesnocancel(
                 "Unsaved logger changes", parent=self,
                 message="Your logger parameters or plot layout have changed "
-                        "since you last saved.\n\nSave them before closing?")
+                        f"since you last saved.\n\n{question}")
             if ans is None:
-                return               # Cancel -> stay open
-            if ans:                  # Yes -> save, then close
+                return False         # Cancel -> stay open
+            if ans:                  # Yes -> save first
                 self._save_params()
                 if self.params and self._logger_dirty():
-                    return           # save was cancelled at the file dialog
-            # No -> fall through and close without saving
-        self._shutdown()
+                    return False     # save was cancelled at the file dialog
+            # No -> close without saving
+        return True
 
     def _shutdown(self):
         """Close for good. Every step is guarded so one failing can't stop the
@@ -1721,6 +1725,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         `need`: what the adapter has to be good for, if that isn't `kind` (limits.py)."""
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return False
+        if self._update_starting():
+            return False
         if self.selected_device() is None:
             self._status(f"No adapter selected (Connection page → {'Search' if self.wireless_on else 'Refresh'}).")
             return False
@@ -3416,7 +3422,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             return
         if self.busy:
             self._status("Busy -- wait for the current action to finish."); return
-        if self._can_tab_connected():
+        if self._update_starting() or self._can_tab_connected():
             return
         if not self._platform_ok():
             return
@@ -3834,6 +3840,80 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                  f"({nbytes} bytes) • {rate}")
 
     # -- updater --------------------------------------------------------------
+    UPDATE_RETRY_MS = 5000
+    _closing = False
+    _installing = False              # an update's installer is starting, which closes NoDiCE
+
+    def check_updates_at_start(self):
+        """Look for a newer NoDiCE without a word (Gordon 2026-12-31): offline,
+        or nothing newer = nothing happens. A copy run from source is left
+        alone, since git could ask for a sign-in."""
+        if not updater.is_frozen():
+            return
+
+        def work():
+            try:
+                res = updater.check_for_updates(timeout=15)
+            except Exception:  # noqa: BLE001 - never worth bothering anyone at start
+                return
+            if res.get("status") == "available":
+                self._post("update_found", res)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _offer_update(self, res):
+        """Update now or later? Waits while the car is being talked to or another popup is up."""
+        if self._closing or self._installing or self._update_btn.cget("state") == "disabled":
+            return                   # closing, or Check for Updates was clicked meanwhile
+        try:
+            other = self.grab_current() is not None
+        except (KeyError, tk.TclError):
+            other = True
+        if other or self._needs_awake():
+            self.after(self.UPDATE_RETRY_MS, lambda: self._offer_update(res))
+            return
+        if messagebox.askaction("Update found", parent=self, action="Update now", cancel="Later",
+                                message=self._update_text(res)):
+            self._install_update(res)
+        else:
+            self._status("Update not installed. It's in Settings > Check for Updates whenever you're ready.")
+
+    @staticmethod
+    def _update_text(res):
+        ver = res.get("version")
+        what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
+        return (f"{what}\n\nNoDiCE closes, installs it quietly in the background, and "
+                "reopens by itself in about half a minute. (Windows may ask "
+                "you to allow the install first.)")
+
+    def _ready_for_installer(self):
+        """The download is done. The installer closes NoDiCE, so it must not
+        start during a job, and no job may start after this says yes."""
+        self._installing = True      # first, so a job can't slip in between
+        if self._needs_awake():
+            self._installing = False
+        return self._installing
+
+    def _update_starting(self):
+        if self._installing:
+            self._status("NoDiCE is installing an update and restarts in a moment.")
+        return self._installing
+
+    def _install_update(self, res):
+        if not self._keep_logger_changes("Save them before NoDiCE restarts?"):
+            self._status("Update not installed.")
+            self._update_btn.configure(state="normal", text="Check for Updates")
+            return
+        self._update_btn.configure(state="disabled", text="Installing…")
+        self._status(res.get("message", "Update found, installing…"))
+
+        def work():
+            try:
+                ar = updater.apply_update(res, ready=self._ready_for_installer)
+            except Exception as exc:
+                ar = {"status": "error", "message": str(exc)}
+            self._post("update_applied", ar)
+        threading.Thread(target=work, daemon=True).start()
+
     def _on_check_updates(self):
         if self.busy:
             messagebox.showinfo("Wait for the job to finish", parent=self,
@@ -3857,41 +3937,18 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             self._status("Update found. It will install when you check again after the current job.")
             return
         if status == "available":
-            ver = res.get("version")
-            what = f"NoDiCE {ver} is available (you have v{__version__})." if ver else "A new version is available."
-            if not messagebox.askyesno("Update found", parent=self,
-                                       message=f"Update found, would you like to install now?\n\n{what}\n"
-                                               "NoDiCE closes, installs it quietly in the background, and "
-                                               "reopens by itself in about half a minute. (Windows may ask "
-                                               "you to allow the install first.)"):
+            if not messagebox.askaction("Update found", parent=self, action="Update now", cancel="Later",
+                                        message=self._update_text(res)):
                 self._update_btn.configure(state="normal", text="Check for Updates")
                 self._status("Update not installed. Check for Updates again whenever you're ready.")
                 return
-            # Install it, then relaunch.
-            self._update_btn.configure(state="disabled", text="Installing…")
-            self._status(res.get("message", "Update found, installing…"))
-            def work():
-                try:
-                    ar = updater.apply_update(res)
-                except Exception as exc:
-                    ar = {"status": "error", "message": str(exc)}
-                self._post("update_applied", ar)
-            threading.Thread(target=work, daemon=True).start()
+            self._install_update(res)
             return
 
         self._update_btn.configure(state="normal", text="Check for Updates")
         if status == "up_to_date":
             self._status("You're up to date.")
             messagebox.showinfo("NoDiCE", parent=self, message="You're up to date. \U0001f389")
-        elif status in ("no_auth", "bad_key"):
-            # Private repo: ask for the GitHub key once, save it, check again.
-            self._status("Updates need your GitHub key (one-time).")
-            key = GitHubKeyDialog(self, reason=res.get("message", "")).show()
-            if key:
-                updater.save_token(key)
-                self._on_check_updates()
-            else:
-                self._status("Update check cancelled.")
         elif status == "no_git":
             self._status("Auto-update isn't available.")
             messagebox.showwarning("NoDiCE", parent=self, message=res.get("message", ""))
@@ -3905,6 +3962,13 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             # The installer closes us, installs, and starts the new version.
             self._status("Installing the update…")
             self.after(300, self.destroy)
+            return
+        self._installing = False
+        if res.get("status") == "not_now":
+            # A job, the Logger or the CAN page started during the download.
+            self._update_btn.configure(state="normal", text="Check for Updates")
+            self._post("log", (self._job_log, "Update not installed: NoDiCE is talking to the car. "
+                                              "Check for Updates again when it's done."))
             return
         if res.get("status") == "ok":
             self._status("Updated, restarting.")
@@ -4006,6 +4070,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                         self._logger_disconnected()
                 elif kind == "update_result":
                     self._handle_update_result(payload)
+                elif kind == "update_found":
+                    self.after(0, lambda res=payload: self._offer_update(res))
                 elif kind == "log_saved":
                     self._log_saved(payload)
                 elif kind == "update_applied":
@@ -4101,6 +4167,7 @@ def main():
     watchdog.start(app)          # freeze -> Error Log + reinstall / close / wait
     if previous is not None:
         app.after(1200, lambda: app._after_unclean_exit(previous))
+    app.after(2500, app.check_updates_at_start)
     rescue.run_mainloop(app)
     rescue.mark_clean_exit()
 

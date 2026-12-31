@@ -129,6 +129,8 @@ class CanBusPage(ctk.CTkFrame):
         if app.busy:
             app._status("Busy -- wait for the current action to finish.")
             return
+        if app._update_starting():
+            return
         if app._connected and not app.release_logger(self):
             return
         device = app.selected_device()

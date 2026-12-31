@@ -98,25 +98,14 @@ class HangReport(unittest.TestCase):
 
 class LatestInstaller(unittest.TestCase):
     def test_same_version_can_be_reinstalled(self):
-        release = {"tag_name": "v9.9.9", "assets": [
-            {"name": "NoDiCE-Setup.exe", "url": "api", "browser_download_url": "web"}]}
-
-        class Resp(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        with mock.patch.object(updater, "_release_check", return_value={"status": "up_to_date"}), \
-                mock.patch.object(updater, "_api_request", return_value=Resp(json.dumps(release).encode())):
+        page = "https://github.com/x/releases/tag/v" + updater.__version__
+        with mock.patch.object(updater, "_final_url", return_value=page):
             info = updater.latest_installer()
-        self.assertEqual(info["status"], "available")
-        self.assertEqual(info["kind"], "installer")
-        self.assertEqual(info["browser_url"], "web")
+        self.assertEqual((info["status"], info["kind"]), ("available", "installer"))
+        self.assertTrue(info["browser_url"].endswith(f"/v{updater.__version__}/NoDiCE-Setup.exe"))
 
     def test_error_passed_through(self):
-        with mock.patch.object(updater, "_release_check",
+        with mock.patch.object(updater, "_latest_release",
                                return_value={"status": "error", "message": "offline"}):
             self.assertEqual(updater.latest_installer()["status"], "error")
 
