@@ -54,6 +54,39 @@ _NRC = {
 }
 
 
+# Negative-response codes that mean "you have to unlock the ECU first": the
+# command itself is fine, the ECU just wants security access (the PIN) before it
+# will do it. Reading memory (0x23) on a Volvo UDS ECU is normally gated this way.
+_NEEDS_UNLOCK = {0x33, 0x35, 0x36, 0x37}
+
+# A plain, actionable sentence per code, for the user. Kept separate from the
+# short _NRC name so messages can explain what to do, not just what went wrong.
+_NRC_ADVICE = {
+    0x10: "The ECU rejected the request without saying why.",
+    0x11: "This ECU doesn't support that command.",
+    0x12: "This ECU doesn't support that form of the command.",
+    0x13: "The request was the wrong length for this ECU.",
+    0x22: "The ECU won't do this in its current state (for example the engine is "
+          "running, or it isn't in the right diagnostic session).",
+    0x24: "The command arrived out of order -- a step it expects first was missed.",
+    0x31: "The address or size isn't valid for this ECU -- wrong for this software, "
+          "or not readable/writable here.",
+    0x33: "The ECU needs a security unlock (its PIN) before it will do this.",
+    0x35: "The security unlock was refused -- the PIN/key was wrong.",
+    0x36: "Too many failed unlock attempts: the ECU has locked out security access. "
+          "Turn the ignition off and on, then wait before trying again.",
+    0x37: "The ECU is making you wait before the next unlock attempt.",
+    0x72: "The ECU reported a programming failure.",
+    0x7E: "This ECU doesn't support that command in the current session.",
+    0x7F: "This ECU doesn't support that command in the current session.",
+}
+
+
+def advice(nrc):
+    """A plain, actionable sentence for a negative-response code, or '' if none."""
+    return _NRC_ADVICE.get(nrc, "")
+
+
 class UdsError(Exception):
     """A UDS negative response. `.nrc` is the raw code."""
 
@@ -62,6 +95,17 @@ class UdsError(Exception):
         self.nrc = nrc
         name = _NRC.get(nrc, f"code 0x{nrc:02X}")
         super().__init__(f"ECU refused service 0x{sid:02X}: {name}")
+
+    @property
+    def needs_unlock(self):
+        """True when the ECU refused because it wants security access (the PIN)
+        first, not because the command or address is wrong."""
+        return self.nrc in _NEEDS_UNLOCK
+
+    @property
+    def advice(self):
+        """A plain, actionable sentence for the user, or '' if none."""
+        return _NRC_ADVICE.get(self.nrc, "")
 
 
 class UdsClient:

@@ -255,6 +255,19 @@ def _client_read_dtcs(conn, on_status):
     return client.read_dtcs()   # KWP/TP20 both expose read_dtcs
 
 
+def _uds_read_refused(exc, address):
+    """Turn a UDS negative response during a memory read into a plain message
+    that says what to do -- in particular, that a locked ECU needs its PIN."""
+    where = f"at 0x{address:X}"
+    if exc.needs_unlock:
+        return (f"The ECU refused to read memory {where} because it needs a security "
+                f"unlock (its PIN) first. {exc.advice} NoDiCE does not send the PIN on "
+                f"the read yet, so reading this ECU needs the PIN step wired in (and the "
+                f"PIN itself). ({exc})")
+    tail = f" {exc.advice}" if exc.advice else ""
+    return f"The ECU refused to read memory {where}.{tail} ({exc})"
+
+
 def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_size,
                          pins, on_status, on_progress, should_stop):
     """Read regions from a UDS/KWP ECU via the upload service. NEVER TESTED."""
@@ -294,8 +307,11 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
                     off = 0
                     while off < size and not should_stop():
                         block = min(0x100, size - off)
-                        data += client.read_memory_by_address(lo + off, block,
-                                                              addr_bytes=4, size_bytes=2)
+                        try:
+                            data += client.read_memory_by_address(lo + off, block,
+                                                                  addr_bytes=4, size_bytes=2)
+                        except uds_proto.UdsError as exc:
+                            raise RuntimeError(_uds_read_refused(exc, lo + off)) from exc
                         off += block
                         on_progress(base + off)
                     data = bytes(data)
@@ -1814,6 +1830,7 @@ class UdsLoggerSession(LoggerSession):
         super().__init__(device, parameters, pins=pins)
         self._platform = platform
         self._refused = set()
+        self._needs_unlock = False
         self._say = on_status or (lambda m: None)
 
     def _open(self):
@@ -1821,6 +1838,7 @@ class UdsLoggerSession(LoggerSession):
 
     def _register(self, can):
         self._refused = set()
+        self._needs_unlock = False
 
     def _poll(self, can):
         values, answered, last = [], 0, None
@@ -1836,7 +1854,13 @@ class UdsLoggerSession(LoggerSession):
                 last = exc
                 values.append(0)
                 self._refused.add(key)
-                self._say(f"{param.name}: the ECU refused this address ({exc}); skipping it.")
+                if exc.needs_unlock:
+                    self._needs_unlock = True
+                    self._say(f"{param.name}: the ECU needs a security unlock (its PIN) to read "
+                              f"this address. {exc.advice} Skipping it.")
+                else:
+                    tail = f" {exc.advice}" if exc.advice else ""
+                    self._say(f"{param.name}: the ECU refused this address ({exc}).{tail} Skipping it.")
                 continue
             except Exception as exc:  # noqa: BLE001 - transient (timeout/transport)
                 last = exc
@@ -1847,6 +1871,12 @@ class UdsLoggerSession(LoggerSession):
             answered += 1
         if answered == 0:
             if self.parameters and all((p.addr, p.size) in self._refused for p in self.parameters):
+                if self._needs_unlock:
+                    raise RuntimeError(
+                        "The ECU refused every channel because it needs a security unlock (its "
+                        "PIN) before it will read memory. NoDiCE does not send the PIN while "
+                        "logging yet, so logging RAM on this ECU needs the PIN step wired in (and "
+                        "the PIN itself).")
                 raise RuntimeError(
                     "The ECU refused every channel. Read Memory By Address (0x23) may be "
                     "restricted on this ECU, or the addresses are wrong for this software.")
