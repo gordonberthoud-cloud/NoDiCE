@@ -13,7 +13,7 @@ from unittest import mock
 from nodice import fast_ops, operations
 from nodice.can.frame import CanFrame
 from nodice.logging_params import LogParameter, load_parameters, save_parameters
-from nodice.platforms import p1, registry, tcu_aw55 as tcu
+from nodice.platforms import p1, registry, tcu_aw55 as tcu, tcu_tf80
 from nodice.protocols.d2 import bootloader as bl
 from nodice.protocols.d2.framing import encode_request
 
@@ -203,8 +203,8 @@ class Read(WithTcu):
         operations.dump_regions(None, tcu.TCM, [(0x8000, 0x8010)], os.path.join(self.dir, "a.bin"), platform="P1")
         self.assertFalse(can.boot)
 
-    def test_only_on_p1(self):
-        with self.assertRaisesRegex(ValueError, "P1 AW55"):
+    def test_refused_on_non_d2_platforms(self):
+        with self.assertRaisesRegex(ValueError, "gearbox"):
             self.read(FakeTcu(b""), [(0x8000, 0x8010)], platform="P3")
         self.assertFalse(self.opened.called)
 
@@ -242,11 +242,24 @@ class Flash(WithTcu):
         for kw, why in cases:
             with self.assertRaisesRegex(ValueError, why):
                 operations.flash_firmware(None, tcu.TCM, platform="P1", **kw)
+        # Flashing the gearbox is P1-only: refused on EVERY other platform before
+        # any car traffic -- the non-D2 cars have no gearbox support, and P2/P2_250/P80
+        # can only READ it (they may carry a TF-80SC, whose flash isn't built).
         for plat in registry.PLATFORMS:
             if plat != "P1":
-                with self.assertRaisesRegex(ValueError, "P1 AW55"):
+                with self.assertRaisesRegex(ValueError, "gearbox"):
                     operations.flash_firmware(None, tcu.TCM, self.file(good), platform=plat)
         self.assertFalse(self.opened.called)
+
+    def test_gearbox_flash_is_p1_only_but_read_is_not(self):
+        self.connect(FakeTcu(image(), biggest=16))
+        for plat in ("P2", "P2_250", "P80"):
+            with self.assertRaisesRegex(ValueError, "only FLASH the P1"):
+                operations.flash_firmware(None, tcu.TCM, self.file(image()), platform=plat)
+        self.assertFalse(self.opened.called, "flash must be refused before any car traffic")
+        # but reading the gearbox IS allowed on those platforms
+        res = operations.read_tcu(None, [(0x8000, 0x8040)], os.path.join(self.dir, "r.bin"), platform="P2")
+        self.assertEqual(res["bytes"], 0x40)
 
     def test_the_engine_ecus_loaders_are_refused(self):
         with self.assertRaisesRegex(ValueError, "engine ECU"):
@@ -341,10 +354,86 @@ class LongReplies(unittest.TestCase):
             self.assertEqual(request.process(can, 0x7A, [0xAE, 0x11], trim=True), bytes(range(n)))
 
 
+class FakeTf80:
+    """A pretend Aisin TF-80SC: answers the old tool's B4 21 34 read (4-byte
+    big-endian address, one byte at a time), reassembling the two-frame request.
+    Address 0 can't be read, like the real TCU."""
+
+    def __init__(self, mem):
+        self.mem = bytearray(mem)
+        self.queue, self.asked, self._buf = [], [], bytearray()
+
+    def send(self, frame, timeout_ms=200):
+        d = bytes(frame.data)
+        prefix = d[0]
+        if prefix & 0x80:                       # first frame of a request
+            self._buf = bytearray()
+        valid = (prefix & 0x0F) - 8 if prefix & 0xC0 else 7
+        self._buf += d[1:1 + max(0, valid)]
+        if not prefix & 0x40:                   # wait for the last frame
+            return
+        logical = bytes(self._buf)              # [ecu, B4, 21, 34, a3, a2, a1, a0, size]
+        if len(logical) < 9 or logical[1:4] != bytes(tcu_tf80.READ_CMD):
+            return
+        addr, size = int.from_bytes(logical[4:8], "big"), logical[8]
+        self.asked.append(addr)
+        if addr == 0:                           # the TF-80SC refuses address 0
+            return
+        self.queue += [f.data for f in encode_request(tcu.TCM, [0xF4, 0x21, 0x34],
+                                                       self.mem[addr:addr + size])]
+
+    def send_many(self, frames, timeout_ms=200):
+        for f in frames:
+            self.send(f)
+
+    def receive_one(self, timeout_ms=1000):
+        return CanFrame(1, self.queue.pop(0), extended=True) if self.queue else None
+
+    def clear_rx(self):
+        self.queue.clear()
+
+    clear_tx = clear_rx
+
+
+class Tf80Read(WithTcu):
+    def read(self, can, regions, platform="P2", **kw):
+        self.connect(can)
+        self.said = []
+        return operations.read_tcu(None, regions, os.path.join(self.dir, "out.bin"),
+                                   on_status=self.said.append, platform=platform, gearbox="tf80", **kw)
+
+    def test_reads_one_byte_at_a_time_with_the_b4_command(self):
+        mem = random.Random(5).randbytes(0x200)
+        res = self.read(FakeTf80(mem), [(0x100, 0x180)])
+        self.assertTrue(res["complete"])
+        self.assertEqual(self.saved(res["path"]), mem[0x100:0x180])
+
+    def test_address_zero_is_stored_as_zero_and_never_asked(self):
+        mem = bytearray(random.Random(6).randbytes(0x40)); mem[0] = 0xAB
+        can = FakeTf80(mem)
+        res = self.read(can, [(0, 0x10)])
+        got = self.saved(res["path"])
+        self.assertEqual(got[0], 0)                 # stored 0, not the real 0xAB
+        self.assertEqual(got[1:], mem[1:0x10])
+        self.assertNotIn(0, can.asked)              # never asked the TCU for address 0
+
+    def test_p3_and_other_non_d2_platforms_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "gearbox"):
+            operations.read_tcu(None, [(0, 1)], os.path.join(self.dir, "x.bin"),
+                                 platform="P3", gearbox="tf80")
+
+    def test_request_builder_matches_the_old_tool(self):
+        # createReadTCMTF80DataByAddr: B4 21 34 + 4-byte BE address + size.
+        self.assertEqual(tcu_tf80.read_request(0x01C9_1E40, 1),
+                         ([0xB4, 0x21, 0x34], [0x01, 0xC9, 0x1E, 0x40, 1]))
+
+
 class Listed(unittest.TestCase):
     def test_dtc_page_and_capability(self):
         self.assertIn(tcu.MODULE, registry.dtc_modules("P1"))
-        self.assertEqual([p for p in registry.PLATFORMS if registry.has_cap(p, "tcu")], ["P1"])
+        # The gearbox (TCU) is now offered on every Volvo D2 platform, not just P1.
+        self.assertEqual([p for p in registry.PLATFORMS if registry.has_cap(p, "tcu")],
+                         ["P1", "P2", "P2_250", "P80"])
 
 
 if __name__ == "__main__":

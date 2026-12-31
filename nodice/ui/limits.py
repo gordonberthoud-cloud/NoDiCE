@@ -23,6 +23,9 @@ DROPS = ("If the connection drops while the boot area is being written, the ECU 
          "bench. So over Wireless this needs an adapter that keeps the file and finishes the flash by itself, like the "
          "WiCAN Pro does for the P1 engine ECU. Here this PC sends every byte.")
 
+CAN_ONLY = ("This kind of adapter only does CAN here. A Volvo with a 250k network (older P2, and P80) also needs a K-line, "
+            "so use a wired J2534 adapter that has one (Connection page → Advanced → Check K-line).")
+
 CATCH_SENDS = 100       # messages a second that surely put one in the ECU's 20 ms after power-up
 
 
@@ -59,12 +62,54 @@ class LimitsMixin:
         return (widget is self._connect_btn and self._connected
                 or widget is self.canbus._conn_btn and self.canbus.connected)
 
+    # -- the K-line of 250k Volvos ----------------------------------------------------
+    def _needs_kline(self):
+        """The same rule as operations.D2Connection: every D2 connection at 250k."""
+        return (platforms.protocol(self.selected_platform()) == "d2"
+                and self.selected_baud() == operations.kline_bridge.BAUDRATE)
+
+    def _can_only(self):
+        return self.wireless_on or self.selected_elm() is not None
+
+    def _kline_first(self, fn, log):
+        """The job `fn`, with the adapter's K-line checked before it when this car needs one."""
+        if not self._needs_kline():
+            return fn
+        device = self.selected_device()
+
+        def job():
+            self._post("status", "Checking the adapter's K-line...")
+            ok, text = operations.check_kline(device)
+            if not ok:
+                raise RuntimeError("Not started, and nothing was sent to the car. " + text)
+            self._post("log", (log, "  " + text))
+            fn()
+        return job
+
+    def _on_kline(self):
+        """Connection page, Advanced: does this adapter have a K-line?"""
+        device = self.selected_device()
+        if device is None:
+            self._status("No adapter selected."); return
+        if self._can_only():
+            self._log(self.conn_log, "K-line check: " + CAN_ONLY)
+            self._status("No K-line over this adapter."); return
+
+        def work():
+            ok, text = operations.check_kline(device)
+            self._post("log", ("conn", "  " + text))
+            self._post("status", "The adapter offers a K-line." if ok else "The K-line didn't open. See Messages.")
+        if self._run(work, log="conn", car=False):
+            self._log(self.conn_log, f"Checking the K-line of {device.name} (nothing is sent) ...")
+
     # -- the reasons ------------------------------------------------------------------
     def _why_not(self, need):
         """Why the picked adapter can't do this, or "". (Nothing is known about one that wasn't tested.)"""
         if need == "boot":
             return DROPS if self.wireless_on and not self.wican_does_it() else ""
         adapter = self.selected_elm()
+        if self._needs_kline() and self._can_only():
+            return CAN_ONLY
         why = self._elm_why_not(adapter, need) if adapter is not None else ""
         if not why and need == "flash":
             why = self._file_why_not()
@@ -148,7 +193,8 @@ class LimitsMixin:
         path = self.flash_fw.get().strip()
         try:
             plan = path and operations.flash_plan(self.selected_ecu(), path, int(self.flash_base.get(), 0),
-                                                  self.flash_sbl.get().strip() or None, self._flash_start())
+                                                  self.flash_sbl.get().strip() or None, self._flash_start(),
+                                                  self.selected_platform())
         except (ValueError, OSError):
             return ""                                  # Flash says what's wrong with it
         return self._plan_why_not(plan) if plan else ""
@@ -165,6 +211,8 @@ class LimitsMixin:
     # -- pressed anyway (a menu, or before the first test) --------------------------------
     def _adapter_allows(self, need):
         """May the picked adapter do this? Says why not, or offers to test it."""
+        if self._needs_kline() and self._can_only():
+            return self._say_why_not(need, CAN_ONLY)
         adapter = self.selected_elm()
         if adapter is not None and self._elm_untested(adapter, need):
             if messagebox.askyesno("Test this adapter first", parent=self, message=(

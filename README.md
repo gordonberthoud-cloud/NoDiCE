@@ -20,17 +20,14 @@ the app but are **not tested on a real car** — see [Platforms](#platforms) and
 2. Run it. It installs into `Program Files\NoDiCE` and adds a Start Menu entry,
    an optional desktop shortcut, and an uninstall entry in *Settings → Apps*.
 
-**To update:** click **Check for Updates** in the app (Settings page). It
-downloads the newer installer, which replaces NoDiCE and restarts it. Your
+**To update:** NoDiCE looks for a newer version when it starts and asks whether
+to install it now or later (offline, it says nothing). **Check for Updates** on
+the Settings page does the same at any time. It downloads the newer installer,
+which replaces NoDiCE and restarts it. No GitHub account or key is needed. Your
 logs, CSVs and presets are never touched.
 
 The exe is **32-bit on purpose** — J2534 adapter drivers (including the
 MongoosePro's) are 32-bit, and a 64-bit program can't load them.
-
-> **Private-repo key:** while the GitHub project is private, the first
-> **Check for Updates** asks you to paste a read-only GitHub token. The dialog
-> walks you through making one and saves it only on your PC
-> (`%APPDATA%\NoDiCE\github-key.txt`).
 
 ---
 
@@ -67,7 +64,13 @@ Pick the car on the Connection page (grouped by maker). The feature set shown
 follows the platform.
 
 - **Volvo P1 (D2 over CAN)** — the proven platform: read, flash, logger, DTCs.
-- **Volvo P1 UDS / P2 / P3 / SPA**, **Ford KWP / UDS / S197 Mustang**,
+- **Volvo P2 and P80 (Bosch ME7 petrol engine ECU)** — read, flash, checksums and
+  logger, with their own loader. P2 comes in two network speeds: 250k up to about
+  mid 2004 and 500k after that. **Identify car** finds out which by listening.
+  250k cars (and P80) also need an adapter with a K-line (ISO 9141), so not a wireless one.
+  **Check K-line** (Connection page, Advanced) asks the adapter; every job on these cars checks it first.
+  Worked out from the ECU's code and tried on a pretend one, **never on a real car**.
+- **Volvo P1 UDS / P2 UDS / P3 / SPA**, **Ford KWP / UDS / S197 Mustang**,
   **VAG TP2.0 (EDC17 + MED9)**, **Haval UDS** — present and gated to their own
   features, but **never tested on a real car**.
 
@@ -79,7 +82,8 @@ follows the platform.
 CAN pins, baud rate and the adapter timing test are under Advanced.
 **Detect adapter** and **Test connection** check the link; **Identify car** reads the VIN, model,
 engine, ECU part numbers and platform (read-only, with optional
-auto-select-platform).
+auto-select-platform). It first listens for the network speed. An older P2 or
+a P80 may only be found with P2 (250k) or P80 picked as the platform.
 
 **Flasher** — Read and Flash side by side:
 - **Read (backup):** whole flash (2 MB), maps only, or a custom range. Safe.

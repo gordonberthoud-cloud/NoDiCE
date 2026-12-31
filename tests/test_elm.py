@@ -392,18 +392,19 @@ class OtherCars(Base):
         self.assertEqual(r["level"], "log", r)
         self.assertIn("can't do that on this platform yet", r["why"][0])
 
-    def test_flash(self):
-        for block in (0, 8, 7):
-            data = os.urandom(0x500)
-            a = self.adapter(self.uds_car(block=block))
-            with tempfile.TemporaryDirectory() as tmp:
-                path = os.path.join(tmp, "tune.bin")
-                with open(path, "wb") as fh:
-                    fh.write(data)
-                t = time.monotonic()
+    def test_flash_is_refused_before_it_erases(self):
+        # The UDS flash path isn't finished (no SBL load / valid-app check), so NoDiCE
+        # must refuse it BEFORE any car traffic -- it must not erase an ECU it can't
+        # finish writing. The download mechanics themselves are covered in test_isotp_uds.
+        data = os.urandom(0x500)
+        a = self.adapter(self.uds_car(block=8))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tune.bin")
+            with open(path, "wb") as fh:
+                fh.write(data)
+            with self.assertRaisesRegex(ValueError, "isn't finished"):
                 operations.flash_firmware(a, 0x10, path, on_status=self.said.append, platform="P3")
-            self.assertEqual(self.car.uds.written, data)
-            self.assertLess(time.monotonic() - t, 6, "it doesn't wait where nobody answers")
+        self.assertFalse(self.car.uds.written, "nothing may be erased or written on a refused flash")
 
 
 STN = "STN2232 v5.10.3"

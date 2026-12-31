@@ -230,6 +230,11 @@ def correct_for_flash(data, regions):
     would keep its own bytes (or its own old sum) for part of the block, so the
     corrected sum could still be wrong in the car.
     """
+    return corrected_for(data, regions, check, correct)
+
+
+def corrected_for(data, regions, check, correct):
+    """The work of correct_for_flash, with one ECU's own check and correct."""
     before = check(data)
     if before["problem"]:
         raise ValueError(before["problem"])

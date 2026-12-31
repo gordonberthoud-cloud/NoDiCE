@@ -1,8 +1,7 @@
 """Car platforms, as listed in the old tool's v1.5.0 UI ("Car Platform").
 
-Only P1 (D2 over CAN, Bosch ME9.0 ECM) can be read, flashed and logged by
-NoDiCE today. The others are listed so the choice is there (and the Logger
-can keep an A2L for each), but car actions say plainly they aren't supported.
+Only P1 (D2 over CAN, Bosch ME9.0 ECM) has been read, flashed and logged on a
+real car. The others say plainly that they were never tested.
 """
 
 PLATFORMS = [
@@ -99,7 +98,7 @@ def estimate_read_minutes(platform, nbytes):
 # Capabilities:
 #   read       read ECU/module memory
 #   flash      write ECU memory
-#   checksum   ME9 checksum tables (P1 petrol only)
+#   checksum   checksum tables (P1 petrol ME9, P2 / P80 petrol ME7)
 #   logger     live value logging
 #   obd        legislated OBD-II DTCs / readiness / freeze frame
 #   d2dtc      Volvo D2 trouble codes on modules (AE 11 / AF 11)
@@ -107,7 +106,7 @@ def estimate_read_minutes(platform, nbytes):
 #   dimset     dashboard display settings (units, clock format, tests)
 #   config     read + decode VIN / vehicle configuration from the CEM
 #   carconfig  the Car Config page (full plain-English CEM config decode)
-#   tcu        automatic gearbox computer (AW55): live values, read, flash -- never tested
+#   tcu        automatic gearbox computer: AW55 live values + read + flash, TF-80SC read -- never tested
 #   pin        PIN / security-access page
 # The CAN sniffer is always available and is not gated.
 # `carconfig` is D2-only: the full option decode reads the CEM with the D2
@@ -126,9 +125,9 @@ _VOLVO_UDS_CAPS = _UDS_CAPS | {"pin"}
 
 CAPS = {
     "P1":        _D2_CAPS | {"checksum", "haldex", "tcu"},   # petrol ME9: checksum tables too; passive Haldex log; AW55 TCU
-    "P2":        _D2_CAPS,
-    "P2_250":    _D2_CAPS,
-    "P80":       {"read", "flash", "d2dtc", "config"},   # oldest; no legislated OBD
+    "P2":        _D2_CAPS | {"checksum", "tcu"},              # petrol ME7: its own checksum table; AW55/TF-80SC TCU
+    "P2_250":    _D2_CAPS | {"checksum", "tcu"},
+    "P80":       {"read", "flash", "checksum", "logger", "d2dtc", "config", "tcu"},   # oldest; no legislated OBD
     "P1_UDS":    _VOLVO_UDS_CAPS,
     "P2_UDS":    _VOLVO_UDS_CAPS,
     "P3":        _VOLVO_UDS_CAPS,

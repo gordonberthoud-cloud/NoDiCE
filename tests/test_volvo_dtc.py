@@ -12,10 +12,10 @@ from nodice import obd, operations, volvo_dtc
 class Meanings(unittest.TestCase):
     def test_codes_seen_on_gordons_car(self):
         # His other scan tool showed the first three as U0301, P0141 and P0089.
-        self.assertIn("central module (CEM)", volvo_dtc.title("ECM-740C"))
-        self.assertEqual(volvo_dtc.meanings("ECM-2200"), ["Rear oxygen sensor"])
-        self.assertEqual(volvo_dtc.meanings("ECM-2900"), ["Fuel pressure control valve"])
-        self.assertIn("Immobilizer", volvo_dtc.title("ECM-710B"))
+        self.assertIn("central electronics (CEM)", volvo_dtc.title("ECM-740C"))
+        self.assertEqual(volvo_dtc.meanings("ECM-2200"), ["Oxygen sensor after the catalytic converter"])
+        self.assertEqual(volvo_dtc.meanings("ECM-2900"), ["Valve that regulates fuel pressure"])
+        self.assertIn("immobilizer", volvo_dtc.title("ECM-710B"))
 
     def test_every_meaning_is_shown(self):
         found = volvo_dtc.meanings("ECM-7110")
@@ -73,12 +73,12 @@ class PCodes(unittest.TestCase):
 
     def test_only_for_a_p1_engine_ecu(self):
         self.assertIsNone(volvo_dtc.pcode("ECM-2200", p1_ecm=False))
-        self.assertEqual(volvo_dtc.title("ECM-2200"), "Rear oxygen sensor")
+        self.assertEqual(volvo_dtc.title("ECM-2200"), "Oxygen sensor after the catalytic converter")
         self.assertIsNone(volvo_dtc.pcode("CEM-2200", p1_ecm=True))
         self.assertEqual(volvo_dtc.title("ECM-0ABC", p1_ecm=True), volvo_dtc.UNKNOWN)
 
     def test_the_makers_own_pcodes_show_the_volvo_text(self):
-        self.assertEqual(volvo_dtc.title("ECM-2450", p1_ecm=True), "P1646  Front oxygen sensor, bank 1")
+        self.assertEqual(volvo_dtc.title("ECM-2450", p1_ecm=True), "P1646  Oxygen sensor before the catalytic converter (bank 1)")
         self.assertEqual(volvo_dtc.title("ECM-2140", p1_ecm=True), "P1179")
 
 

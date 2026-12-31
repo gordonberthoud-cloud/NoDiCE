@@ -38,7 +38,7 @@ def popup_classes():
 class Popups(layout.RealWindow):
     def openers(self):
         from nodice.a2l import Measurement
-        from nodice.ui import a2l_dialog, dialogs, edc17_dialog, flash_warning, key_dialog, liveplot
+        from nodice.ui import a2l_dialog, dialogs, edc17_dialog, flash_warning, liveplot
         from nodice.ui import param_dialog, vbatt_dialog
         a = self.app
         several = Measurement(name="wkr", description="Knock", data_type="SBYTE", conversion="")
@@ -53,7 +53,6 @@ class Popups(layout.RealWindow):
             "ShareDialog": lambda: a2l_dialog.ShareDialog(a, "my.bin").show(),
             "A2LPicker": lambda: a2l_dialog.A2LPicker(a, a2l_dialog.A2LState("P1")).show(),
             "Edc17Picker": lambda: edc17_dialog.Edc17Picker(a).show(),
-            "GitHubKeyDialog": lambda: key_dialog.GitHubKeyDialog(a, reason="why").show(),
             "VoltageDialog": a._show_vbatt,
             "voltage before a job": lambda: vbatt_dialog.VoltageDialog(
                 a, mode=vbatt_dialog.PRESTART, volts=11.4).show_modal(),

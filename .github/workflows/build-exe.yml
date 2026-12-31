@@ -86,6 +86,11 @@ jobs:
           & $iscc "/DMyAppVersion=$ver" NoDiCE.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # This machine has no GitHub sign-in outside the steps given one, so this is
+      # what someone without an account or key gets.
+      - name: Check that updates are found without a GitHub key
+        run: python -c "from nodice import updater as u; r = u.latest_installer(); print(r); assert r['status'] == 'available', r; print(u._final_url(r['browser_url']).split('?')[0])"
+
       # The finished program, the way it reaches people: update an installed
       # current release with this installer, then use the window it starts.
       - name: Update an installed NoDiCE and use its window

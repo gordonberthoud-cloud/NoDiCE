@@ -24,8 +24,8 @@ import time
 
 from .can.frame import CanFrame
 from .can.traffic import RecordingChannel, TrafficRecorder, noting
-from . import checksums, j2534, obd
-from .platforms import p1, generic, registry, tcu_aw55
+from . import checksums, checksums_me7, j2534, obd
+from .platforms import p1, generic, kline_bridge, me7, registry, tcu_aw55, tcu_tf80
 from .protocols import d2, isotp
 from .protocols import uds as uds_proto
 from .protocols import kwp as kwp_proto
@@ -57,6 +57,16 @@ def identify_adapter(device):
         j2534.shared.release(lib)
 
 
+def check_kline(device):
+    """Can the adapter open a K-line, as a 250k Volvo needs? Opens and closes it; nothing is sent.
+    Returns (ok, text)."""
+    lib = j2534.shared.acquire(device.function_library)
+    try:
+        return kline_bridge.check(lib)
+    finally:
+        j2534.shared.release(lib)
+
+
 # ---------------------------------------------------------------------------
 # A connected D2 session (opens adapter + one CAN channel)
 # ---------------------------------------------------------------------------
@@ -70,8 +80,11 @@ class D2Connection:
     """Opens the adapter and a D2 channel; use as a context manager."""
 
     def __init__(self, device, pins=p1.PINS_DEFAULT, pass_all=False, with_ms=False, recorder=None,
-                 ms_pass_all=False):
+                 ms_pass_all=False, baudrate=None, listen_only=False, kline=True):
         self.device = device
+        self.kline = kline             # False: no K-line message, whatever the speed
+        self.listen_only = listen_only  # a 250k car may be listened to without its K-line message, nothing more
+        self.baudrate = baudrate       # HS speed for just this connection; None = HS_BAUDRATE
         self.ms_pass_all = ms_pass_all
         self.recorder = recorder
         self.pins = pins
@@ -80,6 +93,8 @@ class D2Connection:
         self._lib = None
         self._channel = None
         self._ms_channel = None
+        self._bridge = None
+        self.bridge_error = None       # why a 250k car's K-line message isn't running, if it isn't
         self.can = None        # HS bus (engine ECU)
         self.ms = None         # MS bus, when asked for and the adapter allows it
         self.ms_error = None
@@ -90,12 +105,24 @@ class D2Connection:
         return [b for b in (self.can, self.ms) if b is not None]
 
     def __enter__(self):
+        baudrate = self.baudrate or HS_BAUDRATE
         self._lib = j2534.shared.acquire(self.device.function_library)
+        if baudrate == kline_bridge.BAUDRATE and self.kline:
+            try:
+                self._bridge = kline_bridge.open_bridge(self._lib)
+            except Exception as exc:   # not every adapter has a K-line
+                self.bridge_error = str(exc)
+                if not self.listen_only:
+                    j2534.shared.release(self._lib)
+                    self._lib = None
+                    raise RuntimeError(kline_bridge.missing(exc)) from exc
         try:
             self._channel, self.can = p1.open_d2_channel(
-                self._lib, pass_all=self.pass_all, pins=self.pins, baudrate=HS_BAUDRATE
+                self._lib, pass_all=self.pass_all, pins=self.pins, baudrate=baudrate
             )
         except BaseException:
+            if self._bridge is not None:
+                self._bridge.disconnect()
             j2534.shared.release(self._lib)
             self._lib = None
             raise
@@ -115,7 +142,7 @@ class D2Connection:
 
     def __exit__(self, *exc):
         try:
-            for ch in (self._ms_channel, self._channel):
+            for ch in (self._ms_channel, self._channel, self._bridge):
                 if ch is not None:
                     try:
                         ch.disconnect()
@@ -228,6 +255,19 @@ def _client_read_dtcs(conn, on_status):
     return client.read_dtcs()   # KWP/TP20 both expose read_dtcs
 
 
+def _uds_read_refused(exc, address):
+    """Turn a UDS negative response during a memory read into a plain message
+    that says what to do -- in particular, that a locked ECU needs its PIN."""
+    where = f"at 0x{address:X}"
+    if exc.needs_unlock:
+        return (f"The ECU refused to read memory {where} because it needs a security "
+                f"unlock (its PIN) first. {exc.advice} NoDiCE does not send the PIN on "
+                f"the read yet, so reading this ECU needs the PIN step wired in (and the "
+                f"PIN itself). ({exc})")
+    tail = f" {exc.advice}" if exc.advice else ""
+    return f"The ECU refused to read memory {where}.{tail} ({exc})"
+
+
 def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_size,
                          pins, on_status, on_progress, should_stop):
     """Read regions from a UDS/KWP ECU via the upload service. NEVER TESTED."""
@@ -253,9 +293,31 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
                 if should_stop():
                     break
                 size = hi - lo
-                on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
                 base = total_done
-                data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
+                if kind == "uds":
+                    # Match the old tool: read with 0x23 ReadMemoryByAddress in
+                    # 0x100-byte blocks (its UDSReader used 0x23, not the 0x35
+                    # upload service). The old tool framed it as ALFID 0x44 with a
+                    # single size byte, which truncates a 0x100 block to 0 -- a
+                    # bug; NoDiCE uses the correct 4-byte-addr / 2-byte-size form
+                    # so a full 0x100 block reads properly. First thing to confirm
+                    # on a car.
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} (UDS 0x23 read-by-address)...")
+                    data = bytearray()
+                    off = 0
+                    while off < size and not should_stop():
+                        block = min(0x100, size - off)
+                        try:
+                            data += client.read_memory_by_address(lo + off, block,
+                                                                  addr_bytes=4, size_bytes=2)
+                        except uds_proto.UdsError as exc:
+                            raise RuntimeError(_uds_read_refused(exc, lo + off)) from exc
+                        off += block
+                        on_progress(base + off)
+                    data = bytes(data)
+                else:
+                    on_status(f"Reading 0x{size:X} bytes from 0x{lo:X} ({kind.upper()} upload)...")
+                    data = client.upload(lo, size, on_progress=lambda n: on_progress(base + n))
                 if image_size:
                     image[lo:lo + len(data)] = data
                 else:
@@ -303,9 +365,23 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
             for addr, data in fw.chunks:
                 if should_stop():
                     break
+                # The old tool erased each region (Routine Control 0xFF00) right
+                # before transferring it, on the UDS platforms. Match that order;
+                # without the erase a real UDS ECU refuses the download. KWP/TP2.0
+                # ECUs carry their own erase inside the download flow, so only the
+                # UDS kind erases here.
+                if kind == "uds" and hasattr(client, "erase"):
+                    on_status(f"Erasing 0x{len(data):X} bytes at 0x{addr:X} (UDS routine 0xFF00)...")
+                    client.erase(addr, len(data))
                 on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
                 written += client.download(addr, bytes(data), on_progress=on_progress)
-            on_status("Written (NEVER TESTED -- verify on the car).")
+            if kind == "uds":
+                gap = ("a UDS flash also needs the ECU's secondary bootloader and a "
+                       "valid-application check, not yet built")
+            else:  # tp20 / kwp (VAG): the key is only one piece
+                gap = ("a VAG flash image also needs Bosch compression, the internal "
+                       "checksums and the full programming sequence, not yet built")
+            on_status(f"Written (NEVER TESTED -- verify on the car; {gap}).")
     except BaseException as exc:
         if rec is not None:
             rec.close(error=exc)
@@ -685,7 +761,88 @@ def _dim_action(device, pins, frames_fn, what, on_status, rec):
     on_status(f"Sent: {what}. (Experimental -- check the dashboard; tell me if it didn't take.)")
 
 
-def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
+LISTEN_S = 1.0             # a running engine network sends hundreds of messages a second
+LISTEN_BRIDGE_S = 4.0      # a 250k car may only connect its network after the K-line message (every 2 s)
+LISTEN_ENOUGH = 5          # this many messages, and the speed is right
+
+
+def find_can_speed(device, pins=p1.PINS_DEFAULT, on_status=None, first=500000, kline=True):
+    """The engine network's speed (500000 or 250000), or None when it's silent.
+
+    Asks nothing, because a question at the wrong speed disturbs the car. It
+    isn't perfectly quiet: J2534 04.04 has no listen-only mode, so an adapter at
+    the wrong speed marks what it can't read as an error until its CAN chip
+    backs off. So `first`, the selected platform's speed, is tried first.
+    `kline` = may the K-line message for 250k cars run while it listens at 250k?
+    """
+    on_status = on_status or (lambda m: None)
+    speeds = [first] + [b for b in (500000, 250000) if b != first]
+    for baud in speeds:
+        on_status(f"Listening to the car's network at {baud // 1000}k (no questions yet)...")
+        heard = 0
+        with D2Connection(device, pins, pass_all=True, baudrate=baud, listen_only=True, kline=kline) as conn:
+            if conn.bridge_error:
+                on_status(f"(The K-line message couldn't be started on this adapter: {conn.bridge_error}. A 250k car "
+                          "may stay silent without it.)")
+            wait = LISTEN_BRIDGE_S if baud == kline_bridge.BAUDRATE and kline else LISTEN_S
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and heard < LISTEN_ENOUGH:
+                heard += len(conn.can.receive(max_frames=32, timeout_ms=100))
+        if heard >= LISTEN_ENOUGH:
+            on_status(f"The car's network runs at {baud // 1000}k.")
+            return baud
+    return None
+
+
+NOTHING_HEARD = ("Nothing was heard on the car's engine network, at 500k or at 250k, so NoDiCE asked it nothing. Turn the "
+                 "ignition ON (position II, engine off) and try again. If it stays silent, check the plug in the OBD "
+                 "port and try other CAN pins (Advanced).")
+
+
+OLDER_CAR = ("An older P2 (up to about mid 2004) or a P80 can stay silent like this too. If it is one, pick P2 (250k) or P80 "
+             "as the platform and press Identify car again.")
+
+
+def identify_car(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
+    """The Identify car button. Volvo D2 platforms: find the network speed by
+    listening, only then ask who's there, and say which platform fits. The
+    questions are read_identity's, the same ones as always.
+
+    With P1 selected the K-line stays unused, unless the network is heard at
+    250k (so it's no P1), and a silent car is asked at the P1's speed anyway,
+    as NoDiCE always did."""
+    on_status = on_status or (lambda m: None)
+    if platform is not None and registry.protocol(platform) != "d2":
+        return read_identity(device, pins, on_status, platform=platform)
+    first = HS_BAUDRATE or registry.default_baud(platform)
+    is_p1 = platform in (None, "P1")
+    baud = find_can_speed(device, pins, on_status, first, kline=not is_p1)
+    if baud is None and is_p1:
+        on_status("Heard nothing. Asking anyway, as on any P1...")
+        res = read_identity(device, pins, on_status, platform=platform, baudrate=first)
+        if "vin_error" in res and "ecu_error" in res:
+            res["hint"] = OLDER_CAR
+        return res
+    if baud is None:
+        return {"silent": NOTHING_HEARD}
+    res = read_identity(device, pins, on_status, platform=platform, baudrate=baud)
+    res["baudrate"] = baud
+    res["platform"] = platform_at(res.get("platform"), baud, platform)
+    return res
+
+
+def platform_at(family, baudrate, selected=None):
+    """The platform key for a car of this family (from its VIN) on a network at this speed."""
+    if family is None and selected in ("P2", "P2_250"):          # no VIN, but the speed still tells which P2
+        family = "P2"
+    if family is None and selected == "P80" and baudrate == 250000:
+        return selected
+    if family == "P2" and baudrate == 250000:
+        return "P2_250"
+    return family
+
+
+def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None, baudrate=None):
     """Identify: ask the CEM (0x50) for the VIN and vehicle configuration, and
     the engine ECU (0x7A) for its identification (B9 F0, part numbers).
 
@@ -707,7 +864,7 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None):
         with ClientConnection(device, platform, pins=pins) as conn:
             return _client_identity(conn, on_status)
     result = {}
-    with D2Connection(device, pins) as conn:
+    with D2Connection(device, pins, baudrate=baudrate) as conn:
         on_status("Asking the CEM for the VIN...")
         try:
             raw = d2.request.process(conn.can, d2.messages.ECU.CEM, [0xB9, 0xFB])
@@ -1068,7 +1225,7 @@ def _no_answer(label, bus, device=None):
         return (f"NoDiCE sent the request to {label} on the body (MS, 125k) bus but can't hear "
                 "replies on that bus yet, so it can't tell whether it worked. Check with your "
                 "scan tool, or with the ignition OFF and back ON to position II.")
-    return (f"No response from {label} on the engine (HS, 500k) bus. It may not be fitted on this car, "
+    return (f"No response from {label} on the engine (HS, {(HS_BAUDRATE or 500000) // 1000}k) bus. It may not be fitted on this car, "
             "or it's asleep: ignition ON (position II) and try again.")
 
 
@@ -1633,6 +1790,101 @@ class Edc17LoggerSession(LoggerSession):
         return values
 
 
+class _UdsLogConnection:
+    """Context manager: opens a UDS platform's engine ECU (module 0x10) for
+    logging and enters the extended diagnostic session. NEVER TESTED on a car."""
+
+    def __init__(self, device, platform, pins=None):
+        self._cc = ClientConnection(device, platform, pins=pins, ecu=0x10)
+
+    def __enter__(self):
+        conn = self._cc.__enter__()
+        if hasattr(conn.client, "session"):
+            try:
+                conn.client.session(0x03)        # extended diagnostic session
+            except Exception:
+                pass
+        return _Edc17LogLink(conn)               # holds client+channel; protocol-agnostic
+
+    def __exit__(self, *exc):
+        return self._cc.__exit__(*exc)
+
+
+class UdsLoggerSession(LoggerSession):
+    """Logging on the Volvo/Ford/Haval UDS platforms (P1_UDS, P2_UDS, P3, SPA,
+    Ford_UDS, Haval_UDS). Reads each channel's RAM address with UDS Read Memory
+    By Address (0x23) -- the same read command the old tool used -- one request
+    per channel, assembled big-endian. Same poll loop, CSV and UI as the Volvo
+    logger. Read-only. NEVER TESTED on a car.
+
+    The old tool's UDSLoggerImpl batched channels into a dynamic data identifier
+    (define with 0x2C, read with 0x22); per-channel 0x23 reads the same
+    addresses more simply and reuses the read path already traced against the
+    old tool. An address the ECU refuses is reported once and then shown as 0;
+    only an ECU that refuses everything ends the session.
+    """
+
+    POLL_PERIOD_S = 0.0
+
+    def __init__(self, device, parameters, pins=None, platform="P3", on_status=None):
+        super().__init__(device, parameters, pins=pins)
+        self._platform = platform
+        self._refused = set()
+        self._needs_unlock = False
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        return _UdsLogConnection(self.device, self._platform, self.pins)
+
+    def _register(self, can):
+        self._refused = set()
+        self._needs_unlock = False
+
+    def _poll(self, can):
+        values, answered, last = [], 0, None
+        for param in self.parameters:
+            key = (param.addr, param.size)
+            if key in self._refused:
+                values.append(0)
+                continue
+            try:
+                raw = can.client.read_memory_by_address(param.addr, param.size,
+                                                         addr_bytes=4, size_bytes=2)
+            except uds_proto.UdsError as exc:
+                last = exc
+                values.append(0)
+                self._refused.add(key)
+                if exc.needs_unlock:
+                    self._needs_unlock = True
+                    self._say(f"{param.name}: the ECU needs a security unlock (its PIN) to read "
+                              f"this address. {exc.advice} Skipping it.")
+                else:
+                    tail = f" {exc.advice}" if exc.advice else ""
+                    self._say(f"{param.name}: the ECU refused this address ({exc}).{tail} Skipping it.")
+                continue
+            except Exception as exc:  # noqa: BLE001 - transient (timeout/transport)
+                last = exc
+                values.append(0)
+                continue
+            value = int.from_bytes(bytes(raw[:param.size]).rjust(param.size, b"\x00"), "big")
+            values.append(value)
+            answered += 1
+        if answered == 0:
+            if self.parameters and all((p.addr, p.size) in self._refused for p in self.parameters):
+                if self._needs_unlock:
+                    raise RuntimeError(
+                        "The ECU refused every channel because it needs a security unlock (its "
+                        "PIN) before it will read memory. NoDiCE does not send the PIN while "
+                        "logging yet, so logging RAM on this ECU needs the PIN step wired in (and "
+                        "the PIN itself).")
+                raise RuntimeError(
+                    "The ECU refused every channel. Read Memory By Address (0x23) may be "
+                    "restricted on this ECU, or the addresses are wrong for this software.")
+            if last is not None:
+                raise last
+        return values
+
+
 class _ListenLink:
     """What LoggerSession.run needs from a connection: a `.can` with
     clear_rx()/clear_tx(). Wraps the listen-only D2 channel so the Haldex
@@ -1774,6 +2026,11 @@ def logger_session(device, parameters, pins, platform=None, on_status=None):
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
         return Edc17LoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "uds":
+        # UDS platforms read each channel with 0x23 (the old tool's read
+        # command); NOT the D2 logger below, which speaks D2 a UDS ECU ignores.
+        return UdsLoggerSession(device, parameters, pins=pins, platform=platform,
+                                on_status=on_status)
     return LoggerSession(device, parameters, pins=pins)
 
 
@@ -1883,18 +2140,34 @@ FAST_READ = True
 def _sbl_read(can, ecu_addr, sbl, start, size, on_progress, should_stop, on_status):
     """Read with the running SBL, using the read command that SBL has.
 
-    The P1 ME9.0 SBL has no 0xBC read command (only the P2 ME7 one does), so
-    it reads one byte at a time with set-address (0x9C) + checksum (0xB4).
+    The P1 ME9.0 SBL has no 0xBC read command and neither has the P2 ME7 one,
+    so both read with set-address (0x9C) + checksum (0xB4).
     """
-    if _is_me9_sbl(sbl):
+    if _is_me9_sbl(sbl) or me7.is_loader(sbl):
         reader = d2.bootloader.read_memory_fast if FAST_READ else d2.bootloader.read_memory_checksum
         return reader(can, ecu_addr, start, size, on_progress, should_stop, on_status)
     return d2.bootloader.read_memory_me7(can, ecu_addr, start, size, on_progress, should_stop)
 
 
-def resolve_sbl(ecu_addr, sbl_path):
-    """The SBL to use: the one picked in the UI, else NoDiCE's built-in one."""
-    return sbl_path or p1.default_sbl_path(ecu_addr)
+def resolve_sbl(ecu_addr, sbl_path, platform=None):
+    """The SBL to use: the one picked in the UI, else NoDiCE's built-in one for that ECU."""
+    if platform is None or platform == registry.DEFAULT:
+        return sbl_path or p1.default_sbl_path(ecu_addr)
+    return sbl_path or (me7.SBL_PATH if me7.is_me7(platform, ecu_addr) else None)
+
+
+def checksum_rules(platform=None, ecu_addr=p1.ECM_ADDRESS):
+    """The module that knows this ECU's checksums (both have the same functions)."""
+    return checksums_me7 if me7.is_me7(platform, ecu_addr) else checksums
+
+
+def whole_flash(platform=None, ecu_addr=p1.ECM_ADDRESS):
+    """(regions, file size) of a "whole flash" read, or None when NoDiCE doesn't know this ECU's."""
+    if me7.is_me7(platform, ecu_addr):
+        return list(me7.flash_regions()), me7.FULL      # half of that when it turns out to have 512 KB
+    if platform is None or platform == registry.DEFAULT:
+        return list(p1.ME9_FLASH_REGIONS), p1.ME9_FULL_IMAGE_SIZE
+    return None
 
 
 def loader_problem(platform, ecu_addr, sbl_path=None, fast=False):
@@ -1912,13 +2185,36 @@ def loader_problem(platform, ecu_addr, sbl_path=None, fast=False):
                 "Nothing was sent to the car.")
     if registry.protocol(platform) != "d2" or ecu_addr == tcu_aw55.TCM:
         return None                                     # no bootloader file is used there
+    if me7.is_me7(platform, ecu_addr) and not sbl_path:
+        return None
     if not sbl_path:
-        return (f"NoDiCE has no built-in bootloader for {name}: the one it has is for the P1 ME9.0. "
+        return (f"NoDiCE has no built-in bootloader for this control unit on {name}. "
                 "Pick a bootloader file made for this exact ECU under Advanced. Nothing was sent to the car.")
     if _is_me9_sbl(load_firmware(sbl_path)):
         return (f"The bootloader file under Advanced is for the P1 ME9.0, not for {name}. "
                 "Pick one made for this exact ECU. Nothing was sent to the car.")
     return None
+
+
+def _fit_me7_read(found, regions, image_size, image, on_status, on_progress):
+    """What to read, now that the ECU's flash size is known. A 512 KB one has nothing above 0x7FFFF."""
+    if found["blank"] or found["size"] is None:
+        on_status("Careful: the software in this ECU isn't complete (a flash that didn't finish?). "
+                  "This read isn't a backup to flash from.")
+    if found["size"] != me7.SMALL:
+        return regions, image_size, image
+    fit = [(lo, min(hi, me7.SMALL)) for lo, hi in regions if lo < me7.SMALL]
+    left_out = sum(hi - lo for lo, hi in regions) - sum(hi - lo for lo, hi in fit)
+    if left_out:
+        if not image_size:
+            raise ValueError("This ECU has 512 KB of flash: there is nothing above 0x7FFFF.")
+        on_progress(left_out)
+    return fit, image_size and me7.SMALL, image[:me7.SMALL]
+
+
+def _note_missing_buses(conn, on_status):
+    if conn.ms_error:
+        on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
 
 
 def dump_memory(device, ecu_addr, start, size, out_path,
@@ -1963,8 +2259,12 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
 
     if problem := loader_problem(platform, ecu_addr, sbl_path):
         raise ValueError(problem)                       # before any car traffic
-    sbl_path = resolve_sbl(ecu_addr, sbl_path)
+    sbl_path = resolve_sbl(ecu_addr, sbl_path, platform)
     sbl = load_firmware(sbl_path) if sbl_path else None
+    if me7.is_loader(sbl):
+        for lo, hi in regions:
+            if problem := me7.range_problem(lo, hi - lo):
+                raise ValueError(problem)
     if _is_me9_sbl(sbl):
         for lo, hi in regions:
             problem = p1.me9_sbl_range_problem(lo, hi - lo)
@@ -1978,8 +2278,7 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     try:
         with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
             can = conn.can
-            if conn.ms_error:
-                on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
+            _note_missing_buses(conn, on_status)
             try:
                 step("Putting the network to sleep")
                 _sleep_buses(conn, on_status)
@@ -1993,6 +2292,9 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
                     if sbl.call:
                         on_status(f"Starting the secondary bootloader at 0x{sbl.call:X}...")
                         d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
+                if me7.is_loader(sbl):
+                    regions, image_size, image = _fit_me7_read(
+                        me7.look(can, ecu_addr, on_status), regions, image_size, image, on_status, on_progress)
                 for lo, hi in regions:
                     if should_stop():
                         break
@@ -2030,14 +2332,20 @@ TCU_READ_TRIES = 3
 TCU_BLOCKS = (64, 16, 5)      # bigger reads to try; the old tool only ever read 1 byte at a time
 
 
-def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES):
-    """`size` bytes at `addr` from the running TCU (A7)."""
-    params = [(addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, 1, size]
+def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES, gearbox="aw55"):
+    """`size` bytes at `addr` from the running TCU.
+
+    AW55 uses A7 (3-byte address); the Aisin TF-80SC uses B4 21 34 with a
+    4-byte address and only ever one byte at a time (see tcu_tf80)."""
+    if gearbox == "tf80":
+        request_id, params = tcu_tf80.read_request(addr, size)
+    else:
+        request_id, params = [0xA7], [(addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, 1, size]
     for attempt in range(1, tries + 1):
         # The reply doesn't say its address: never take a late one for this one.
         can.clear_rx()
         try:
-            data = d2.request.process(can, tcu_aw55.TCM, [0xA7], params, trim=size > 1)
+            data = d2.request.process(can, tcu_aw55.TCM, request_id, params, trim=size > 1)
             if len(data) < size or (size > 1 and len(data) != size):
                 raise RuntimeError(f"it sent {len(data)} of {size} bytes")
             return data[:size]
@@ -2047,10 +2355,21 @@ def _tcu_read_bytes(can, addr, size, tries=TCU_READ_TRIES):
             time.sleep(0.3)
 
 
-def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status):
+def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status, gearbox="aw55"):
     """[lo, hi) from the running TCU, added to the empty bytearray `data` as it
-    comes in. Starts with single bytes, like the old tool; reads bigger pieces
-    once one came back identical to its single bytes."""
+    comes in. The AW55 (A7) starts with single bytes, like the old tool, then
+    reads bigger pieces once one came back identical to its single bytes. The
+    TF-80SC (B4) is only ever read one byte at a time, and its address 0 can't
+    be read -- the old tool stored a 0 for it and began at 1."""
+    if gearbox == "tf80":
+        while lo + len(data) < hi and not should_stop():
+            at = lo + len(data)
+            if at == 0 and tcu_tf80.ZERO_UNREADABLE:   # address 0 can't be read; the old tool stored 0
+                data += b"\x00"
+            else:
+                data += _tcu_read_bytes(can, at, 1, gearbox="tf80")
+            on_progress(1)
+        return
     piece = None                              # None = not decided yet
     while lo + len(data) < hi and not should_stop():
         at = lo + len(data)
@@ -2076,9 +2395,12 @@ def _tcu_read_region(can, lo, hi, data, on_progress, should_stop, on_status):
 
 
 def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
-             on_status=None, on_progress=None, should_stop=None, platform=None):
-    """Read the AW55 gearbox computer's memory to a file. Read-only: the TCU
-    keeps running, no bootloader and no sleeping buses. NEVER TESTED.
+             on_status=None, on_progress=None, should_stop=None, platform=None, gearbox="aw55"):
+    """Read the automatic gearbox computer's memory to a file. Read-only: the
+    TCU keeps running, no bootloader and no sleeping buses. NEVER TESTED.
+
+    `gearbox` picks the read command: "aw55" (A7, the Aisin AW55-50/51) or
+    "tf80" (B4, the Aisin TF-80SC fitted to later P2/P80/P3).
 
     A read that is stopped or fails keeps what it got (it can take hours), under
     a name that says so. Returns {"bytes" read, "path", "complete"}."""
@@ -2117,7 +2439,8 @@ def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
                         break
                     on_status(f"Reading 0x{hi - lo:X} bytes from 0x{lo:X} of the TCU")
                     parts.append((lo, bytearray()))
-                    _tcu_read_region(conn.can, lo, hi, parts[-1][1], on_progress, should_stop, on_status)
+                    _tcu_read_region(conn.can, lo, hi, parts[-1][1], on_progress, should_stop, on_status,
+                                     gearbox=gearbox)
         except Exception:
             if any(d for _, d in parts):
                 save()                          # then say what went wrong
@@ -2132,10 +2455,20 @@ def read_tcu(device, regions, out_path, image_size=None, pins=p1.PINS_DEFAULT,
             rec.close()
 
 
-def _tcu_platform_ok(platform):
-    """AW55 work is only for the P1 cars that speak D2; the later ones' TCU is another one."""
-    if platform is not None and not registry.has_cap(platform, "tcu"):
-        raise ValueError(f"NoDiCE only knows the P1 AW55 gearbox computer, not the one in {registry.label(platform)}.")
+def _tcu_platform_ok(platform, flashing=False):
+    """Reading the gearbox computer is for the Volvo D2 cars (P1/P2/P80).
+    Flashing is built and checked only for the P1 Aisin AW55, so it stays
+    P1-only: the later cars may carry a TF-80SC, which NoDiCE can read but not
+    flash. Raises before any car traffic."""
+    if platform is None:
+        return
+    if not registry.has_cap(platform, "tcu"):
+        raise ValueError("NoDiCE's gearbox (TCU) support is for the Volvo D2 cars (P1, P2, P80), "
+                         f"not {registry.label(platform)}.")
+    if flashing and platform != "P1":
+        raise ValueError("NoDiCE can only FLASH the P1 gearbox computer (the Aisin AW55). On "
+                         f"{registry.label(platform)} it can read the gearbox but not flash it (the "
+                         "gearbox may be a TF-80SC, which isn't built). Nothing was sent to the car.")
 
 
 # ---------------------------------------------------------------------------
@@ -2181,7 +2514,7 @@ def _tcu_plan(firmware_path, base_address, start=None, sbl=None):
     return tcu_aw55.flash_chunks(load_firmware(firmware_path, base_address=base_address), base_address, start)
 
 
-def start_choices(ecu_addr, sbl_path=None):
+def start_choices(ecu_addr, sbl_path=None, platform=None):
     """(label, address) presets for the Flash start-address dropdown.
 
     The built-in P1 ME9.0 SBL only erases at 0x020000 or 0x1E0000 (from its
@@ -2191,10 +2524,12 @@ def start_choices(ecu_addr, sbl_path=None):
     if ecu_addr == tcu_aw55.TCM:
         return [("0x008000 - whole program and maps (boot area left alone)", None)]
     try:
-        sbl_path = resolve_sbl(ecu_addr, sbl_path)
+        sbl_path = resolve_sbl(ecu_addr, sbl_path, platform)
         sbl = load_firmware(sbl_path) if sbl_path else None
     except (OSError, ValueError):
         sbl = None
+    if me7.is_loader(sbl):
+        return list(me7.START_CHOICES)
     if _is_me9_sbl(sbl):
         return list(p1.ME9_START_CHOICES)
     return [("From the file (each block's own start)", None)]
@@ -2233,31 +2568,66 @@ def boot_area_in(platform, ecu_addr, regions):
     return None
 
 
-def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None):
+def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=None, platform=None):
     """Check a flash before anything touches the car.
 
-    Returns {"bytes", "regions", "me9", "checksum", "chunks", "sbl"} ("checksum" is the
-    checksums.check() report for a P1 ME9.0 .bin, else None); raises ValueError in plain English
+    Returns {"bytes", "regions", "me9", "me7", "checksum", "chunks", "sbl"} ("checksum" is the
+    checksums.check() report for a P1 ME9.0 or ME7 .bin, else None); raises ValueError in plain English
     if the file can't be flashed with this bootloader.
     """
-    sbl_path = resolve_sbl(ecu_addr, sbl_path)
+    sbl_path = resolve_sbl(ecu_addr, sbl_path, platform)
     sbl = load_firmware(sbl_path) if sbl_path else None
     me9 = _is_me9_sbl(sbl)
     if ecu_addr == tcu_aw55.TCM:
         chunks = _tcu_plan(firmware_path, base_address, start, sbl)
+    elif me7.is_loader(sbl):
+        chunks = me7.flash_chunks(firmware_path, base_address, start)
     elif me9:
         chunks = _me9_plan(firmware_path, base_address, start)
     else:
         chunks = _generic_plan(firmware_path, base_address, start)
     plan = {"chunks": chunks, "sbl": sbl, "bytes": sum(len(d) for _, d in chunks),
             "regions": [(a, a + len(d)) for a, d in chunks],
-            "me9": me9, "checksum": None, "start": start,
+            "me9": me9, "me7": me7.is_loader(sbl), "checksum": None, "start": start,
             # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.
             "expect_refusal": me9 and start is not None and start not in p1.ME9_ERASE_TARGETS}
-    if plan["me9"] and load_firmware(firmware_path, base_address=base_address).source == "bin":
+    if (me9 or plan["me7"]) and load_firmware(firmware_path, base_address=base_address).source == "bin":
         with open(firmware_path, "rb") as fh:
-            plan["checksum"] = checksums.check(fh.read())
+            plan["checksum"] = (checksums if me9 else checksums_me7).check(fh.read())
     return plan
+
+
+def flash_incomplete_reason(platform):
+    """Why NoDiCE will NOT start a flash on this platform yet, or None if it will.
+
+    A flash path that cannot complete must refuse BEFORE anything is erased or
+    the ECU is unlocked -- a "never tested" label is not enough once the path
+    erases (UDS) or unlocks (VAG). Says exactly what is missing.
+
+    Only the non-D2 kinds are judged here; D2 (P1, and P2/P80 via loader_problem)
+    is handled on its own path. When a path is completed, this returns None for
+    it and the flash runs.
+    """
+    if platform is None:
+        return None
+    proto = registry.protocol(platform)
+    if proto == "uds":
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't "
+                "start it. It can unlock and erase a UDS ECU, but it can't yet load the ECU's "
+                "secondary bootloader or run the valid-application check, so the write can't "
+                "complete -- and starting would erase the ECU without being able to finish. "
+                "Reading, logging and the PIN page work.\n\n"
+                "Missing: a per-ECU secondary-bootloader (SBL) file. It has to come from VIDA "
+                "or the ECU's software package; there's no way to supply one yet. This can't be "
+                "finished here without that file.")
+    if proto in ("tp20", "kwp"):
+        return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't start "
+                "it. It can unlock the ECU and knows the download sequence, but it can't yet "
+                "Bosch-compress the image or write the internal checksums the ECU checks, so the "
+                "write can't complete -- and starting would unlock and erase the ECU without "
+                "being able to finish. Reading and logging work.\n\n"
+                "Missing: the Bosch image compression and the per-ECU checksum step.")
+    return None
 
 
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
@@ -2290,13 +2660,17 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     on_progress = on_progress or (lambda n: None)
     should_stop = should_stop or (lambda: False)
     if ecu_addr == tcu_aw55.TCM:
-        _tcu_platform_ok(platform)
+        _tcu_platform_ok(platform, flashing=True)       # flashing the gearbox is P1-only
         if out_backup_path:
             raise ValueError("Read the TCU first instead: its flash can't make a backup.")
 
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
+    # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
+    if reason := flash_incomplete_reason(platform):
+        raise ValueError(reason)
     if platform is not None and registry.protocol(platform) != "d2":
         from .protocols import security as _sec
         sec = security or {}
@@ -2310,14 +2684,18 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
 
     if problem := loader_problem(platform, ecu_addr, sbl_path):
         raise ValueError(problem)                       # before any car traffic
-    sbl_path = resolve_sbl(ecu_addr, sbl_path)
+    sbl_path = resolve_sbl(ecu_addr, sbl_path, platform)
     sbl = load_firmware(sbl_path) if sbl_path else None
-    me9 = _is_me9_sbl(sbl)
+    me9, is_me7 = _is_me9_sbl(sbl), me7.is_loader(sbl)
     erase_at = d2.bootloader.ME9_ERASE_ALL if start is None else start
     if ecu_addr == tcu_aw55.TCM:
         chunks = _tcu_plan(firmware_path, base_address, start, sbl)
     elif me9:
         chunks = _me9_plan(firmware_path, base_address, start)  # checks before touching the car
+    elif is_me7:
+        chunks = me7.flash_chunks(firmware_path, base_address, start)
+        if problem := me7.speed_problem(chunks, HS_BAUDRATE or registry.default_baud(platform)):
+            raise ValueError(problem)
     else:
         chunks = _generic_plan(firmware_path, base_address, start)
     total = sum(len(d) for _, d in chunks)
@@ -2328,8 +2706,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     try:
         with D2Connection(device, pins, with_ms=True, recorder=rec) as conn:
             can = conn.can
-            if conn.ms_error:
-                on_status(f"(MS bus not opened: {conn.ms_error}; using HS only)")
+            _note_missing_buses(conn, on_status)
             try:
                 on_state("fall_asleep")
                 step("Putting the network to sleep")
@@ -2349,6 +2726,10 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                         d2.bootloader.start_routine(can, ecu_addr, sbl.call, on_status)
                 else:
                     step("No secondary bootloader for this ECU")
+
+                if is_me7:                       # is this file for this ECU? Before anything is erased
+                    if problem := me7.fit_problem(me7.look(can, ecu_addr, on_status), chunks):
+                        raise ValueError(problem)
 
                 if out_backup_path:
                     on_state("backup")
@@ -2372,6 +2753,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                 step("Erasing")
                 if me9:
                     d2.bootloader.erase_me9(can, ecu_addr, address=erase_at, on_status=on_status)
+                elif is_me7:
+                    me7.erase(can, ecu_addr, on_status)
                 else:
                     d2.bootloader.erase_flash(can, ecu_addr, chunks)
 
@@ -2382,6 +2765,8 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                 if me9:
                     d2.bootloader.write_me9(can, ecu_addr, chunks, write_progress, on_status,
                                             pause_point=pause_point)
+                elif is_me7:
+                    me7.write(can, ecu_addr, chunks, write_progress, on_status, pause_point)
                 else:
                     d2.bootloader.transfer_data(can, ecu_addr, chunks, write_progress, on_status)
                 on_status("Written and verified.")

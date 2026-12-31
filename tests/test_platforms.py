@@ -15,12 +15,14 @@ class Platforms(unittest.TestCase):
         self.assertEqual(registry.BUILTIN_A2L, {"P1"})
 
     def test_capabilities_gating(self):
-        # P1 has the D2 features and the ME9-only checksum tables.
+        # P1 has the D2 features and checksum tables.
         for cap in ("read", "flash", "checksum", "logger", "obd", "d2dtc",
                     "dimclock", "dimset", "config"):
             self.assertTrue(registry.has_cap("P1", cap), cap)
-        # Checksum is P1-only; D2 trouble codes are D2-platform-only.
-        self.assertFalse(registry.has_cap("P2", "checksum"))
+        # NoDiCE knows the checksums of the ME9 (P1) and the ME7 (P2, P80); D2 trouble codes are D2-platform-only.
+        for p in ("P2", "P2_250", "P80"):
+            self.assertTrue(registry.has_cap(p, "checksum"), p)
+            self.assertTrue(registry.has_cap(p, "logger"), p)
         self.assertFalse(registry.has_cap("P3", "checksum"))
         self.assertFalse(registry.has_cap("P3", "d2dtc"))
         self.assertTrue(registry.has_cap("P2", "d2dtc"))
@@ -85,3 +87,36 @@ class Platforms(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FlashRefusesIncompletePaths(unittest.TestCase):
+    """A flash path that can't finish must refuse BEFORE any car traffic, so it
+    never erases (UDS) or unlocks (VAG) an ECU it can't finish writing."""
+
+    def test_reason_messages(self):
+        from nodice import operations
+        uds = operations.flash_incomplete_reason("P3")
+        self.assertIn("won't", uds.lower())
+        self.assertIn("secondary bootloader", uds)
+        vag = operations.flash_incomplete_reason("VAG")
+        self.assertIn("compress", vag.lower())
+        # P1 (complete D2 path) is not judged here.
+        self.assertIsNone(operations.flash_incomplete_reason("P1"))
+
+    def test_flash_firmware_refuses_before_touching_the_car(self):
+        import tempfile, os
+        from nodice import operations
+
+        class Boom:
+            """Any use of the 'device' blows up -- proves we refused earlier."""
+            def __getattr__(self, _):
+                raise AssertionError("flash_firmware touched the device before refusing")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "fw.bin")
+            with open(path, "wb") as fh:
+                fh.write(b"\x00" * 0x100)
+            for plat in ("P3", "SPA", "P1_UDS", "VAG"):
+                with self.assertRaises(ValueError) as cm:
+                    operations.flash_firmware(Boom(), 0x10, path, platform=plat)
+                self.assertIn("isn't finished", str(cm.exception))

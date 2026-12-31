@@ -99,7 +99,7 @@ class TcuPage(RealWindow):
         self.assertFalse(a._fast_loader())
         for w in (a._loader_row, a._fast_note, a._boot_box, a._compare_btn):
             self.assertFalse(w.winfo_manager())
-        self.assertEqual(a.read_area_om.cget("values")[0], "Whole TCU flash (512 KB file)")
+        self.assertEqual(a.read_area_om.cget("values")[0], "Whole AW55 flash (512 KB file)")
         self.assertEqual(len(a._flash_start_om.cget("values")), 1)
         self.assertEqual(a._flash_btn.cget("text"), "Flash TCU (writes)")
         a.ecu_var.set(self.mod.ECU_PRESETS[0][0])
@@ -161,9 +161,12 @@ class TcuPage(RealWindow):
     def test_wrong_files_and_other_cars_are_refused(self):
         self.assertIsNone(self.flash(image() * 4))
         self.assertIn("Can't flash this file", self.warnings())
-        self.app.platform_var.set("P2")
+        self.app.platform_var.set("P3")                    # a non-D2 car: no gearbox support
         self.assertIsNone(self.flash(image()))
         self.assertEqual(self.boxes.showinfo.call_args.args[0], "Not for this car")
+        self.app.platform_var.set("P2")                    # P2 can read the gearbox but not flash it
+        self.assertIsNone(self.flash(image()))
+        self.assertEqual(self.boxes.showinfo.call_args.args[0], "Reading only on this car")
         self.app.platform_var.set("P1")
 
     # -- read ----------------------------------------------------------------------------
@@ -186,6 +189,38 @@ class TcuPage(RealWindow):
         self.assertIn("hours", self.boxes.askokcancel.call_args.kwargs["message"])
         time.sleep(0.2); self.pump()
         self.assertIn("matches the Saab method", a.flasher_log.get("1.0", "end"))
+
+    def test_p2_reads_the_gearbox_not_the_me7_engine(self):
+        """On P2 the engine is a Bosch ME7, but picking TCM 0x6E must read the
+        gearbox (AW55 or TF-80SC), never run the ME7 engine read."""
+        a = self.app
+        a.platform_var.set("P2"); a._on_platform_change()
+        self.addCleanup(lambda: (a.platform_var.set("P1"), a._on_platform_change()))
+        a.ecu_var.set("TCM 0x6E")
+        self.assertTrue(a.tcu_picked())
+        self.assertFalse(a.me7_picked(), "the gearbox, not the engine")
+        self.assertEqual(a._read_areas(), self.mod.TCU_READ_AREAS)
+        out = os.path.join(self.dir, "p2tcu.bin")
+        a.read_out.delete(0, "end"); a.read_out.insert(0, out)
+
+        def fake(device, regions, path, image_size, **kw):
+            with open(path, "wb") as fh:
+                fh.write(b"\x00" * 16)
+            return {"bytes": 16, "path": path, "complete": True}
+
+        def run(work, **kw):
+            work(); return True
+        for area_label, want_gearbox in (("AW55: custom address and size...", "aw55"),
+                                         ("TF-80SC: custom address and size...", "tf80")):
+            a.read_area_var.set(area_label); a._on_read_area()
+            a.read_addr.delete(0, "end"); a.read_addr.insert(0, "0x100")
+            a.read_size.delete(0, "end"); a.read_size.insert(0, "0x10")
+            with mock.patch.object(self.mod.operations, "read_tcu", side_effect=fake) as read, \
+                    mock.patch.object(a, "_run", run), \
+                    mock.patch.object(a, "_battery_ok_to_start", return_value=True):
+                a._on_read(); self.pump()
+            self.assertEqual(read.call_args.kwargs["platform"], "P2")
+            self.assertEqual(read.call_args.kwargs["gearbox"], want_gearbox)
 
     # -- ELM327-type adapters ------------------------------------------------------------
     def test_the_adapters_own_test_decides(self):
@@ -226,7 +261,9 @@ class TcuPage(RealWindow):
             a.params.append(LogParameter(name="rpm", addr=0x7FB1C4))
             self.assertIn("on their own", a._param_problem())
             self.assertIn("Transmission (TCU) channels, automatics", [e[0] for e in a._add_btn.menu_entries if e])
-            a.platform_var.set("P2"); a._on_platform_change()
+            a.platform_var.set("P2"); a._on_platform_change()   # P2 has a gearbox too
+            self.assertIn("Transmission (TCU) channels, automatics", [e[0] for e in a._add_btn.menu_entries if e])
+            a.platform_var.set("P3"); a._on_platform_change()   # a non-D2 car does not
             self.assertNotIn("Transmission (TCU) channels, automatics",
                              [e[0] for e in a._add_btn.menu_entries if e])
         finally:

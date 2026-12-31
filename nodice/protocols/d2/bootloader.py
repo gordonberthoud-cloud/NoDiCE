@@ -308,7 +308,12 @@ def erase_flash(channel, ecu_id, chunks, timeout_s=120):
 ME9_ERASE_ALL = 0x20000
 
 
-def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60, on_status=None):
+ME9_REFUSED = ("Nothing was erased or written, so the ECU is as it was. The stock P1 ME9.0 "
+               "bootloader only erases at 0x020000 or 0x1E0000.")
+
+
+def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60, on_status=None,
+              refused=ME9_REFUSED):
     """Erase with the ME9.0 SBL and wait for it to finish (can take minutes).
 
     The SBL sends F9 01 when it starts and again for every sector, so a long
@@ -330,9 +335,7 @@ def erase_me9(channel, ecu_id, address=ME9_ERASE_ALL, timeout_s=600, quiet_s=60,
         code = resp.data[2]
         if code == 0x02:
             raise RuntimeError(
-                f"The bootloader refused to erase at 0x{address:X} (it answered F9 02). "
-                "Nothing was erased or written, so the ECU is as it was. The stock P1 ME9.0 "
-                "bootloader only erases at 0x020000 or 0x1E0000.")
+                f"The bootloader refused to erase at 0x{address:X} (it answered F9 02). " + refused)
         if code == 0x01:
             deadline = min(hard_deadline, time.monotonic() + quiet_s)
             if not started:
@@ -473,6 +476,13 @@ def _write_me9(channel, ecu_id, chunks, progress_cb, on_status, verify_timeout_m
             progress_cb(len(data) - written)
         # Verify the WHOLE region, skipped parts included: they must read 0xFF.
         verify_me9(channel, ecu_id, write_offset, data, on_status, verify_timeout_ms)
+
+
+def write_checked(channel, ecu_id, chunk, progress_cb=None, on_status=None, pause_point=None,
+                  verify_timeout_ms=20000):
+    """Write one erased piece with a loader that works like the ME9.0 one (busy
+    signal, B4 checksum), and verify it. Nothing here knows about P1 markers."""
+    _write_me9(channel, ecu_id, [chunk], progress_cb, on_status, verify_timeout_ms, pause_point, [False])
 
 
 SKIP_BLANK = True

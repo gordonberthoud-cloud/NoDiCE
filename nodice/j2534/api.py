@@ -99,6 +99,11 @@ class J2534Library:
             ctypes.POINTER(PASSTHRU_MSG), ctypes.POINTER(ctypes.c_ulong),
         ]
         d.PassThruStopMsgFilter.argtypes = [ctypes.c_ulong, ctypes.c_ulong]
+        if hasattr(d, "PassThruStartPeriodicMsg"):      # only the 250k Volvos need it
+            d.PassThruStartPeriodicMsg.argtypes = [
+                ctypes.c_ulong, ctypes.POINTER(PASSTHRU_MSG),
+                ctypes.POINTER(ctypes.c_ulong), ctypes.c_ulong,
+            ]
         d.PassThruIoctl.argtypes = [
             ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p,
         ]
@@ -223,6 +228,18 @@ class J2534Channel:
                 ctypes.byref(msg_id),
             )
         check(rc, self._lib, "PassThruStartMsgFilter(PASS_FILTER)")
+        return msg_id.value
+
+    def start_periodic(self, data, interval_ms, tx_flags=0):
+        """Let the adapter repeat a message by itself until the channel closes.
+        `data` is the whole message (a K-line one has no CAN id)."""
+        msg = self._template_msg(data)
+        msg.TxFlags = tx_flags
+        msg_id = ctypes.c_ulong(0)
+        with self._lock:
+            rc = self._dll.PassThruStartPeriodicMsg(
+                self.channel_id, ctypes.byref(msg), ctypes.byref(msg_id), interval_ms)
+        check(rc, self._lib, "PassThruStartPeriodicMsg")
         return msg_id.value
 
     def clear_rx_buffer(self):

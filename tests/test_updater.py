@@ -1,7 +1,6 @@
 """Updater logic tests -- run on any OS, no network (GitHub is mocked)."""
 
 import io
-import json
 import os
 import sys
 import tempfile
@@ -31,95 +30,90 @@ class _FakeResp(io.BytesIO):
         return False
 
 
-def _fake_resp(payload):
-    return _FakeResp(json.dumps(payload).encode())
+LATEST = "https://github.com/gordonberthoud-cloud/NoDiCE/releases/latest"
+SETUP = "https://github.com/gordonberthoud-cloud/NoDiCE/releases/download/v0.4.0/NoDiCE-Setup.exe"
+
+
+class GitHub:
+    """A pretend github.com: {address: where it leads, or the error it gives}. Keeps every request."""
+
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def __call__(self, req, timeout=None):
+        self.asked.append(req)
+        answer = self.pages.get(req.full_url, 404)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, "x", {}, None)
+        if isinstance(answer, Exception):
+            raise answer
+        resp = _FakeResp(answer if isinstance(answer, bytes) else b"")
+        resp.geturl = lambda: answer
+        return resp
+
+
+def on_github(pages):
+    return mock.patch.object(updater.urllib.request, "urlopen", GitHub(pages))
 
 
 class ReleaseCheck(unittest.TestCase):
-    def _release(self, tag, with_asset=True):
-        assets = [{"name": "NoDiCE-Setup.exe", "url": "https://api/asset/1",
-                   "browser_download_url": "https://dl/NoDiCE-Setup.exe"}] if with_asset else []
-        return {"tag_name": tag, "assets": assets}
+    TAG = "https://github.com/gordonberthoud-cloud/NoDiCE/releases/tag/v0.4.0"
+
+    def check(self, pages, version="0.3.0"):
+        with mock.patch.object(updater, "__version__", version), on_github(pages) as gh:
+            return updater._release_check(), gh
 
     def test_update_available(self):
-        with mock.patch.object(updater, "__version__", "0.3.0"), \
-             mock.patch.object(updater, "_api_request", return_value=_fake_resp(self._release("v0.4.0"))):
-            res = updater._release_check()
-        self.assertEqual(res["status"], "available")
-        self.assertEqual(res["version"], "v0.4.0")
-        self.assertEqual(res["api_url"], "https://api/asset/1")
+        res, _ = self.check({LATEST: self.TAG, SETUP: "https://files/x"})
+        self.assertEqual((res["status"], res["version"]), ("available", "v0.4.0"))
+        self.assertEqual(res["browser_url"], SETUP)
 
     def test_up_to_date(self):
-        with mock.patch.object(updater, "__version__", "0.3.0"), \
-             mock.patch.object(updater, "_api_request", return_value=_fake_resp(self._release("v0.3.0"))):
-            self.assertEqual(updater._release_check()["status"], "up_to_date")
+        res, _ = self.check({LATEST: self.TAG}, version="0.4.0")
+        self.assertEqual(res["status"], "up_to_date")
 
-    def test_missing_asset(self):
-        with mock.patch.object(updater, "_api_request",
-                               return_value=_fake_resp(self._release("v9.9.9", with_asset=False))):
-            self.assertEqual(updater._release_check()["status"], "error")
-
-    def _http(self, code):
-        return urllib.error.HTTPError("u", code, "x", {}, None)
-
-    def test_private_repo_without_key_asks_for_one(self):
-        with mock.patch.object(updater, "_token", return_value=""), \
-             mock.patch.object(updater, "_api_request", side_effect=self._http(404)):
-            res = updater._release_check()
-        self.assertEqual(res["status"], "no_auth")
-        self.assertIn("GitHub key", res["message"])
-
-    def test_rejected_key(self):
-        with mock.patch.object(updater, "_token", return_value="github_pat_bad"), \
-             mock.patch.object(updater, "_api_request", side_effect=self._http(401)):
-            self.assertEqual(updater._release_check()["status"], "bad_key")
-
-    def test_key_ok_but_no_release_yet(self):
-        # releases/latest -> 404, but the repo itself is readable with the key.
-        def fake(url, accept=None):
-            if url.endswith("/releases/latest"):
-                raise self._http(404)
-            return _fake_resp({"full_name": "x"})
-        with mock.patch.object(updater, "_token", return_value="github_pat_ok"), \
-             mock.patch.object(updater, "_api_request", side_effect=fake):
-            res = updater._release_check()
+    def test_installer_not_attached_yet(self):
+        res, _ = self.check({LATEST: self.TAG})
         self.assertEqual(res["status"], "error")
+        self.assertIn("attached yet", res["message"])
+
+    def test_no_release_yet(self):
+        res, _ = self.check({LATEST: "https://github.com/gordonberthoud-cloud/NoDiCE/releases"})
         self.assertIn("No NoDiCE release", res["message"])
 
-    def test_key_cannot_see_repo(self):
-        with mock.patch.object(updater, "_token", return_value="github_pat_wrongrepo"), \
-             mock.patch.object(updater, "_api_request", side_effect=self._http(404)):
-            self.assertEqual(updater._release_check()["status"], "bad_key")
+    def test_github_refusing_never_asks_for_a_key(self):
+        for code in (401, 403, 404, 429, 500):
+            res, _ = self.check({LATEST: code})
+            self.assertEqual(res["status"], "error", code)
+            self.assertNotIn("key", res["message"].lower())
 
     def test_no_internet(self):
-        with mock.patch.object(updater, "_api_request", side_effect=urllib.error.URLError("down")):
-            self.assertEqual(updater._release_check()["status"], "error")
+        for exc in (urllib.error.URLError("down"), TimeoutError("slow")):
+            self.assertEqual(self.check({LATEST: exc})[0]["status"], "error")
 
+    def test_a_key_saved_by_an_older_nodice_is_not_sent(self):
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "NoDiCE"))
+        with open(os.path.join(home, "NoDiCE", "github-key.txt"), "w") as fh:
+            fh.write("github_pat_expired")
+        with mock.patch.dict(os.environ, {"APPDATA": home, "NODICE_GITHUB_TOKEN": "github_pat_env"}):
+            _, gh = self.check({LATEST: self.TAG, SETUP: "https://files/x"})
+            with on_github({SETUP: b"x" * 5000}) as dl:
+                self.assertIsNone(updater._download({"browser_url": SETUP}, os.path.join(home, "s.exe")))
+            with on_github({}) as api:
+                updater.list_releases()
+        asked = gh.asked + dl.asked + api.asked
+        self.assertGreaterEqual(len(asked), 4)
+        for req in asked:
+            self.assertNotIn("github_pat", repr(req.header_items()) + req.full_url)
 
-class KeyStorage(unittest.TestCase):
-    def test_save_read_forget(self):
-        tmp = tempfile.mkdtemp()
-        with mock.patch.dict(os.environ, {"APPDATA": tmp, "NODICE_GITHUB_TOKEN": ""}):
-            self.assertEqual(updater._token(), "")
-            updater.save_token("  github_pat_abc123  ")
-            self.assertTrue(updater.token_file().startswith(tmp))
-            self.assertEqual(updater._token(), "github_pat_abc123")
-            updater.save_token("")
-            self.assertEqual(updater._token(), "")
-
-    def test_key_not_forwarded_on_redirect(self):
-        # The Authorization header must be "unredirected" so GitHub's file host
-        # never receives it when an asset download redirects there.
-        captured = {}
-        def fake_urlopen(req, timeout=None):
-            captured["req"] = req
-            return _fake_resp({})
-        with mock.patch.object(updater, "_token", return_value="github_pat_x"), \
-             mock.patch.object(updater.urllib.request, "urlopen", side_effect=fake_urlopen):
-            updater._api_request("https://api.github.com/x")
-        req = captured["req"]
-        self.assertIn("Authorization", req.unredirected_hdrs)
-        self.assertNotIn("Authorization", req.headers)
+    def test_repair_still_offers_the_newest_when_the_list_is_refused(self):
+        with on_github({LATEST: self.TAG}):
+            rels, err = updater.list_releases()
+        self.assertIsNone(err)
+        self.assertEqual([r["version"] for r in rels], ["v0.4.0"])
+        from nodice import rescue
+        self.assertIn("v0.4.0", rescue.describe(rels[0], installed="0.3.0"))
 
 
 class ModeDispatch(unittest.TestCase):

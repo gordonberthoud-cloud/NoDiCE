@@ -3,9 +3,7 @@
 Two very different situations, picked automatically:
 
 * **Running from source** (the GitHub Desktop clone): the app folder is a git
-  checkout, so we update with a fast-forward `git pull`. This reuses the GitHub
-  sign-in GitHub Desktop already stored, which matters because the repo is
-  private.
+  checkout, so we update with a fast-forward `git pull`.
 
 * **Running as the packaged NoDiCE.exe** (PyInstaller, `sys.frozen`): there is
   no git repo or Python source to pull. Instead we ask GitHub *Releases* for the
@@ -16,23 +14,23 @@ Two very different situations, picked automatically:
 
 Either way we only ever touch the app itself -- never Gordon's saved logs, CSVs
 or `.ecu` parameter files -- and we degrade to a plain, clear message on any
-error (no internet, no git, a private release we can't authenticate to, etc.).
+error (no internet, no git, etc.).
 
-Private-repo note: downloading a Release asset from a *private* repo needs a
-GitHub key (a read-only fine-grained token). The first time the check is
-refused, the app asks Gordon to paste one and saves it with save_token() to
-%APPDATA%\\NoDiCE\\github-key.txt (per Windows user, outside the app folder, so
-updates never touch it). It's also read from the ``NODICE_GITHUB_TOKEN``
-environment variable or a ``NoDiCE.token`` file next to the exe. A public repo
-needs no key.
+No GitHub key or sign-in: the project is public. NoDiCE looks at the same
+"latest release" page a browser would, which also has no hourly limit per
+network the way GitHub's API does (only Repair NoDiCE's version list needs that).
+A key saved by v0.6.4 or older is never read or sent any more: an expired one
+made GitHub refuse the check.
 """
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import __version__
@@ -46,6 +44,9 @@ SETUP_ASSET_NAME = "NoDiCE-Setup.exe"  # installed copy: run the new installer
 # popup says what is happening before it closes.
 SETUP_ARGS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1"
 _API = "https://api.github.com"
+_WEB = f"https://github.com/{REPO}/releases"
+_HEADERS = {"User-Agent": "NoDiCE-Updater"}
+BUSY = "GitHub is limiting how often it answers right now. Try again in an hour."
 
 # Don't flash a console window when we shell out to git on Windows.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -71,22 +72,26 @@ def is_installed(exe=None):
     return os.path.exists(os.path.join(os.path.dirname(os.path.abspath(exe)), "unins000.exe"))
 
 
-def check_for_updates(root=None):
+def check_for_updates(root=None, timeout=60):
     """Dispatch to the right updater. See module docstring.
 
     Returns a dict with at least {status, message}; status is one of
-    up_to_date | available | no_git | no_auth | error. When "available",
+    up_to_date | available | no_git | error. When "available",
     the same dict is what you pass back to apply_update().
     """
     if is_frozen():
-        return _release_check()
+        return _release_check(timeout)
     return _git_check(root)
 
 
-def apply_update(info=None, root=None):
-    """Apply an update previously found by check_for_updates()."""
+def apply_update(info=None, root=None, ready=None):
+    """Apply an update previously found by check_for_updates().
+
+    `ready()` is asked once the download is done, right before the installer
+    (which closes NoDiCE) starts: False leaves everything as it is.
+    """
     if is_frozen():
-        return _release_apply(info or {})
+        return _release_apply(info or {}, ready)
     return _git_apply(root)
 
 
@@ -109,114 +114,91 @@ def _is_newer(remote, local):
 # ---------------------------------------------------------------------------
 # packaged .exe: GitHub Releases
 # ---------------------------------------------------------------------------
-def token_file():
-    """Where the pasted GitHub key is kept: %APPDATA%\\NoDiCE\\github-key.txt."""
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "NoDiCE", "github-key.txt")
-
-
-def save_token(token):
-    """Remember the GitHub key the user pasted (or forget it if empty)."""
-    path = token_file()
-    token = (token or "").strip()
-    if not token:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(token + "\n")
-
-
-def have_token():
-    return bool(_token())
-
-
-def _read_first_line(path):
-    try:
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as fh:
-                return fh.readline().strip()
-    except Exception:
-        pass
-    return ""
-
-
-def _token():
-    tok = os.environ.get("NODICE_GITHUB_TOKEN", "").strip()
-    if tok:
-        return tok
-    tok = _read_first_line(token_file())
-    if tok:
-        return tok
-    return _read_first_line(os.path.join(os.path.dirname(sys.executable), "NoDiCE.token"))
-
-
 def _api_request(url, accept="application/vnd.github+json"):
-    req = urllib.request.Request(url)
-    req.add_header("Accept", accept)
-    req.add_header("User-Agent", "NoDiCE-Updater")
-    tok = _token()
-    if tok:
-        # "Unredirected" so the key is NOT forwarded when GitHub redirects an
-        # asset download to its file-storage host (which rejects a second auth
-        # and must never see the key anyway).
-        req.add_unredirected_header("Authorization", f"Bearer {tok}")
+    req = urllib.request.Request(url, headers={"Accept": accept, **_HEADERS})
     return urllib.request.urlopen(req, timeout=60)
 
 
-def _release_check():
-    url = f"{_API}/repos/{REPO}/releases/latest"
+def _final_url(url, timeout=60):
+    """Where GitHub sends `url` to. Raises HTTPError if there is nothing there.
+
+    Opens it without reading it. (Asking for the headers only, HEAD, is refused
+    with 401 by the host GitHub keeps the installers on.)"""
+    req = urllib.request.Request(url, headers=_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.geturl()
+
+
+def _latest_release(timeout=60):
+    """The newest release and its installer, whatever version this copy is.
+
+    Status "available" (what apply_update() takes) or "error"."""
     try:
-        with _api_request(url) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        # .../releases/latest leads to .../releases/tag/v1.2.3
+        page = _final_url(_WEB + "/latest", timeout)
+        found = re.search(r"/releases/tag/([^/?#]+)", page)
+        if not found:
+            return {"status": "error", "message":
+                    "No NoDiCE release has been published yet. Try again later."}
+        tag = urllib.parse.unquote(found.group(1))
     except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404):
-            return _explain_refusal(exc.code)
-        return {"status": "error", "message": f"GitHub returned an error ({exc.code})."}
+        return _http_error(exc.code)
     except urllib.error.URLError:
         return {"status": "error", "message":
                 "Couldn't reach GitHub. Check your internet connection and try again."}
     except Exception as exc:
         return {"status": "error", "message": f"Update check failed: {exc}"}
-
-    tag = data.get("tag_name") or data.get("name") or ""
     # Releases carry only the installer (v0.4.0+). A portable copy updates by
     # running it too, which installs NoDiCE properly.
-    want = SETUP_ASSET_NAME
-    asset = next((a for a in data.get("assets", []) if a.get("name") == want), None)
-    if not asset:
-        return {"status": "error", "message":
-                f"The latest release has no {want} attached yet. Try again shortly."}
-
-    if not _is_newer(tag, __version__):
-        return {"status": "up_to_date", "message": "You're up to date."}
-
     return {"status": "available", "version": tag,
-            "api_url": asset.get("url"),
-            "browser_url": asset.get("browser_download_url"),
+            "browser_url": f"{_WEB}/download/{found.group(1)}/{SETUP_ASSET_NAME}",
             "kind": "installer",
             "message": f"Update found ({tag}), installing…"}
+
+
+def _http_error(code):
+    if code in (403, 429):
+        return {"status": "error", "message": BUSY}
+    return {"status": "error", "message": f"GitHub returned an error ({code})."}
+
+
+def _release_check(timeout=60):
+    info = _latest_release(timeout)
+    if info["status"] != "available":
+        return info
+    if not _is_newer(info["version"], __version__):
+        return {"status": "up_to_date", "message": "You're up to date."}
+    try:
+        _final_url(info["browser_url"], timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            return _http_error(exc.code)
+        return {"status": "error", "message":
+                f"The latest release has no {SETUP_ASSET_NAME} attached yet. Try again shortly."}
+    except Exception as exc:
+        return {"status": "error", "message": f"Update check failed: {exc}"}
+    return info
 
 
 def list_releases(limit=30):
     """Every published NoDiCE version that has an installer, newest first.
 
     Returns (list, error): list items are the dicts apply_update() takes
-    ({"status": "available", "version", "api_url", "browser_url", "kind"}),
-    error is None or an error/no_auth dict like _release_check gives.
+    ({"status": "available", "version", "browser_url", "kind"}), error is
+    None or an error dict like _release_check gives.
     """
     url = f"{_API}/repos/{REPO}/releases?per_page={int(limit)}"
     try:
         with _api_request(url) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404):
-            return [], _explain_refusal(exc.code)
-        return [], {"status": "error", "message": f"GitHub returned an error ({exc.code})."}
     except Exception as exc:
+        # The list is the one thing only GitHub's API has, and that is limited
+        # per network. The newest version can still be offered without it.
+        latest = _latest_release()
+        if latest["status"] == "available":
+            return [latest], None
+        if isinstance(exc, urllib.error.HTTPError):
+            return [], _http_error(exc.code)
         return [], {"status": "error", "message": f"Couldn't reach GitHub: {exc}"}
     out = []
     for rel in data if isinstance(data, list) else []:
@@ -227,7 +209,7 @@ def list_releases(limit=30):
             continue
         out.append({"status": "available", "version": rel.get("tag_name") or rel.get("name") or "?",
                     "published": (rel.get("published_at") or "")[:10],
-                    "api_url": asset.get("url"), "browser_url": asset.get("browser_download_url"),
+                    "browser_url": asset.get("browser_download_url"),
                     "kind": "installer"})
     out.sort(key=lambda r: _parse(r["version"]), reverse=True)
     return out, None
@@ -236,67 +218,18 @@ def list_releases(limit=30):
 def latest_installer():
     """The newest release's installer, whatever version this copy is.
 
-    Used by the rescue path (a frozen or broken NoDiCE): unlike
-    check_for_updates() it doesn't need a newer version, so the same version
-    can be reinstalled to repair it. Returns the same dicts as _release_check:
-    status "available" (pass to apply_update) or an error/no_auth dict.
+    Used by the rescue path (a frozen or broken NoDiCE): the same version can
+    be reinstalled to repair it. Status "available" (pass to apply_update) or "error".
     """
-    info = _release_check()
-    if info.get("status") == "up_to_date":
-        # _release_check stops before giving the download details; ask again
-        # and take them regardless of version.
-        try:
-            with _api_request(f"{_API}/repos/{REPO}/releases/latest") as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            return {"status": "error", "message": f"Couldn't reach GitHub: {exc}"}
-        asset = next((a for a in data.get("assets", []) if a.get("name") == SETUP_ASSET_NAME), None)
-        if not asset:
-            return {"status": "error", "message": "The latest release has no installer attached."}
-        info = {"status": "available", "version": data.get("tag_name", ""),
-                "api_url": asset.get("url"), "browser_url": asset.get("browser_download_url"),
-                "kind": "installer"}
-    if info.get("status") == "available":
-        info["kind"] = "installer"     # a rescue always runs the installer
-    return info
-
-
-def _explain_refusal(code):
-    """Turn a 401/403/404 from the releases call into the right next step."""
-    if not _token():
-        return {"status": "no_auth", "message":
-                "NoDiCE is kept private on GitHub, so it needs your GitHub key "
-                "(a read-only access token) once to download updates."}
-    if code == 404:
-        # A 404 with a key means either "no release yet" or "key can't see the
-        # repo". Ask about the repo itself to tell them apart.
-        try:
-            with _api_request(f"{_API}/repos/{REPO}"):
-                pass
-            return {"status": "error", "message":
-                    "No NoDiCE release has been published yet. Try again later."}
-        except Exception:
-            pass
-    return {"status": "bad_key", "message":
-            "GitHub didn't accept the saved key (it may be mistyped, expired, or "
-            "not allowed to read NoDiCE). Paste a new one to continue."}
+    return _latest_release()
 
 
 def _download(info, dest):
     """Fetch a release asset to `dest`. Returns an error dict or None."""
-    api_url = info.get("api_url")
-    browser_url = info.get("browser_url")
-    # Prefer the authenticated asset API (works for private repos with a token);
-    # fall back to the public browser URL.
     try:
-        if _token() and api_url:
-            with _api_request(api_url, accept="application/octet-stream") as resp, \
-                    open(dest, "wb") as out:
-                _copy(resp, out)
-        else:
-            req = urllib.request.Request(browser_url, headers={"User-Agent": "NoDiCE-Updater"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
-                _copy(resp, out)
+        req = urllib.request.Request(info["browser_url"], headers=_HEADERS)
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+            _copy(resp, out)
     except Exception as exc:
         _quiet_remove(dest)
         return {"status": "error", "message":
@@ -307,9 +240,9 @@ def _download(info, dest):
     return None
 
 
-def _release_apply(info):
+def _release_apply(info, ready=None):
     if info.get("kind") == "installer":
-        return _installer_apply(info)
+        return _installer_apply(info, ready)
     exe = os.path.abspath(sys.executable)
     folder = os.path.dirname(exe)
     new_tmp = os.path.join(folder, "NoDiCE.new.exe")
@@ -336,7 +269,7 @@ def _release_apply(info):
     return {"status": "ok", "message": "Updated, restarting."}
 
 
-def _installer_apply(info):
+def _installer_apply(info, ready=None):
     """Installed copy: download NoDiCE-Setup.exe to %TEMP% and run it.
 
     Windows asks for permission (it installs into Program Files). The
@@ -347,6 +280,9 @@ def _installer_apply(info):
     err = _download(info, setup)
     if err:
         return err
+    if ready is not None and not ready():
+        _quiet_remove(setup)
+        return {"status": "not_now", "message": "NoDiCE is talking to the car."}
     try:
         _launch_installer(setup)
     except Exception as exc:
