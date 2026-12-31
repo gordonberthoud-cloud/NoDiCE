@@ -86,7 +86,8 @@ def detail(code, p1_ecm=False):
     if causes:
         text += "\n\nCommon causes:\n" + "\n".join(f"  \u2022 {c}" for c in causes)
     if meanings(code):
-        text += "\n\nA public Volvo code list, which isn't confirmed for your car, says: " + "  or  ".join(meanings(code))
+        text += ("\n\nWhat the Volvo code points at, which isn't confirmed for your car: "
+                 + "  or  ".join(meanings(code)))
     return text
 
 
@@ -99,5 +100,6 @@ def _list_detail(code):
         what = f"{code}  {found[0]}"
     else:
         what = f"{code} can mean:\n" + "\n".join(f"  \u2022 {m}" for m in found)
-    return (f"{what}\n\nThis comes from a public list that covers several Volvo models, so it isn't confirmed for "
+    return (f"{what}\n\nThe link between code and part was looked up in a public list that covers "
+            "several Volvo models, so it isn't confirmed for "
             "your car. It names the part or signal the code is about, not what is wrong with it.")
