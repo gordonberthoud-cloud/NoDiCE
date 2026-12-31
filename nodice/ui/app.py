@@ -549,8 +549,11 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         baud_label.grid(row=0, column=2, sticky="w", padx=(16, 4), pady=5)
         self._baud_om = ctk.CTkOptionMenu(grid, variable=self.baud_var, values=[""], width=200)
         self._baud_om.grid(row=0, column=3, sticky="we", padx=4, pady=5)
-        timing = second_button(self._conn_adv, "Adapter timing test", lambda: self.canbus.timing_test(), width=150)
-        timing.pack(anchor="w", padx=12, pady=(6, 4))
+        tests = ctk.CTkFrame(self._conn_adv, fg_color="transparent")
+        tests.pack(anchor="w", padx=12, pady=(6, 4))
+        timing = second_button(tests, "Adapter timing test", lambda: self.canbus.timing_test(), width=150)
+        timing.pack(side="left")
+        second_button(tests, "Check K-line", self._on_kline, width=120).pack(side="left", padx=8)
         self._gate(timing, "log")
         self._apply_sort()
 
@@ -647,6 +650,7 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             return
         operations.HS_BAUDRATE = self.selected_baud()
         self._remember("baud", v if v.isdigit() else "")
+        self._gates_soon()                    # a 250k car needs a K-line
 
     def _update_untested_banner(self):
         banner = getattr(self, "_untested_banner", None)
@@ -674,7 +678,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if platforms.supported(plat):
             self._plat_note.pack_forget()
         else:
-            self._plat_note.configure(text="Never tested on a car: only P1 has been. The CAN bus page works on any car.")
+            self._plat_note.configure(text="Never tested on a car: only P1 has been. The CAN bus page works on any car."
+                                      + (" This one also needs an adapter with a K-line (Advanced, Check K-line)."
+                                         if platforms.default_baud(plat) == 250000 and platforms.protocol(plat) == "d2"
+                                         else ""))
             self._plat_note.pack(anchor="w", padx=14, before=self._car_btns)
         st = getattr(self, "_a2l_state", None)
         if st is not None and st.platform != plat:
@@ -1737,6 +1744,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         if self._connected and not self.release_logger(self):
             # The Logger holds the adapter open; a second open fails instantly.
             return False
+        if car and not wireless:
+            fn = self._kline_first(fn, log)
         self._count_use()
         self.busy = True
         self._update_awake()             # PC sleep would cut the adapter mid-job
@@ -3444,8 +3453,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                                 on_status=lambda m: self._post("loggerstatus", m))
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
+        kline = self._kline_first(lambda: None, "live")
         def work():
             try:
+                kline()
                 session.run(on_values=lambda vals: self._post("values", vals),
                             on_status=lambda m: self._post("loggerstatus", m),
                             should_stop=self._logger_stop.is_set,
