@@ -123,7 +123,7 @@ CEM	0023	Contact that parks the wipers
 CEM	0024	Memory or other fault inside the module
 CEM	0025	Sensor that notices a blown bulb
 CEM	0026	Sensor that notices a blown bulb
-CEM	0027	Battery voltage out of range or unstable
+CEM	0027	Voltage of the car battery
 CEM	1010	Memory or other fault inside the module
 CEM	1011	Memory or other fault inside the module
 CEM	1012	Memory or other fault inside the module
@@ -333,8 +333,8 @@ CEM	6C44	Key reader ring: data wire (IDS)	Electric steering lock (SCL)
 CEM	6C45	Electric steering lock (SCL)	Key reader ring at the ignition lock
 CEM	6C46	Key reader ring at the ignition lock	Electric steering lock (SCL)
 CEM	6C47	Electric steering lock (SCL)
-CEM	6C48	Wrong kind of chip in the key
-CEM	6C49	Electric steering lock (SCL)	No contact with the chip in the key
+CEM	6C48	Kind of chip in the key
+CEM	6C49	Electric steering lock (SCL)	Contact with the chip in the key
 CEM	6C50	Electric steering lock (SCL)
 CEM	6C51	Electric steering lock (SCL)
 CEM	6C52	Electric steering lock (SCL)
@@ -563,7 +563,7 @@ CEM	E000	Module has lost contact on the network
 CEM	E001	Module has lost contact on the network
 DEM	0001	Sensor for coupling oil temperature
 DEM	0002	Sensor for coupling oil pressure
-DEM	0003	Battery voltage out of range or unstable
+DEM	0003	Voltage of the car battery
 DEM	0005	Valve that controls the AWD coupling
 DEM	0006	Pump that feeds the AWD coupling
 DEM	0007	Pressure in the AWD coupling's hydraulics
@@ -613,7 +613,7 @@ ECM	0012	Sensor for A/C system pressure
 ECM	0014	Relay for the A/C compressor
 ECM	0017	Relay for the diesel glow plugs
 ECM	001D	Valve that controls boost pressure
-ECM	001E	Exhaust gas recirculation (EGR) not on target
+ECM	001E	Regulation of exhaust gas recirculation (EGR)
 ECM	0020	Valve that sets injection timing
 ECM	0021	Valve that cuts off the fuel
 ECM	0022	Sensor for how far the brake pedal is pressed
@@ -634,7 +634,7 @@ ECM	0035	Bypass valve at the turbo or intercooler
 ECM	0036	Heater in the rear oxygen sensor (bank 1)
 ECM	0037	Heater in the rear oxygen sensor (bank 1)
 ECM	0038	Heater in the rear oxygen sensor (bank 1)
-ECM	0039	Boost pressure not on target
+ECM	0039	Regulation of the boost pressure
 ECM	003A	Alternator or battery charging
 ECM	003B	Central electronics (CEM)
 ECM	003C	Gearbox computer (TCM)
@@ -710,7 +710,7 @@ ECM	0225	Sensor for throttle position
 ECM	0230	Pump that delivers the fuel
 ECM	0231	Pump that delivers the fuel
 ECM	0232	Pump that delivers the fuel
-ECM	0234	Boost pressure not on target
+ECM	0234	Regulation of the boost pressure
 ECM	0236	MAP sensor (boost or intake pressure)
 ECM	0237	MAP sensor (boost or intake pressure)
 ECM	0238	MAP sensor (boost or intake pressure)
@@ -722,7 +722,7 @@ ECM	0267	Fuel injector on cylinder 3
 ECM	0268	Fuel injector on cylinder 3
 ECM	0270	Fuel injector on cylinder 4
 ECM	0271	Fuel injector on cylinder 4
-ECM	0299	Boost pressure not on target
+ECM	0299	Regulation of the boost pressure
 ECM	0300	At least one cylinder misfiring
 ECM	0301	Cylinder 1 is misfiring
 ECM	0302	Cylinder 2 is misfiring
@@ -741,11 +741,11 @@ ECM	0352	Coil for cylinder 2
 ECM	0353	Coil for cylinder 3
 ECM	0354	Coil for cylinder 4
 ECM	0380	Relay for the diesel glow plugs
-ECM	0400	Exhaust gas recirculation (EGR) not on target
-ECM	0403	Exhaust gas recirculation (EGR) not on target
+ECM	0400	Regulation of exhaust gas recirculation (EGR)
+ECM	0403	Regulation of exhaust gas recirculation (EGR)
 ECM	0405	Sensor for EGR valve position
 ECM	0406	Sensor for EGR valve position
-ECM	0420	Catalytic converter not cleaning well (bank 1)
+ECM	0420	How well the catalytic converter cleans (bank 1)
 ECM	0425	Sensor for catalytic converter temperature
 ECM	0426	Temperature sensor before the catalytic converter
 ECM	0427	Temperature sensor before the catalytic converter
@@ -759,8 +759,8 @@ ECM	0458	Purge valve (feeds fuel vapor to the engine)
 ECM	0459	Purge valve (feeds fuel vapor to the engine)
 ECM	0460	Fuel gauge sender
 ECM	0480	Engine's cooling fan
-ECM	0489	Exhaust gas recirculation (EGR) not on target
-ECM	0490	Exhaust gas recirculation (EGR) not on target
+ECM	0489	Regulation of exhaust gas recirculation (EGR)
+ECM	0490	Regulation of exhaust gas recirculation (EGR)
 ECM	0500	Signal for how fast the car is going
 ECM	0504	Sensor for how far the brake pedal is pressed	Switch behind the brake pedal for the brake lights
 ECM	0513	Key check that lets the engine start (immobilizer)
@@ -768,8 +768,8 @@ ECM	0530	Pressure-operated switch in the A/C system
 ECM	0532	Sensor for A/C system pressure
 ECM	0533	Sensor for A/C system pressure
 ECM	0551	Steering assistance
-ECM	0562	Battery voltage out of range or unstable
-ECM	0563	Battery voltage out of range or unstable
+ECM	0562	Voltage of the car battery
+ECM	0563	Voltage of the car battery
 ECM	0571	Sensor for how far the brake pedal is pressed	Switch behind the brake pedal for the brake lights
 ECM	0572	Sensor for how far the brake pedal is pressed
 ECM	0573	Sensor for how far the brake pedal is pressed
@@ -836,7 +836,7 @@ ECM	112D	Barometric pressure sensor
 ECM	1130	Barometric pressure sensor	Oxygen sensor before the catalytic converter (bank 1)
 ECM	1131	Oxygen sensor before the catalytic converter (bank 1)	MAF sensor (measures air entering the engine)
 ECM	1132	Oxygen sensor before the catalytic converter (bank 1)	Signal for speed
-ECM	1133	Battery voltage out of range or unstable
+ECM	1133	Voltage of the car battery
 ECM	1134	Engine computer (ECM)
 ECM	1137	Oxygen sensor after the catalytic converter (bank 1)
 ECM	1138	Oxygen sensor after the catalytic converter (bank 1)
@@ -862,7 +862,7 @@ ECM	121C	MAF sensor (measures air entering the engine)
 ECM	121D	MAF sensor (measures air entering the engine)
 ECM	1220	Throttle unit, motor-driven
 ECM	1221	Signal from the throttle unit
-ECM	1223	Throttle unit not talking on the network
+ECM	1223	Contact with the throttle unit
 ECM	1224	Throttle unit: 1st servo
 ECM	1225	Gas pedal: signal channel 2
 ECM	1228	Throttle unit: 2nd servo
@@ -886,19 +886,19 @@ ECM	131D	Sensor for intake air temperature
 ECM	1320	Sensor for intake air temperature	MAF sensor (measures air entering the engine)
 ECM	132C	Sensor for intake air temperature
 ECM	132D	Sensor for intake air temperature
-ECM	1335	Exhaust gas recirculation (EGR) not on target
+ECM	1335	Regulation of exhaust gas recirculation (EGR)
 ECM	135F	MAF sensor (measures air entering the engine)
 ECM	136F	MAF sensor (measures air entering the engine)
 ECM	13AD	Sensor for air temperature
 ECM	1400	MAP sensor (boost or intake pressure)
-ECM	1408	Exhaust gas recirculation (EGR) not on target
-ECM	1409	Exhaust gas recirculation (EGR) not on target
+ECM	1408	Regulation of exhaust gas recirculation (EGR)
+ECM	1409	Regulation of exhaust gas recirculation (EGR)
 ECM	140A	MAP sensor (boost or intake pressure)
 ECM	140B	Sensor for outdoor temperature
 ECM	140C	Sensor for outdoor temperature
 ECM	140D	Sensor for outdoor temperature
 ECM	1410	Alternator or battery charging	Sensor for outdoor temperature
-ECM	1412	Exhaust gas recirculation (EGR) not on target
+ECM	1412	Regulation of exhaust gas recirculation (EGR)
 ECM	141A	Sensor for EGR valve position
 ECM	141B	Sensor for outdoor temperature
 ECM	141E	Sensor for catalytic converter temperature
@@ -910,10 +910,10 @@ ECM	1461	Sensor for A/C system pressure
 ECM	1462	Sensor for A/C system pressure
 ECM	1464	Sensor for A/C system pressure
 ECM	1500	Alternator or battery charging
-ECM	1507	Boost pressure not on target
+ECM	1507	Regulation of the boost pressure
 ECM	150A	MAF sensor (measures air entering the engine)
 ECM	1515	Sensor for brake booster vacuum
-ECM	1517	Boost pressure not on target
+ECM	1517	Regulation of the boost pressure
 ECM	1549	Throttle control as a whole
 ECM	1551	Driver stage for the injectors
 ECM	1552	Driver stage for the injectors
@@ -934,8 +934,8 @@ ECM	1696	Engine computer (ECM)
 ECM	1703	Sensor for how far the brake pedal is pressed
 ECM	1705	Sensor for the selected gear
 ECM	1709	Sensor for how far the clutch pedal is pressed
-ECM	170F	Barometric and boost (MAP) sensors don't agree
-ECM	1794	Battery voltage out of range or unstable
+ECM	170F	Cross-check of the barometric and boost (MAP) sensors
+ECM	1794	Voltage of the car battery
 ECM	1801	Sensor for coolant temperature
 ECM	1802	Sensor for intake air temperature
 ECM	1803	Barometric pressure sensor
@@ -962,10 +962,10 @@ ECM	181C	Diesel preheat light in the dash
 ECM	181D	Engine warning light (MIL)
 ECM	181E	Warning light for hot coolant
 ECM	1822	Valve that regulates fuel pressure
-ECM	1826	Glow plug relay in the wrong position
+ECM	1826	Position of the glow plug relay
 ECM	1828	Switch at the brake pedal
 ECM	1829	Switch at the clutch pedal
-ECM	182A	Battery voltage out of range or unstable
+ECM	182A	Voltage of the car battery
 ECM	182B	Voltage from the ignition (+15)
 ECM	182C	Cruise control system
 ECM	182E	Fuel injector on cylinder 1
@@ -1077,7 +1077,7 @@ ECM	221C	Worn oxygen sensor after the catalytic converter (bank 1)
 ECM	221D	Worn oxygen sensor after the catalytic converter (bank 1)
 ECM	2220	Oxygen sensor after the catalytic converter (bank 1)
 ECM	2221	Valve that sets injection timing
-ECM	2222	Exhaust gas recirculation (EGR) not on target
+ECM	2222	Regulation of exhaust gas recirculation (EGR)
 ECM	2223	Relay for the A/C compressor
 ECM	2224	Relay for the extra heater
 ECM	2228	Barometric pressure sensor
@@ -1090,7 +1090,7 @@ ECM	223C	Oxygen sensor after the catalytic converter (bank 1)
 ECM	223D	Oxygen sensor after the catalytic converter (bank 1)
 ECM	2240	Oxygen sensor after the catalytic converter
 ECM	2262	Valve that controls boost pressure
-ECM	2263	Boost pressure not on target
+ECM	2263	Regulation of the boost pressure
 ECM	2297	Oxygen sensor before the catalytic converter (bank 1)
 ECM	2299	Gas pedal sensor or brake light switch	Position sensors of the brake and gas pedals
 ECM	2300	Coil for cylinder 1	Fuel injector on cylinder 1	Heater in the rear oxygen sensor (bank 2)
@@ -1418,10 +1418,10 @@ ECM	4000	Purge valve (feeds fuel vapor to the engine)
 ECM	4007	System that captures fuel vapor (EVAP)
 ECM	4008	Purge valve leaks
 ECM	400A	Purge valve (feeds fuel vapor to the engine)
-ECM	400C	Fuel vapor (EVAP) leak	Catalytic converter not cleaning well (bank 1)
+ECM	400C	Fuel vapor (EVAP) leak	How well the catalytic converter cleans (bank 1)
 ECM	4010	Valve that seals the charcoal canister	EVAP leak test unit: pump
 ECM	4019	Valve that seals the charcoal canister
-ECM	401C	Catalytic converter not cleaning well (bank 2)
+ECM	401C	How well the catalytic converter cleans (bank 2)
 ECM	4020	Sensor for pressure in the fuel tank
 ECM	4024	EVAP leak test unit: pump
 ECM	402A	Sensor for pressure in the fuel tank
@@ -1433,7 +1433,7 @@ ECM	4050	Fuel gauge sender
 ECM	405A	Fuel gauge sender
 ECM	405C	Fuel gauge sender
 ECM	406C	Fuel vapor (EVAP) leak, small
-ECM	4201	Catalytic converter not cleaning well
+ECM	4201	How well the catalytic converter cleans
 ECM	420C	Purge valve stays open
 ECM	420D	Purge valve stays shut
 ECM	421B	Purge valve (feeds fuel vapor to the engine)
@@ -1466,7 +1466,7 @@ ECM	436D	EVAP leak test unit
 ECM	4380	Fuel cap off or loose
 ECM	439C	Fuel vapor (EVAP) leak
 ECM	4400	Valve that recirculates exhaust gas (EGR)	Fuel gauge sender	Gas (alternative fuel) system
-ECM	4405	Exhaust gas recirculation (EGR) not on target
+ECM	4405	Regulation of exhaust gas recirculation (EGR)
 ECM	440A	Learned fuel correction
 ECM	440B	Fuel gauge sender
 ECM	440C	Fuel gauge sender
@@ -1474,23 +1474,23 @@ ECM	440D	Fuel gauge sender
 ECM	4411	Valve that cuts off the fuel
 ECM	4412	Control of how much fuel is injected
 ECM	4413	Sensor for a position (part not named)
-ECM	441D	Exhaust gas recirculation (EGR) not on target
+ECM	441D	Regulation of exhaust gas recirculation (EGR)
 ECM	4420	Sensor for EGR valve position
 ECM	4421	Engine computer (ECM)
 ECM	4422	Engine computer (ECM)
 ECM	4423	Engine computer (ECM)
 ECM	4433	Contact with the immobilizer
-ECM	4438	Exhaust gas recirculation (EGR) not on target
-ECM	444D	Exhaust gas recirculation (EGR) not on target
-ECM	445D	Exhaust gas recirculation (EGR) not on target
-ECM	4460	Exhaust gas recirculation (EGR) not on target
-ECM	4477	Exhaust gas recirculation (EGR) not on target
-ECM	4487	Exhaust gas recirculation (EGR) not on target
+ECM	4438	Regulation of exhaust gas recirculation (EGR)
+ECM	444D	Regulation of exhaust gas recirculation (EGR)
+ECM	445D	Regulation of exhaust gas recirculation (EGR)
+ECM	4460	Regulation of exhaust gas recirculation (EGR)
+ECM	4477	Regulation of exhaust gas recirculation (EGR)
+ECM	4487	Regulation of exhaust gas recirculation (EGR)
 ECM	4490	Valve that recirculates exhaust gas (EGR)
 ECM	44A0	Valve that recirculates exhaust gas (EGR)
 ECM	44B0	Valve that recirculates exhaust gas (EGR)
-ECM	4801	Catalytic converter not cleaning well (bank 1)
-ECM	4901	Catalytic converter not cleaning well (bank 2)
+ECM	4801	How well the catalytic converter cleans (bank 1)
+ECM	4901	How well the catalytic converter cleans (bank 2)
 ECM	4A30	Relay for the starter
 ECM	5000	Sensor for A/C system pressure	Crankshaft (engine speed) sensor
 ECM	500A	Sensor for A/C system pressure
@@ -1537,19 +1537,19 @@ ECM	6000	Relay for the A/C compressor
 ECM	600B	Valve that controls boost pressure
 ECM	600C	Valve that controls boost pressure
 ECM	600D	Valve that controls boost pressure
-ECM	601C	Boost pressure not on target
-ECM	602D	Boost pressure not on target
-ECM	603C	Boost pressure not on target
-ECM	603D	Boost pressure not on target
+ECM	601C	Regulation of the boost pressure
+ECM	602D	Regulation of the boost pressure
+ECM	603C	Regulation of the boost pressure
+ECM	603D	Regulation of the boost pressure
 ECM	6100	Engine's cooling fan
-ECM	6110	Intake cam timing off target	Engine's cooling fan
-ECM	611B	Intake cam timing off target
+ECM	6110	Timing of the intake camshaft	Engine's cooling fan
+ECM	611B	Timing of the intake camshaft
 ECM	6120	Engine's cooling fan
 ECM	612B	Cam timing valve on the intake side
 ECM	612C	Cam timing valve on the intake side
 ECM	612D	Cam timing valve on the intake side
-ECM	6140	Exhaust cam timing off target
-ECM	614B	Exhaust cam timing off target
+ECM	6140	Timing of the exhaust camshaft
+ECM	614B	Timing of the exhaust camshaft
 ECM	616B	Cam timing valve on the exhaust side	Cam timing valve on the intake side
 ECM	616C	Cam timing valve on the exhaust side	Cam timing valve on the intake side
 ECM	616D	Cam timing valve on the exhaust side	Cam timing valve on the intake side
@@ -1563,23 +1563,23 @@ ECM	621B	Engine's cooling fan
 ECM	621C	Engine's cooling fan
 ECM	621D	Engine's cooling fan
 ECM	6220	Engine's cooling fan
-ECM	6300	Battery voltage out of range or unstable	Warning light for the throttle unit (ETS)
+ECM	6300	Voltage of the car battery	Warning light for the throttle unit (ETS)
 ECM	630B	Relay for the A/C compressor
 ECM	630C	Relay for the A/C compressor
 ECM	630D	Relay for the A/C compressor
 ECM	6310	Warning light for the throttle unit (ETS)	Valve that cuts off the fuel	Throttle unit (ETS): engine warning light (MIL)
 ECM	639A	Injector codes not entered in the ECM
 ECM	6400	Cam timing valve on the intake side
-ECM	640A	Intake cam timing off target	Valve that adjusts cam timing
-ECM	640C	Boost pressure not on target
-ECM	640D	Boost pressure not on target
-ECM	640F	Intake cam timing off target	Valve that adjusts cam timing
+ECM	640A	Timing of the intake camshaft	Valve that adjusts cam timing
+ECM	640C	Regulation of the boost pressure
+ECM	640D	Regulation of the boost pressure
+ECM	640F	Timing of the intake camshaft	Valve that adjusts cam timing
 ECM	6410	Cam timing valve on the exhaust side
-ECM	641A	Exhaust cam timing off target	Cam timing valve on the exhaust side
-ECM	641F	Exhaust cam timing off target	Cam timing valve on the exhaust side
-ECM	643A	Exhaust cam timing off target	Intake cam timing off target
+ECM	641A	Timing of the exhaust camshaft	Cam timing valve on the exhaust side
+ECM	641F	Timing of the exhaust camshaft	Cam timing valve on the exhaust side
+ECM	643A	Timing of the exhaust camshaft	Timing of the intake camshaft
 ECM	6440	Valve that adjusts cam timing
-ECM	644A	Exhaust cam timing off target
+ECM	644A	Timing of the exhaust camshaft
 ECM	650B	Engine's cooling fan
 ECM	650C	Engine's cooling fan
 ECM	650D	Engine's cooling fan
@@ -1590,18 +1590,18 @@ ECM	660D	Engine warning light (MIL)
 ECM	6620	Control of the diesel glow plugs
 ECM	6630	Diesel glow plug
 ECM	6700	Engine mounts, most likely
-ECM	670C	Intake cam timing off target
-ECM	670D	Intake cam timing off target
+ECM	670C	Timing of the intake camshaft
+ECM	670D	Timing of the intake camshaft
 ECM	6710	Too little exhaust gas recirculated (EGR)
-ECM	671C	Exhaust cam timing off target, high
-ECM	671D	Exhaust cam timing off target, low
+ECM	671C	Timing of the exhaust camshaft: high
+ECM	671D	Timing of the exhaust camshaft: low
 ECM	6720	Too much exhaust gas recirculated (EGR)
-ECM	673C	Exhaust cam timing off target, high
-ECM	673D	Exhaust cam timing off target, low	MAF sensor working poorly
-ECM	674C	Intake cam timing off target, high
-ECM	674D	Intake cam timing off target, low
-ECM	6750	Exhaust cam doesn't lock in its rest position
-ECM	6760	Intake cam doesn't lock in its rest position
+ECM	673C	Timing of the exhaust camshaft: high
+ECM	673D	Timing of the exhaust camshaft: low	MAF sensor working poorly
+ECM	674C	Timing of the intake camshaft: high
+ECM	674D	Timing of the intake camshaft: low
+ECM	6750	Locking of the exhaust cam in its rest position
+ECM	6760	Locking of the intake cam in its rest position
 ECM	6800	Valve that controls boost pressure	Control of the variable turbo vanes (VNT)
 ECM	6805	Valve that controls boost pressure
 ECM	6806	Boost control: air flow fault
@@ -1609,7 +1609,7 @@ ECM	680B	Electronics that drive the engine's cooling fan
 ECM	680C	Electronics that drive the engine's cooling fan
 ECM	680D	Electronics that drive the engine's cooling fan
 ECM	6810	Valve that controls boost pressure
-ECM	6814	Boost pressure not on target
+ECM	6814	Regulation of the boost pressure
 ECM	6820	Valve that controls boost pressure
 ECM	683D	Valve that controls boost pressure
 ECM	6870	Bypass valve at the turbo or intercooler
@@ -1660,21 +1660,21 @@ ECM	7600	Key check that lets the engine start (immobilizer)
 ECM	7610	Key check that lets the engine start (immobilizer)
 ECM	7620	Key check that lets the engine start (immobilizer)
 ECM	7700	Engine computer (ECM)
-ECM	8000	Module supply: constant battery (30)	Supply straight from the battery	Battery voltage out of range or unstable
+ECM	8000	Module supply: constant battery (30)	Supply straight from the battery	Voltage of the car battery
 ECM	800B	Main relay for the engine electronics
 ECM	800C	Main relay for the engine electronics
 ECM	800D	Main relay for the engine electronics
-ECM	8010	Battery voltage out of range or unstable	Main relay for the engine electronics: output
+ECM	8010	Voltage of the car battery	Main relay for the engine electronics: output
 ECM	801A	Main relay for the engine electronics
 ECM	801B	Main relay for the engine electronics
 ECM	801C	Main relay for the engine electronics
 ECM	801D	Main relay for the engine electronics
 ECM	810C	Sensor supply voltage (5 V)
 ECM	810D	Sensor supply voltage (5 V)
-ECM	8200	Battery voltage out of range or unstable
+ECM	8200	Voltage of the car battery
 ECM	820A	Main relay for the engine electronics
-ECM	820C	Battery voltage out of range or unstable
-ECM	820D	Battery voltage out of range or unstable
+ECM	820C	Voltage of the car battery
+ECM	820D	Voltage of the car battery
 ECM	8210	Main relay for the engine electronics
 ECM	821B	Main relay for the engine electronics
 ECM	8300	Alternator's control electronics (ACM)
@@ -1707,8 +1707,8 @@ ECM	901A	Module has lost contact on the network
 ECM	901B	Brake pedal position received over CAN
 ECM	901D	Brake pedal position received over CAN
 ECM	901E	The module has found a fault in itself
-ECM	902A	Module has lost contact on the network	Throttle unit not talking on the network
-ECM	902B	Throttle unit not talking on the network
+ECM	902A	Module has lost contact on the network	Contact with the throttle unit
+ECM	902B	Contact with the throttle unit
 ECM	902C	Engine computer (ECM)
 ECM	903C	Sensor for throttle position
 ECM	903F	Fault inside the throttle unit
@@ -1724,7 +1724,7 @@ ECM	910D	Sensor for how far the clutch pedal is pressed
 ECM	910E	Fault inside the throttle unit
 ECM	9110	Sensor for how far the clutch pedal is pressed	Control valve on the intake side
 ECM	9117	Throttle unit, motor-driven
-ECM	911A	Throttle unit not talking on the network
+ECM	911A	Contact with the throttle unit
 ECM	911B	Sensor for how far the clutch pedal is pressed
 ECM	911C	Sensor for how far the clutch pedal is pressed
 ECM	911D	Sensor for how far the clutch pedal is pressed
@@ -1753,7 +1753,7 @@ ECM	91B7	Throttle unit, motor-driven
 ECM	91C7	Throttle unit, motor-driven
 ECM	91CF	Engine computer (ECM)
 ECM	91DF	Switch behind the brake pedal for the brake lights
-ECM	91E0	Battery voltage out of range or unstable
+ECM	91E0	Voltage of the car battery
 ECM	91F0	Throttle unit, motor-driven
 ECM	9200	Cruise control system	Sensor for throttle position
 ECM	9210	Cruise control system	Throttle unit: 1st position sensor
@@ -1997,7 +1997,7 @@ SRS	0063	Pretensioner of the left front belt	Curtain airbag on the left
 SRS	0064	Pretensioner of the left front belt	Curtain airbag on the right
 SRS	0065	Pretensioner of the left front belt	Curtain airbag on the right	Airbag (SRS) warning light in the dash
 SRS	0066	Pretensioner of the left front belt	Curtain airbag on the right	Airbag (SRS) warning light in the dash
-SRS	0067	Battery voltage out of range or unstable	Curtain airbag on the right
+SRS	0067	Voltage of the car battery	Curtain airbag on the right
 SRS	0068	Airbag in the steering wheel	Pretensioner of the right front belt	Curtain airbag on the right
 SRS	0069	Airbag in the steering wheel	Pretensioner of the right front belt	Curtain airbag on the right
 SRS	006A	Pretensioner of the driver's belt	Pretensioner of the right front belt	Pretensioner of the left rear belt
@@ -2142,7 +2142,7 @@ SRS	00FC	Buckle of the left belt in row 3
 SRS	00FD	Buckle of the right belt in row 3
 SRS	0101	The module has found a fault in itself	Airbag (SRS) warning light in the dash
 SRS	0102	The module has found a fault in itself	Airbag (SRS) warning light in the dash
-SRS	0103	Battery voltage out of range or unstable	The module has found a fault in itself
+SRS	0103	Voltage of the car battery	The module has found a fault in itself
 SRS	0104	The module has found a fault in itself	Airbag in the steering wheel, 1st stage
 SRS	0105	The module has found a fault in itself	Airbag in the steering wheel, 1st stage
 SRS	0106	The module has found a fault in itself	Airbag in the steering wheel, 1st stage
@@ -2358,7 +2358,7 @@ TCM	0096	Shifter electronics (GSM)	Sensor for quick shifting
 TCM	0097	Software in the module is wrong or damaged
 TCM	0098	Software in the module is wrong or damaged
 TCM	0099	Gearbox computer (TCM)
-TCM	009A	Battery voltage out of range or unstable
+TCM	009A	Voltage of the car battery
 TCM	009B	Voltage feeding the module
 TCM	0100	Gearbox module: rough or poor shifting	The gearbox itself
 TCM	0101	Gear change solenoid (S3)
