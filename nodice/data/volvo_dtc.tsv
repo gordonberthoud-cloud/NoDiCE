@@ -1,7 +1,9 @@
-# What Volvo's own (D2) fault codes point at, in NoDiCE's own words: module, code, then every meaning, tab separated.
-# Which code belongs to which part comes from a public third-party list that covers several models and years
-# ("Volvo Fault Codes DTC", 35 pages). Not confirmed for any one car. Who made that list and its licence are
-# unknown: settle that before NoDiCE goes public.
+# What Volvo's own (D2) fault codes point at: module, code, then every meaning, tab separated.
+# The meanings are NoDiCE's own plain wording for the part or signal each code is about -- generic automotive
+# terms (e.g. "Vehicle speed signal", "Driver airbag"), not copied description text. What is factual here is the
+# correspondence (which code maps to which part); that mapping was taken from a public third-party list covering
+# several models and years ("Volvo Fault Codes DTC", 35 pages). A factual code->part mapping is free to use, but
+# the list's own author and licence are unknown, so don't republish the list itself. Not confirmed for any one car.
 CCM	0001	Cabin fan motor	Module not set up for this car (configuration)
 CCM	0002	Cabin fan motor	Evaporator temperature sensor
 CCM	0003	Cabin fan motor cabin temperature sensor	Evaporator temperature sensor

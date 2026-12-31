@@ -1,12 +1,17 @@
 """What Volvo's own (D2) fault codes, such as ECM-2200, point at.
 
-From nodice/data/volvo_dtc.tsv (its first lines say where that comes from). It
-covers several models, so a code can have more than one meaning and none is
-confirmed for a given car: always show them all.
+From nodice/data/volvo_dtc.tsv (its first lines say where that comes from). The
+meanings there are NoDiCE's own plain wording for the part or signal each code is
+about -- generic terms, not copied description text; only the factual code->part
+mapping was taken from a public list. It covers several models, so a code can
+have more than one meaning and none is confirmed for a given car: always show
+them all.
 
 The P1 ME9.0 engine ECU also holds the standard P-code for each of its Volvo
 codes (nodice/data/me9_volvo_pcodes.tsv). That pairing is the ECU's own, but it
-is only for that ECU, so callers say when a code came from one (p1_ecm=True).
+is only for that ECU, so callers say when a code came from one (p1_ecm=True). For
+such a code NoDiCE shows the standard OBD-II description (public-domain, from the
+bundled OBD table), not the third-party list's text.
 """
 
 import os
@@ -86,7 +91,8 @@ def detail(code, p1_ecm=False):
     if causes:
         text += "\n\nCommon causes:\n" + "\n".join(f"  \u2022 {c}" for c in causes)
     if meanings(code):
-        text += "\n\nA public Volvo code list, which isn't confirmed for your car, says: " + "  or  ".join(meanings(code))
+        text += ("\n\nThe same code maps to this part or signal on other Volvo models (from a public "
+                 "cross-model mapping, not confirmed for your car): " + "  or  ".join(meanings(code)))
     return text
 
 
@@ -99,5 +105,6 @@ def _list_detail(code):
         what = f"{code}  {found[0]}"
     else:
         what = f"{code} can mean:\n" + "\n".join(f"  \u2022 {m}" for m in found)
-    return (f"{what}\n\nThis comes from a public list that covers several Volvo models, so it isn't confirmed for "
-            "your car. It names the part or signal the code is about, not what is wrong with it.")
+    return (f"{what}\n\nThe code->part mapping comes from a public list that covers several Volvo models, so it "
+            "isn't confirmed for your car. This names the part or signal the code is about, in NoDiCE's own plain "
+            "wording, not a diagnosis of what is wrong with it.")
