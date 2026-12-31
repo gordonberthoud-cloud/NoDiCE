@@ -300,6 +300,25 @@ class Network(OnCar):
                 self.assertFalse(any(ch.open for ch in car.channels))
                 self.assertEqual(release.call_count, 2 if name == "identify" else 1)
 
+    def test_k_line_check(self):
+        """It opens the K-line the way the real thing does and closes it. Nothing is sent, and CAN isn't touched."""
+        car = self.on(me7_car.Car())
+        with mock.patch.object(ops.j2534.shared, "release") as release:
+            ok, text = ops.check_kline(Device)
+            self.assertTrue(ok); self.assertIn("doesn't show that the wire", text)
+            self.assertEqual(car.log, [("connect", 0x03, 0x1000, 10400),
+                                       ("config", 0x03, ((0x16, 0), (0x19, 60), (0x0E, 600), (0x0C, 0)))])
+            self.assertEqual((car.sent, [ch.open for ch in car.channels]), ([], [False]))
+            for code, words in ((0x03, "doesn't have one"), (0x01, "doesn't have one"), (0x08, "doesn't prove"),
+                                (0x06, "doesn't prove")):
+                with mock.patch.object(car, "connect", side_effect=ops.j2534.J2534Error("no", code=code)):
+                    ok, text = ops.check_kline(Device)
+                self.assertFalse(ok); self.assertIn(words, text)
+            with mock.patch.object(me7_car.Channel, "set_config", side_effect=ops.j2534.J2534Error("no", code=0x05)):
+                self.assertFalse(ops.check_kline(Device)[0])
+            self.assertFalse(car.channels[-1].open)
+            self.assertEqual(release.call_count, 6)
+
     def test_logging(self):
         car = self.on(me7_car.Car(250000))
         params = [LogParameter(name="nmot_w", addr=0xF410, size=2, factor=0.25),

@@ -156,6 +156,74 @@ class Page(RealWindow):
         a._on_identified({"silent": "x"})
         self.assertEqual(a.selected_platform(), "P2_250")
 
+    # -- the K-line that 250k cars need ------------------------------------------------
+    def job(self, platform, answer=(True, "K-line fine"), **kw):
+        """Run a job for this platform: (did it run, the K-line checks, what it said)."""
+        a, ran = self.app, []
+        a.platform_var.set(platform); a.baud_var.set("")
+        with mock.patch.object(a, "selected_device", return_value=SimpleNamespace(name="x", label="x", function_library="x")), \
+                mock.patch.object(a, "_platform_ok", return_value=True), \
+                mock.patch.object(self.mod, "_write_error_log", return_value=None), \
+                mock.patch.object(ops, "check_kline", return_value=answer) as check:
+            self.assertTrue(a._run(lambda: ran.append(1), log="conn", **kw))
+            for _ in range(100):
+                self.pump(1)
+                if not a.busy:
+                    break
+        self.assertFalse(a.busy)
+        return bool(ran), check.call_count, a.conn_log.get("1.0", "end")
+
+    def test_only_250k_volvos_get_the_k_line_check(self):
+        for plat in registry.PLATFORMS:
+            needs = plat in ("P2_250", "P80")
+            with self.subTest(plat):
+                self.assertEqual(self.job(plat, kind="read")[:2], (True, int(needs)))
+        self.assertEqual(self.job("P80", car=False)[:2], (True, 0))      # Identify, Detect adapter
+
+    def test_no_k_line_stops_the_job_before_it_starts(self):
+        ran, _n, said = self.job("P2_250", (False, "No K-line: xyz"))
+        self.assertFalse(ran)
+        self.assertIn("nothing was sent to the car. No K-line: xyz", said)
+
+    def test_k_line_button(self):
+        a = self.app
+        a.platform_var.set("P1")
+        dev = SimpleNamespace(name="Mongoose", label="x", function_library="x")
+        with mock.patch.object(a, "selected_device", return_value=dev), \
+                mock.patch.object(ops, "check_kline", return_value=(True, "opened, but the wire isn't proven")):
+            a._on_kline(); self.pump(20)
+            self.assertIn("the wire isn't proven", a.conn_log.get("1.0", "end"))
+            with mock.patch.object(a, "_can_only", return_value=True), \
+                    mock.patch.object(ops, "check_kline", side_effect=AssertionError("no point")):
+                a._on_kline()
+            self.assertIn("only does CAN here", a.conn_log.get("1.0", "end"))
+
+    def test_can_only_adapters_are_off_for_250k_cars_only(self):
+        a = self.app
+        with mock.patch.object(a, "_can_only", return_value=True):
+            for plat, off in (("P1", False), ("P2", False), ("P2_250", True), ("P80", True), ("P3", False)):
+                a.platform_var.set(plat)
+                for need in ("log", "read", "body"):
+                    self.assertEqual("K-line" in a._why_not(need), off, (plat, need))
+            a.platform_var.set("P80")
+            with mock.patch.object(self.mod.messagebox, "showinfo") as info:
+                self.assertFalse(a._adapter_allows("read"))
+            self.assertIn("K-line", info.call_args.kwargs["message"])
+
+    def test_the_logger_checks_it_too(self):
+        a = self.app
+        for plat, checks in (("P1", 0), ("P80", 1)):
+            session = mock.Mock(parameters=[])
+            with mock.patch.object(a, "selected_device", return_value=SimpleNamespace(name="x", label="x", function_library="x")), \
+                    mock.patch.object(ops, "logger_session", return_value=session), \
+                    mock.patch.object(self.mod, "_write_error_log", return_value=None), \
+                    mock.patch.object(ops, "check_kline", return_value=(False, "No K-line")) as check:
+                a.platform_var.set(plat); a.baud_var.set("")
+                a._connect_logger(a.selected_device())
+                a._logger_thread.join(5); self.pump(20)
+            self.assertEqual((check.call_count, session.run.call_count), (checks, 1 - checks), plat)
+            self.assertFalse(a._connected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,7 @@ follows the platform.
   logger, with their own loader. P2 comes in two network speeds: 250k up to about
   mid 2004 and 500k after that. **Identify car** finds out which by listening.
   250k cars (and P80) also need an adapter with a K-line (ISO 9141), so not a wireless one.
+  **Check K-line** (Connection page, Advanced) asks the adapter; every job on these cars checks it first.
   Worked out from the ECU's code and tried on a pretend one, **never on a real car**.
 - **Volvo P1 UDS / P2 UDS / P3 / SPA**, **Ford KWP / UDS / S197 Mustang**,
   **VAG TP2.0 (EDC17 + MED9)**, **Haval UDS** — present and gated to their own

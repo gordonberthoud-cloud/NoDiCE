@@ -57,6 +57,16 @@ def identify_adapter(device):
         j2534.shared.release(lib)
 
 
+def check_kline(device):
+    """Can the adapter open a K-line, as a 250k Volvo needs? Opens and closes it; nothing is sent.
+    Returns (ok, text)."""
+    lib = j2534.shared.acquire(device.function_library)
+    try:
+        return kline_bridge.check(lib)
+    finally:
+        j2534.shared.release(lib)
+
+
 # ---------------------------------------------------------------------------
 # A connected D2 session (opens adapter + one CAN channel)
 # ---------------------------------------------------------------------------
