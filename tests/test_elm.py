@@ -392,13 +392,17 @@ class OtherCars(Base):
         self.assertEqual(r["level"], "log", r)
         self.assertIn("can't do that on this platform yet", r["why"][0])
 
-    def test_p3_flash_without_a_loader_is_refused_before_it_erases(self):
-        # P3 is ungated, but a UDS flash needs the ECU's loader to complete. With
-        # no loader file, NoDiCE must refuse BEFORE any car traffic -- it must not
-        # erase an ECU it can't program. (Download mechanics: test_isotp_uds.)
+    def test_uds_flash_without_a_loader_is_refused_before_it_erases(self):
+        # A UDS flash needs the ECU's loader to complete. P3 normally ships its
+        # own Denso loader, but if that bundled file is missing (simulated here)
+        # and no loader file is given, NoDiCE must refuse BEFORE any car traffic
+        # -- it must not erase an ECU it can't program. (Download mechanics:
+        # test_isotp_uds; the bundled-loader happy path: test_p3_pin_flash.)
+        from unittest import mock
         data = os.urandom(0x500)
         a = self.adapter(self.uds_car(block=8))
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(operations, "default_uds_loader", lambda *a, **k: None):
             path = os.path.join(tmp, "tune.bin")
             with open(path, "wb") as fh:
                 fh.write(data)

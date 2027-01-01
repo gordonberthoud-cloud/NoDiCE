@@ -123,8 +123,11 @@ class FlashRefusesIncompletePaths(unittest.TestCase):
                 with self.assertRaises(ValueError) as cm:
                     operations.flash_firmware(Boom(), 0x10, path, platform=plat)
                 self.assertIn("isn't finished", str(cm.exception))
-            # P3 is ungated, but still refuses BEFORE any car traffic when no
-            # loader file is supplied -- it must not erase an ECU it can't program.
-            with self.assertRaises(ValueError) as cm:
-                operations.flash_firmware(Boom(), 0x10, path, platform="P3")
-            self.assertIn("loader", str(cm.exception).lower())
+            # P3 is ungated AND ships its own Denso loader, so it does NOT
+            # refuse for a missing loader -- it gets past the pre-traffic gate
+            # and reaches the car (here Boom blows up once traffic starts).
+            self.assertIsNotNone(operations.default_uds_loader("P3", 0x10))
+            with self.assertRaises(AssertionError) as cm:
+                operations.flash_firmware(Boom(), 0x10, path, platform="P3",
+                                          security={"pin": "0x1"})
+            self.assertIn("touched the device", str(cm.exception))

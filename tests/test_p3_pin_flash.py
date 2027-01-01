@@ -116,8 +116,29 @@ class ReadUnlock(unittest.TestCase):
             self._run({})          # locked ECU + no PIN -> honest "needs the PIN"
 
 
+class BundledDensoLoader(unittest.TestCase):
+    """P3 carries NoDiCE's own Denso loader, so a P3 flash needs no external
+    .vbf -- the old tool's behaviour (it bundled the same blob)."""
+
+    def test_bundled_loader_exists_and_parses(self):
+        from nodice.formats import load_firmware
+        path = operations.default_uds_loader("P3", 0x10)
+        self.assertIsNotNone(path)
+        self.assertTrue(os.path.exists(path))
+        sbl = load_firmware(path)
+        self.assertEqual(sbl.source, "vbf")
+        self.assertTrue(sbl.call)          # has an entry point to start
+        self.assertTrue(sbl.chunks)        # and data to load
+
+    def test_other_uds_platforms_bundle_no_loader(self):
+        for plat in ("SPA", "P1_UDS", "P2_UDS"):
+            self.assertIsNone(operations.default_uds_loader(plat, 0x10), plat)
+
+
 class P3FlashUngated(unittest.TestCase):
-    def test_no_loader_refuses_before_any_car_traffic(self):
+    def test_other_uds_platform_refuses_before_any_car_traffic(self):
+        # A UDS platform whose flash path can't complete (SPA) refuses before
+        # touching the car -- only P3 is ungated and ships a loader.
         class Boom:
             def __getattr__(self, _):
                 raise AssertionError("touched the device before refusing")
@@ -125,9 +146,56 @@ class P3FlashUngated(unittest.TestCase):
             fw = os.path.join(tmp, "fw.bin")
             with open(fw, "wb") as fh:
                 fh.write(b"\x11" * 0x40)
+            with self.assertRaisesRegex(ValueError, "secondary bootloader|isn't finished|won't"):
+                operations.flash_firmware(Boom(), 0x10, fw, platform="SPA",
+                                          security={"pin": "0x1"})
+
+    def test_p3_refuses_if_the_bundled_loader_is_missing(self):
+        # The no-loader safety net: if the bundled Denso loader is gone and no
+        # loader file is given, P3 refuses before any car traffic.
+        from unittest import mock
+        class Boom:
+            def __getattr__(self, _):
+                raise AssertionError("touched the device before refusing")
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(operations, "default_uds_loader", lambda *a, **k: None):
+            fw = os.path.join(tmp, "fw.bin")
+            with open(fw, "wb") as fh:
+                fh.write(b"\x11" * 0x40)
             with self.assertRaisesRegex(ValueError, "[Nn]o loader"):
                 operations.flash_firmware(Boom(), 0x10, fw, platform="P3",
                                           security={"pin": "0x1"})
+
+    def test_p3_with_no_file_uses_the_bundled_loader(self):
+        from unittest import mock
+        from nodice.formats import load_firmware
+        ecu = _Ecu(require_unlock=False)
+
+        class Conn:
+            client = ecu
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(operations, "ClientConnection", lambda *a, **k: Conn()), \
+             mock.patch.object(operations, "_new_recorder", lambda *a, **k: None), \
+             mock.patch.object(operations, "noting", lambda rec, fn: fn):
+            fw = os.path.join(tmp, "fw.bin")
+            firmware = b"\x55" * 0x30
+            with open(fw, "wb") as fh:
+                fh.write(firmware)
+            ecu._in_sbl = True      # loader bytes go to .loaded until start flips it
+            res = operations.flash_firmware(           # NO sbl_path given
+                object(), 0x10, fw, base_address=0x20000, platform="P3",
+                security={"pin": "0x1234567890"},
+                on_status=lambda m: None, on_state=lambda s: None,
+                on_progress=lambda n: None)
+        bundled = load_firmware(operations.default_uds_loader("P3", 0x10))
+        start = next(r for r in ecu.routines if r[0] == "start")
+        self.assertEqual(start[1], bundled.call)            # started the bundled loader
+        self.assertEqual(len(ecu.loaded), bundled.total_bytes)  # its bytes were loaded
+        self.assertEqual(bytes(ecu.written), firmware)      # then the firmware
+        self.assertTrue(res["written"])
 
     def test_flash_with_loader_runs_full_sequence(self):
         from unittest import mock
