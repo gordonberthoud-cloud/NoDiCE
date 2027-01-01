@@ -2219,7 +2219,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                     n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
                                                 on_status=self._cb_status(), on_progress=inc,
                                                 should_stop=self._should_stop_or_pause,
-                                                platform=self.selected_platform())
+                                                platform=self.selected_platform(),
+                                                security=self._security_inputs())
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
@@ -3456,7 +3457,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         else:
             session = operations.logger_session(device, self.params, self.selected_pins(),
                                                 platform=self.selected_platform(),
-                                                on_status=lambda m: self._post("loggerstatus", m))
+                                                on_status=lambda m: self._post("loggerstatus", m),
+                                                security=self._security_inputs())
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
         kline = self._kline_first(lambda: None, "live")

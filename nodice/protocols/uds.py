@@ -302,3 +302,21 @@ class UdsClient:
         data = bytes(int(address).to_bytes(addr_bytes, "big")
                      + int(size).to_bytes(size_bytes, "big"))
         return self.routine_control(0x01, self.ERASE_ROUTINE, data)
+
+    # Routine ids the old VolvoTools used around the secondary bootloader.
+    START_BOOTLOADER_ROUTINE = 0x0301
+    VALID_APP_ROUTINE = 0x0304
+
+    def start_bootloader(self, call_address):
+        """Start the secondary bootloader just downloaded to RAM: Routine Control
+        start of routine 0x0301 with the 4-byte entry address as its data
+        (`31 01 03 01 <call:4>`, ECU answers `71 01 03 01`). This is the old
+        tool's startRoutine. NEVER TESTED on a car."""
+        return self.routine_control(0x01, self.START_BOOTLOADER_ROUTINE,
+                                    int(call_address).to_bytes(4, "big"))
+
+    def check_valid_application(self):
+        """Ask the ECU to check the application it now holds is valid, after the
+        flash: Routine Control start of routine 0x0304 (`31 01 03 04`). The old
+        tool's checkValidApplication, run once writing is done. NEVER TESTED."""
+        return self.routine_control(0x01, self.VALID_APP_ROUTINE)

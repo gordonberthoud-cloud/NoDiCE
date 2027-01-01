@@ -268,9 +268,31 @@ def _uds_read_refused(exc, address):
     return f"The ECU refused to read memory {where}.{tail} ({exc})"
 
 
+def _uds_security_unlock(client, platform, security, on_status):
+    """Unlock security access on a UDS client using the car's PIN, so that a
+    0x23 read (firmware read or RAM logging) the ECU gates behind security
+    access is allowed. No-op (with a note) when no PIN is supplied -- the read
+    then goes ahead, and an honest "needs the PIN" message fires if the ECU
+    refuses. Raises UdsError if the PIN is wrong, with the plain advice."""
+    pin = (security or {}).get("pin")
+    if not pin:
+        on_status("(No PIN entered -- if this ECU locks its memory, the read will "
+                  "report that it needs the PIN.)")
+        return
+    key_fn = _sec.build_key_fn(registry.protocol(platform), pin=pin)
+    if key_fn is None or not hasattr(client, "unlock"):
+        return
+    on_status("Unlocking the ECU with the PIN (security access)...")
+    client.unlock(key_fn)
+    on_status("Security access granted.")
+
+
 def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_size,
-                         pins, on_status, on_progress, should_stop):
-    """Read regions from a UDS/KWP ECU via the upload service. NEVER TESTED."""
+                         pins, on_status, on_progress, should_stop, security=None):
+    """Read regions from a UDS/KWP ECU via the upload service. NEVER TESTED.
+
+    On a Volvo UDS ECU the firmware read (0x23) is normally gated behind security
+    access, so a PIN in `security` unlocks first."""
     kind = registry.protocol(platform)
     rec = _new_recorder("Read", max_frames=READ_LOG_FRAMES)
     on_status = noting(rec, on_status)
@@ -289,6 +311,8 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
                     client.start_session()      # KWP/TP20: diagnostic session
                 except Exception as exc:  # noqa: BLE001
                     on_status(f"(session request not accepted: {exc})")
+            if kind == "uds":
+                _uds_security_unlock(client, platform, security, on_status)
             for lo, hi in regions:
                 if should_stop():
                     break
@@ -337,11 +361,17 @@ def _client_read_regions(device, platform, ecu_addr, regions, out_path, image_si
 
 
 def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
-                  pins, on_status, on_progress, should_stop, key_fn=None):
+                  pins, on_status, on_progress, should_stop, key_fn=None, sbl_path=None):
     """Write firmware to a UDS/KWP ECU via the standard download sequence.
     NEVER TESTED. Most ECUs require a security unlock; `key_fn(seed)->key` does
     it (built from the car's PIN on Volvo UDS, or the ECU's SA2 bytecode on
-    VAG). Without it the ECU refuses at that step, reported plainly."""
+    VAG). Without it the ECU refuses at that step, reported plainly.
+
+    On the UDS platforms, if `sbl_path` names a secondary-bootloader (loader)
+    .vbf, it is downloaded to RAM and started (routine 0x0301 at the VBF's
+    `call` address) before the flash, and a valid-application check (routine
+    0x0304) is run after -- the old tool's loadBootloader / startBootloader /
+    checkValidApplication."""
     kind = registry.protocol(platform)
     fw = load_firmware(firmware_path, base_address=base_address)
     rec = _new_recorder("Flash")
@@ -362,6 +392,15 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                 else:
                     client.unlock(key_fn)
                     on_status("Security access granted.")
+            # UDS: download the loader (secondary bootloader) to RAM and start it,
+            # like the old tool's loadBootloader + startBootloader, before flash.
+            if kind == "uds" and sbl_path:
+                sbl = load_firmware(sbl_path)
+                for addr, data in sbl.chunks:
+                    on_status(f"Loading the loader: 0x{len(data):X} bytes to 0x{addr:X}...")
+                    client.download(addr, bytes(data))
+                on_status(f"Starting the loader at 0x{sbl.call:X} (routine 0x0301)...")
+                client.start_bootloader(sbl.call)
             for addr, data in fw.chunks:
                 if should_stop():
                     break
@@ -375,13 +414,16 @@ def _client_flash(device, platform, ecu_addr, firmware_path, base_address,
                     client.erase(addr, len(data))
                 on_status(f"Writing 0x{len(data):X} bytes to 0x{addr:X} ({kind.upper()} download)...")
                 written += client.download(addr, bytes(data), on_progress=on_progress)
+            if kind == "uds" and sbl_path and hasattr(client, "check_valid_application"):
+                on_status("Checking the application is valid (routine 0x0304)...")
+                client.check_valid_application()
             if kind == "uds":
-                gap = ("a UDS flash also needs the ECU's secondary bootloader and a "
-                       "valid-application check, not yet built")
+                tail = ("" if sbl_path else
+                        " (no loader was given, so the loader/valid-app steps were skipped)")
+                on_status(f"Written (NEVER TESTED -- verify on a spare ECU before a real car).{tail}")
             else:  # tp20 / kwp (VAG): the key is only one piece
-                gap = ("a VAG flash image also needs Bosch compression, the internal "
-                       "checksums and the full programming sequence, not yet built")
-            on_status(f"Written (NEVER TESTED -- verify on the car; {gap}).")
+                on_status("Written (NEVER TESTED -- verify on a spare ECU; a VAG flash image also "
+                          "needs Bosch compression and the internal checksums, not yet built).")
     except BaseException as exc:
         if rec is not None:
             rec.close(error=exc)
@@ -1792,10 +1834,15 @@ class Edc17LoggerSession(LoggerSession):
 
 class _UdsLogConnection:
     """Context manager: opens a UDS platform's engine ECU (module 0x10) for
-    logging and enters the extended diagnostic session. NEVER TESTED on a car."""
+    logging, enters the extended diagnostic session, and unlocks security access
+    with the car's PIN if one was supplied (RAM logging reads 0x23, which a Volvo
+    UDS ECU normally gates behind security). NEVER TESTED on a car."""
 
-    def __init__(self, device, platform, pins=None):
+    def __init__(self, device, platform, pins=None, security=None, on_status=None):
         self._cc = ClientConnection(device, platform, pins=pins, ecu=0x10)
+        self._platform = platform
+        self._security = security
+        self._say = on_status or (lambda m: None)
 
     def __enter__(self):
         conn = self._cc.__enter__()
@@ -1804,6 +1851,7 @@ class _UdsLogConnection:
                 conn.client.session(0x03)        # extended diagnostic session
             except Exception:
                 pass
+        _uds_security_unlock(conn.client, self._platform, self._security, self._say)
         return _Edc17LogLink(conn)               # holds client+channel; protocol-agnostic
 
     def __exit__(self, *exc):
@@ -1826,15 +1874,18 @@ class UdsLoggerSession(LoggerSession):
 
     POLL_PERIOD_S = 0.0
 
-    def __init__(self, device, parameters, pins=None, platform="P3", on_status=None):
+    def __init__(self, device, parameters, pins=None, platform="P3", on_status=None,
+                 security=None):
         super().__init__(device, parameters, pins=pins)
         self._platform = platform
+        self._security = security
         self._refused = set()
         self._needs_unlock = False
         self._say = on_status or (lambda m: None)
 
     def _open(self):
-        return _UdsLogConnection(self.device, self._platform, self.pins)
+        return _UdsLogConnection(self.device, self._platform, self.pins,
+                                 security=self._security, on_status=self._say)
 
     def _register(self, can):
         self._refused = set()
@@ -2016,8 +2067,9 @@ def _all_of_kind(parameters, kind):
     return bool(enabled) and all(getattr(p, "kind", "mem") == kind for p in enabled)
 
 
-def logger_session(device, parameters, pins, platform=None, on_status=None):
-    """The right Logger session for the selected platform."""
+def logger_session(device, parameters, pins, platform=None, on_status=None, security=None):
+    """The right Logger session for the selected platform. `security` carries the
+    car's PIN so a UDS logger can unlock memory reads (0x23)."""
     if _all_of_kind(parameters, "can"):
         return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if _all_of_kind(parameters, "tcu"):
@@ -2030,7 +2082,7 @@ def logger_session(device, parameters, pins, platform=None, on_status=None):
         # UDS platforms read each channel with 0x23 (the old tool's read
         # command); NOT the D2 logger below, which speaks D2 a UDS ECU ignores.
         return UdsLoggerSession(device, parameters, pins=pins, platform=platform,
-                                on_status=on_status)
+                                on_status=on_status, security=security)
     return LoggerSession(device, parameters, pins=pins)
 
 
@@ -2227,7 +2279,8 @@ def dump_memory(device, ecu_addr, start, size, out_path,
 
 def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
                  pins=p1.PINS_DEFAULT, sbl_path=None,
-                 on_status=None, on_progress=None, should_stop=None, platform=None):
+                 on_status=None, on_progress=None, should_stop=None, platform=None,
+                 security=None):
     """Read one or more [start, end) regions in one bootloader session. Read-only.
 
     With `image_size`, the file is that big, each region sits at its own
@@ -2255,7 +2308,8 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
     if platform is not None and registry.protocol(platform) != "d2":
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
-                                    image_size, pins, on_status, on_progress, should_stop)
+                                    image_size, pins, on_status, on_progress, should_stop,
+                                    security=security)
 
     if problem := loader_problem(platform, ecu_addr, sbl_path):
         raise ValueError(problem)                       # before any car traffic
@@ -2612,6 +2666,12 @@ def flash_incomplete_reason(platform):
         return None
     proto = registry.protocol(platform)
     if proto == "uds":
+        # P3 is ungated at Gordon's request: it's his own tool and he sequences
+        # the steps. The P3 flash still needs a loader to complete -- that is
+        # enforced in flash_firmware with a clear "no loader" message before any
+        # car traffic, not by refusing the whole platform here.
+        if platform == "P3":
+            return None
         return (f"Flashing {registry.label(platform)} isn't finished yet, so NoDiCE won't "
                 "start it. It can unlock and erase a UDS ECU, but it can't yet load the ECU's "
                 "secondary bootloader or run the valid-application check, so the write can't "
@@ -2674,11 +2734,25 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     if platform is not None and registry.protocol(platform) != "d2":
         from .protocols import security as _sec
         sec = security or {}
+        # A UDS flash needs the ECU's loader (secondary bootloader) to complete.
+        # Require one BEFORE any car traffic so the flash can't erase an ECU it
+        # then can't program. NoDiCE ships no Denso loader, so the user supplies
+        # one (a .vbf) via the loader file box.
+        if registry.protocol(platform) == "uds" and not sbl_path:
+            raise ValueError(
+                "No loader file is loaded, so NoDiCE won't start this flash.\n\n"
+                "A UDS flash needs the ECU's loader (secondary bootloader) to do the actual "
+                "erase and write. NoDiCE doesn't include one for this ECU -- load the loader "
+                "file (a .vbf, e.g. the Denso loader from VIDA or the ECU's software package) "
+                "in the loader box on the Flash card, then try again.\n\n"
+                "You'll also need the car's PIN entered, and for a first flash use a spare ECU "
+                "-- this path has never been tested on a car.")
         key_fn = _sec.build_key_fn(registry.protocol(platform),
                                    pin=sec.get("pin"), sa2_program=sec.get("sa2"))
         on_state("write")
         res = _client_flash(device, platform, ecu_addr, firmware_path, base_address,
-                            pins, on_status, on_progress, should_stop, key_fn=key_fn)
+                            pins, on_status, on_progress, should_stop, key_fn=key_fn,
+                            sbl_path=sbl_path)
         on_state("done")
         return res
 

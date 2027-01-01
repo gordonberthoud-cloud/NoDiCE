@@ -95,12 +95,15 @@ class FlashRefusesIncompletePaths(unittest.TestCase):
 
     def test_reason_messages(self):
         from nodice import operations
-        uds = operations.flash_incomplete_reason("P3")
+        # Other UDS platforms stay gated (path can't complete).
+        uds = operations.flash_incomplete_reason("SPA")
         self.assertIn("won't", uds.lower())
         self.assertIn("secondary bootloader", uds)
         vag = operations.flash_incomplete_reason("VAG")
         self.assertIn("compress", vag.lower())
-        # P1 (complete D2 path) is not judged here.
+        # P3 is ungated at Gordon's request (its "needs a loader" check lives in
+        # flash_firmware), and P1 (complete D2 path) is not judged here.
+        self.assertIsNone(operations.flash_incomplete_reason("P3"))
         self.assertIsNone(operations.flash_incomplete_reason("P1"))
 
     def test_flash_firmware_refuses_before_touching_the_car(self):
@@ -116,7 +119,12 @@ class FlashRefusesIncompletePaths(unittest.TestCase):
             path = os.path.join(tmp, "fw.bin")
             with open(path, "wb") as fh:
                 fh.write(b"\x00" * 0x100)
-            for plat in ("P3", "SPA", "P1_UDS", "VAG"):
+            for plat in ("SPA", "P1_UDS", "VAG"):
                 with self.assertRaises(ValueError) as cm:
                     operations.flash_firmware(Boom(), 0x10, path, platform=plat)
                 self.assertIn("isn't finished", str(cm.exception))
+            # P3 is ungated, but still refuses BEFORE any car traffic when no
+            # loader file is supplied -- it must not erase an ECU it can't program.
+            with self.assertRaises(ValueError) as cm:
+                operations.flash_firmware(Boom(), 0x10, path, platform="P3")
+            self.assertIn("loader", str(cm.exception).lower())
