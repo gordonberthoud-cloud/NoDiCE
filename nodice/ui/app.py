@@ -436,6 +436,13 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 sec_row.pack(fill="x", pady=(0, 4), after=self._sec_row_anchor)
             else:
                 sec_row.pack_forget()
+        # P3's built-in loader engine picker (Denso / ME9) -- P3 only.
+        p3_row = getattr(self, "_p3_loader_row", None)
+        if p3_row is not None:
+            if plat == "P3":
+                p3_row.pack(fill="x", padx=0, pady=(0, 3), after=self._p3_loader_anchor)
+            else:
+                p3_row.pack_forget()
 
     def _show(self, name):
         opened = name != getattr(self, "_page", None)
@@ -1242,6 +1249,17 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.flash_sbl = file_entry(a1, False, [("VBF", "*.vbf"), ("All files", "*.*")],
                                     on_pick=self._refresh_start_choices)
         self.read_sbl = self.flash_sbl          # one SBL choice for both Read and Flash
+        # P3 carries its own loader for each engine (Denso / ME9), so a P3 flash
+        # needs no file above. Pick the engine here; the file above still wins if set.
+        self._p3_loader_anchor = a1
+        self._p3_loader_row = ctk.CTkFrame(self._adv, fg_color="transparent")
+        ctk.CTkLabel(self._p3_loader_row, text="P3 built-in loader (engine):", width=190,
+                     anchor="w").pack(side="left", padx=(14, 0))
+        saved_p3l = self.settings.get("p3_loader")
+        self.p3_loader_var = tk.StringVar(value=saved_p3l if saved_p3l in ("Denso", "ME9") else "Denso")
+        ctk.CTkSegmentedButton(self._p3_loader_row, values=["Denso", "ME9"], variable=self.p3_loader_var,
+                               command=lambda _v: self._remember("p3_loader", self.p3_loader_var.get())
+                               ).pack(side="left")
         a2 = ctk.CTkFrame(self._adv, fg_color="transparent"); a2.pack(fill="x", padx=14, pady=3)
         ctk.CTkLabel(a2, text="Base address (for .bin):", width=190, anchor="w").pack(side="left")
         self.flash_base = ctk.CTkEntry(a2, width=110); self.flash_base.insert(0, "0x0"); self.flash_base.pack(side="left")
@@ -2219,7 +2237,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                     n = operations.dump_regions(d, ecu, regions, out, image_size, pins=p, sbl_path=sbl,
                                                 on_status=self._cb_status(), on_progress=inc,
                                                 should_stop=self._should_stop_or_pause,
-                                                platform=self.selected_platform())
+                                                platform=self.selected_platform(),
+                                                security=self._security_inputs())
                 self._post("log", ("flasher", f"  Read {n} bytes -> {out}"))
             finally:
                 self._note_traffic_log()
@@ -2366,7 +2385,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                                 pause_point=self._flash_pause_point,
                                                 platform=self.selected_platform(),
                                                 security=self._security_inputs(),
-                                                on_address=self._cb_address())
+                                                on_address=self._cb_address(),
+                                                loader_variant=self._p3_loader_variant())
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
@@ -3456,7 +3476,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         else:
             session = operations.logger_session(device, self.params, self.selected_pins(),
                                                 platform=self.selected_platform(),
-                                                on_status=lambda m: self._post("loggerstatus", m))
+                                                on_status=lambda m: self._post("loggerstatus", m),
+                                                security=self._security_inputs())
         self._logger_session = session
         self._rate = {"t": time.time(), "polls": 0, "hz": None}
         kline = self._kline_first(lambda: None, "live")
@@ -3776,6 +3797,11 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                 self.settings.set("browse_dirs", dirs)
             self._remember("last_dir", folder)
             return path
+
+    def _p3_loader_variant(self):
+        """Which bundled P3 loader a flash uses: "me9" or "denso" (the default).
+        Only meaningful for P3; harmless elsewhere."""
+        return "me9" if getattr(self, "p3_loader_var", None) and self.p3_loader_var.get() == "ME9" else "denso"
 
     def _security_inputs(self):
         """PIN (Volvo UDS) / SA2 bytecode (VAG) from the Flasher's security row,

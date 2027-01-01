@@ -95,12 +95,15 @@ class FlashRefusesIncompletePaths(unittest.TestCase):
 
     def test_reason_messages(self):
         from nodice import operations
-        uds = operations.flash_incomplete_reason("P3")
+        # Other UDS platforms stay gated (path can't complete).
+        uds = operations.flash_incomplete_reason("SPA")
         self.assertIn("won't", uds.lower())
         self.assertIn("secondary bootloader", uds)
         vag = operations.flash_incomplete_reason("VAG")
         self.assertIn("compress", vag.lower())
-        # P1 (complete D2 path) is not judged here.
+        # P3 is ungated at Gordon's request (its "needs a loader" check lives in
+        # flash_firmware), and P1 (complete D2 path) is not judged here.
+        self.assertIsNone(operations.flash_incomplete_reason("P3"))
         self.assertIsNone(operations.flash_incomplete_reason("P1"))
 
     def test_flash_firmware_refuses_before_touching_the_car(self):
@@ -116,7 +119,15 @@ class FlashRefusesIncompletePaths(unittest.TestCase):
             path = os.path.join(tmp, "fw.bin")
             with open(path, "wb") as fh:
                 fh.write(b"\x00" * 0x100)
-            for plat in ("P3", "SPA", "P1_UDS", "VAG"):
+            for plat in ("SPA", "P1_UDS", "VAG"):
                 with self.assertRaises(ValueError) as cm:
                     operations.flash_firmware(Boom(), 0x10, path, platform=plat)
                 self.assertIn("isn't finished", str(cm.exception))
+            # P3 is ungated AND ships its own Denso loader, so it does NOT
+            # refuse for a missing loader -- it gets past the pre-traffic gate
+            # and reaches the car (here Boom blows up once traffic starts).
+            self.assertIsNotNone(operations.default_uds_loader("P3", 0x10))
+            with self.assertRaises(AssertionError) as cm:
+                operations.flash_firmware(Boom(), 0x10, path, platform="P3",
+                                          security={"pin": "0x1"})
+            self.assertIn("touched the device", str(cm.exception))
