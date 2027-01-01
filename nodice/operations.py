@@ -2210,21 +2210,27 @@ def resolve_sbl(ecu_addr, sbl_path, platform=None):
 
 # Loaders (secondary bootloaders) NoDiCE bundles for the UDS platforms, so a
 # flash needs no external .vbf -- as the old tool did (it carried these blobs
-# itself). P3 Denso: the VIDA Denso loader (P3_3_2_SBL in the old source),
-# kept here as a .vbf. LICENCE: this blob came from the old (unlicensed)
-# tool's source; fine for Gordon's own use, but flag its provenance before
-# NoDiCE is published. Other UDS platforms bundle none -- the user supplies one.
+# itself). P3 has two, by engine, exactly as the old tool did (its "denso_p3"
+# and "me9_p3" loaders): the Denso ECM loader (P3_3_2_SBL in the old source)
+# and the ME9 ECM loader (P3_ME9_SBL). LICENCE: these blobs came from the old
+# (unlicensed) tool's source; fine for Gordon's own use, but flag their
+# provenance before NoDiCE is published. Other UDS platforms bundle none --
+# the old tool carried no loader blob for them either (they were VBF-file
+# driven), so the user supplies one.
 P3_DENSO_SBL_PATH = os.path.join(os.path.dirname(p1.ME9_SBL_PATH), "p3_denso_sbl.vbf")
+P3_ME9_SBL_PATH = os.path.join(os.path.dirname(p1.ME9_SBL_PATH), "p3_me9_sbl.vbf")
 
 
-def default_uds_loader(platform, ecu_addr=None):
+def default_uds_loader(platform, ecu_addr=None, variant=None):
     """The bundled loader .vbf for a UDS flash on this platform, or None.
 
-    P3 gets the Denso loader, so a P3 flash works end to end with no external
-    file (the old tool's behaviour). A loader picked in the UI still overrides
-    this. Other UDS platforms return None (no bundled loader)."""
-    if platform == "P3" and os.path.exists(P3_DENSO_SBL_PATH):
-        return P3_DENSO_SBL_PATH
+    P3 gets a bundled loader by engine, so a P3 flash works end to end with no
+    external file (the old tool's behaviour): `variant` "me9" picks the ME9 ECM
+    loader, anything else the Denso one (the default). A loader picked in the UI
+    still overrides this. Other UDS platforms return None (no bundled loader)."""
+    if platform == "P3":
+        path = P3_ME9_SBL_PATH if str(variant).lower() == "me9" else P3_DENSO_SBL_PATH
+        return path if os.path.exists(path) else None
     return None
 
 
@@ -2713,7 +2719,8 @@ def flash_incomplete_reason(platform):
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
-                   pause_point=None, platform=None, security=None, on_address=None):
+                   pause_point=None, platform=None, security=None, on_address=None,
+                   loader_variant=None):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
 
     `on_address(addr)` is told the flash address being written as it goes
@@ -2755,10 +2762,10 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         from .protocols import security as _sec
         sec = security or {}
         # A UDS flash needs the ECU's loader (secondary bootloader) to complete.
-        # P3 uses NoDiCE's bundled Denso loader, so it needs no external file
-        # (the old tool's behaviour); a loader picked in the UI still wins.
-        # Other UDS platforms bundle none.
-        sbl_path = sbl_path or default_uds_loader(platform, ecu_addr)
+        # P3 uses NoDiCE's bundled loader for the chosen engine (Denso or ME9),
+        # so it needs no external file (the old tool's behaviour); a loader
+        # picked in the UI still wins. Other UDS platforms bundle none.
+        sbl_path = sbl_path or default_uds_loader(platform, ecu_addr, loader_variant)
         # Require a loader BEFORE any car traffic so the flash can't erase an
         # ECU it then can't program.
         if registry.protocol(platform) == "uds" and not sbl_path:

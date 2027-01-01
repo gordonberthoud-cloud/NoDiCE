@@ -116,23 +116,37 @@ class ReadUnlock(unittest.TestCase):
             self._run({})          # locked ECU + no PIN -> honest "needs the PIN"
 
 
-class BundledDensoLoader(unittest.TestCase):
-    """P3 carries NoDiCE's own Denso loader, so a P3 flash needs no external
-    .vbf -- the old tool's behaviour (it bundled the same blob)."""
+class BundledP3Loaders(unittest.TestCase):
+    """P3 carries NoDiCE's own loaders (Denso and ME9), so a P3 flash needs no
+    external .vbf -- the old tool's behaviour (it bundled the same blobs, and
+    let the user pick the engine)."""
 
-    def test_bundled_loader_exists_and_parses(self):
+    def _ok(self, path):
         from nodice.formats import load_firmware
-        path = operations.default_uds_loader("P3", 0x10)
         self.assertIsNotNone(path)
         self.assertTrue(os.path.exists(path))
         sbl = load_firmware(path)
         self.assertEqual(sbl.source, "vbf")
         self.assertTrue(sbl.call)          # has an entry point to start
         self.assertTrue(sbl.chunks)        # and data to load
+        return sbl
+
+    def test_denso_is_the_default(self):
+        self._ok(operations.default_uds_loader("P3", 0x10))
+        self.assertEqual(operations.default_uds_loader("P3", 0x10),
+                         operations.default_uds_loader("P3", 0x10, "denso"))
+
+    def test_me9_variant_picks_a_different_loader(self):
+        denso = operations.default_uds_loader("P3", 0x10, "denso")
+        me9 = operations.default_uds_loader("P3", 0x10, "me9")
+        self._ok(me9)
+        self.assertNotEqual(denso, me9)    # two distinct bundled files
+        self.assertTrue(me9.endswith("p3_me9_sbl.vbf"))
 
     def test_other_uds_platforms_bundle_no_loader(self):
         for plat in ("SPA", "P1_UDS", "P2_UDS"):
             self.assertIsNone(operations.default_uds_loader(plat, 0x10), plat)
+            self.assertIsNone(operations.default_uds_loader(plat, 0x10, "me9"), plat)
 
 
 class P3FlashUngated(unittest.TestCase):
@@ -196,6 +210,34 @@ class P3FlashUngated(unittest.TestCase):
         self.assertEqual(len(ecu.loaded), bundled.total_bytes)  # its bytes were loaded
         self.assertEqual(bytes(ecu.written), firmware)      # then the firmware
         self.assertTrue(res["written"])
+
+    def test_p3_me9_variant_uses_the_me9_bundled_loader(self):
+        from unittest import mock
+        from nodice.formats import load_firmware
+        ecu = _Ecu(require_unlock=False)
+
+        class Conn:
+            client = ecu
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(operations, "ClientConnection", lambda *a, **k: Conn()), \
+             mock.patch.object(operations, "_new_recorder", lambda *a, **k: None), \
+             mock.patch.object(operations, "noting", lambda rec, fn: fn):
+            fw = os.path.join(tmp, "fw.bin")
+            with open(fw, "wb") as fh:
+                fh.write(b"\x55" * 0x30)
+            ecu._in_sbl = True
+            operations.flash_firmware(           # NO sbl_path; engine = ME9
+                object(), 0x10, fw, base_address=0x20000, platform="P3",
+                loader_variant="me9", security={"pin": "0x1234567890"},
+                on_status=lambda m: None, on_state=lambda s: None,
+                on_progress=lambda n: None)
+        me9 = load_firmware(operations.default_uds_loader("P3", 0x10, "me9"))
+        start = next(r for r in ecu.routines if r[0] == "start")
+        self.assertEqual(start[1], me9.call)                 # started the ME9 loader
+        self.assertEqual(len(ecu.loaded), me9.total_bytes)   # the ME9 loader's bytes
 
     def test_flash_with_loader_runs_full_sequence(self):
         from unittest import mock
