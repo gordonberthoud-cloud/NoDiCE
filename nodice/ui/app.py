@@ -2873,8 +2873,10 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         new = [p for p in subaru.extended_parameters() if (p.addr, p.size) not in have]
         self.params.extend(new)
         self._refill_tree()
-        self._status(f"Added {len(new)} extended Subaru channel(s), switched off. They only read on a tuned "
-                     "ROM that carries the read-addresses patch (most Tactrix/COBB/RomRaider tunes do).")
+        self._status(f"Added {len(new)} extended Subaru channel(s), switched off. When logging starts NoDiCE "
+                     "turns them on only if the ROM carries the read-addresses patch (most Tactrix/COBB/"
+                     "RomRaider tunes do) AND its code matches the traced AE5L600L labels; otherwise it leaves "
+                     "them off and says why.")
 
     def _haldex_add(self):
         """P1: add the passive Haldex (AWD) channels (listen-only)."""

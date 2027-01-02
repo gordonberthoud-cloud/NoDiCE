@@ -230,6 +230,22 @@ _EXTENDED = [
     ("front_o2_lambda",      0xFFFF653C, "float", "lambda","Front O2 sensor lambda", "traced"),
 ]
 
+# The RAM label set above is AE5L600L's. A different software version puts these
+# quantities at different addresses, so reading them on another version gives
+# WRONG numbers that look real. We therefore only use the set when the connected
+# ECU's OWN code matches the version the labels were traced against -- keyed off
+# the code, not the CAL id (a tune can carry any id). The signature is a RAM-
+# pointer table in the application software (flash 0x0246CC) that lists several
+# of these exact RAM addresses; it is unique in AE5L600L, absent in AE5L500L,
+# and a calibration tune doesn't touch the application software. It sits in the
+# bottom 1 MB, so it is readable over SSM once the read-addresses patch is on
+# (which the extended channels need anyway).
+#   (signature bytes, flash offset, version id, description)
+RAM_LABEL_SIGNATURES = (
+    (bytes.fromhex("ffff730c3a000000ffff73b4c1800000ffff76d4ffff77c8ffff7878bf000000"),
+     0x0246CC, "AE5L600L", "2013 WRX AE5L600L"),
+)
+
 # Addresses read to tell whether the flashed ROM answers direct RAM reads (the
 # read-addresses patch). All three are RAM floats that sit in plausible ranges
 # on any running or key-on ECU; a ROM without the patch returns a table index /
@@ -287,6 +303,21 @@ def read_addresses_patch_present(ssm):
     return True
 
 
+def ram_labels_version(ssm):
+    """Which traced label-set version the connected ECU's code matches, by
+    reading the signature table from flash over SSM (needs the read-addresses
+    patch). Returns the version id (e.g. 'AE5L600L') or None. Read-only."""
+    for sig, offset, version, _desc in RAM_LABEL_SIGNATURES:
+        items = [(offset + k) & 0xFFFFFF for k in range(len(sig))]
+        try:
+            data = ssm.read_addresses(items)
+        except Exception:  # noqa: BLE001
+            return None
+        if len(data) >= len(sig) and bytes(data[:len(sig)]) == sig:
+            return version
+    return None
+
+
 def enable_supported_extended(parameters, ssm, on_status=None):
     """At logging start: if the user added extended RAM channels, check the ROM
     for the read-addresses patch. If present, leave them on; if not, switch them
@@ -298,22 +329,36 @@ def enable_supported_extended(parameters, ssm, on_status=None):
         return []
     present = read_addresses_patch_present(ssm)
     if present:
-        for p in extended:
-            p.enabled = True                 # the ROM can read them -- log them
-        say(f"This ROM answers direct RAM reads -- logging {len(extended)} extended "
-            f"channel(s), including the instant knock retard.")
-        return []
+        # The ROM answers RAM reads -- but are OUR labels for THIS version? The
+        # addresses differ between software versions, so check the ECU's own code
+        # before trusting them (a wrong-version value looks just like a real one).
+        version = ram_labels_version(ssm)
+        if version:
+            for p in extended:
+                p.enabled = True             # right version, readable -- log them
+            say(f"This ROM answers direct RAM reads and its code matches the "
+                f"{version} labels -- logging {len(extended)} extended channel(s), "
+                f"including the instant knock retard.")
+            return []
+        reason = ("this ECU's software doesn't match the traced labels (checked by "
+                  "its code, not its calibration id), so the values would be for the "
+                  "wrong version. The extended RAM channels are turned off; they are "
+                  "traced for AE5L600L and need tracing for this version")
+    elif present is None:
+        reason = ("NoDiCE couldn't tell whether this ROM answers direct RAM reads "
+                  "(no answer to the test); the extended RAM channels are left off to "
+                  "be safe")
+    else:
+        reason = ("the read-addresses patch isn't in the flashed software, so the ECU "
+                  "won't answer direct RAM reads. The extended RAM channels are turned "
+                  "off; flash a ROM with the patch (most Tactrix/COBB/RomRaider tunes "
+                  "have it) to log them")
     turned_off = [p for p in extended if p.enabled]
     for p in extended:
         p.enabled = False
-    if present is None:
-        say("Couldn't tell whether this ROM answers direct RAM reads (no answer to "
-            "the test); the extended RAM channels are left off to be safe.")
-    else:
-        names = ", ".join(p.name for p in turned_off) or "the extended RAM channels"
-        say(f"This ROM doesn't answer direct RAM reads -- the read-addresses patch "
-            f"isn't in the flashed software, so these are turned off: {names}. Flash a "
-            f"ROM with the patch (most Tactrix/COBB/RomRaider tunes have it) to log them.")
+    names = ", ".join(p.name for p in turned_off)
+    say(f"Extended RAM channels off: {reason}."
+        + (f" ({names})" if names else ""))
     return turned_off
 
 

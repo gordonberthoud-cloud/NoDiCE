@@ -584,7 +584,15 @@ class Eeprom(unittest.TestCase):
 
 
 class RamLogger(unittest.TestCase):
-    """The extended RAM logging channels and read-addresses-patch detection."""
+    """The extended RAM logging channels, read-addresses-patch detection, and
+    the version gate (labels only apply when the ECU's code matches)."""
+
+    def _sig_image(self):
+        """A flash image carrying the AE5L600L RAM-label version signature."""
+        img = bytearray(b"\x00" * subaru.FLASH_SIZE)
+        sig, off, _ver, _desc = subaru.RAM_LABEL_SIGNATURES[0]
+        img[off:off + len(sig)] = sig
+        return bytes(img)
 
     def test_extended_set_shape(self):
         ext = subaru.extended_parameters()
@@ -613,12 +621,43 @@ class RamLogger(unittest.TestCase):
         with SimEcu(read_addresses_patch=False) as ecu:
             self.assertFalse(subaru.read_addresses_patch_present(proto.SsmClient(ecu.tester_channel())))
 
-    def test_enable_supported_extended_on_patched_rom(self):
+    def test_enable_supported_extended_on_patched_matching_rom(self):
         params = subaru.standard_parameters()[:2] + subaru.extended_parameters()
-        with SimEcu(read_addresses_patch=True) as ecu:
+        with SimEcu(image=self._sig_image(), read_addresses_patch=True) as ecu:
             off = subaru.enable_supported_extended(params, proto.SsmClient(ecu.tester_channel()))
         self.assertEqual(off, [])
         self.assertTrue(all(p.enabled for p in params if subaru.requires_patch(p)))
+
+    def test_version_signature_real_files(self):
+        sig = subaru.RAM_LABEL_SIGNATURES[0][0]
+        p600 = os.path.join(STOCK_DIR, "AE5L600L-2013-USDM-Subaru-Impreza-WRX-MT.hex")
+        p500 = os.path.join(STOCK_DIR, "AE5L500L-2013-USDM-Subaru-Impreza-WRX-MT.hex")
+        if not os.path.exists(p600) or not os.path.exists(p500):
+            self.skipTest("stock WRX files not present")
+        b600, b500 = open(p600, "rb").read(), open(p500, "rb").read()
+        self.assertEqual(b600.count(sig), 1)            # present once in AE5L600L
+        self.assertEqual(b500.count(sig), 0)            # absent in AE5L500L
+        off = subaru.RAM_LABEL_SIGNATURES[0][1]
+        self.assertEqual(b600[off:off + len(sig)], sig)  # at the expected offset
+
+    def test_version_signature_detected(self):
+        with SimEcu(image=self._sig_image(), read_addresses_patch=True) as ecu:
+            self.assertEqual(subaru.ram_labels_version(proto.SsmClient(ecu.tester_channel())),
+                             "AE5L600L")
+
+    def test_wrong_version_turns_labels_off(self):
+        # Patch present but the ECU's code doesn't carry the AE5L600L signature
+        # (all-zero flash): labels must be turned off, not shown as real values.
+        params = subaru.extended_parameters()
+        for p in params:
+            p.enabled = True
+        msgs = []
+        with SimEcu(read_addresses_patch=True) as ecu:   # default image = zeros, no signature
+            off = subaru.enable_supported_extended(params, proto.SsmClient(ecu.tester_channel()),
+                                                   on_status=msgs.append)
+        self.assertTrue(off)
+        self.assertTrue(all(not p.enabled for p in params))
+        self.assertTrue(any("doesn't match" in m or "wrong version" in m for m in msgs))
 
     def test_extended_disabled_on_stock_rom(self):
         params = subaru.extended_parameters()
@@ -635,7 +674,7 @@ class RamLogger(unittest.TestCase):
     def test_logger_reads_instant_knock_retard(self):
         params = [p for p in subaru.extended_parameters() if p.name == "knock_retard_instant"]
         params[0].enabled = True
-        with SimEcu(read_addresses_patch=True) as ecu:
+        with SimEcu(image=self._sig_image(), read_addresses_patch=True) as ecu:
             sess = operations.SubaruLoggerSession(None, params, conn_factory=lambda: _Conn(ecu))
             with sess._open() as can:          # noqa: SLF001 - drive the poll directly
                 sess._register(can)

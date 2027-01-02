@@ -299,6 +299,10 @@ class SimEcu:
             if not self.read_addresses_patch:
                 return item & 0xFF           # stock ROM: returns an id byte, not the value
             return self.ram.get(item, 0xFF)
+        if 0x1000 <= item < 0x100000:        # a flash address (memory-mapped)
+            if not self.read_addresses_patch:
+                return item & 0xFF           # stock ROM won't read arbitrary addresses
+            return self.image[item] if item < len(self.image) else 0xFF
         return item & 0xFF                   # standard id: deterministic stand-in
 
     def set_ram_float(self, addr, value):
