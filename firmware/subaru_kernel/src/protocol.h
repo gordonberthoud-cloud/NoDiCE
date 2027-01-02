@@ -27,6 +27,13 @@
 
 #define SK_VERSION      1
 
+/* Diagnostic CAN ids (11-bit): the tester sends on 0x7E0, the ECU answers on
+ * 0x7E8. kernel.c is id-agnostic (it only sees frame payloads); the real-chip
+ * CAN layer (hal_sh7058.c) uses these to address its TX mailbox and filter RX.
+ * Keep in step with nodice/protocols/subaru.py (REQ_ID / RESP_ID). */
+#define KERNEL_REQ_ID   0x7E0
+#define KERNEL_RESP_ID  0x7E8
+
 #define KERNEL_COMM_HI  0xBE
 #define KERNEL_COMM_LO  0xEF
 

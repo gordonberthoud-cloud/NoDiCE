@@ -10,8 +10,9 @@
  *
  * STEP 1 (this file today): the READ path -- kernel ID, read area, CRC-32 --
  * with full ISO-TP both ways, tested against the simulated chip. Erase and
- * write (the K_FLASH_* commands) are reserved in the protocol and come next;
- * the real-chip HAL (hal_sh7058.c) is the remaining piece.
+ * write (the K_FLASH_* commands) are reserved in the protocol and come next:
+ * the real-chip HAL (hal_sh7058.c) already implements hal_flash_*, they just
+ * are not wired to a kernel command here yet.
  */
 #include "hal.h"
 #include "protocol.h"
