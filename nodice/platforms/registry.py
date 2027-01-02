@@ -7,6 +7,7 @@ real car. The others say plainly that they were never tested.
 PLATFORMS = [
     "P1", "P1_UDS", "P2", "P2_250", "P2_UDS", "P80", "P3", "SPA",
     "Ford_KWP", "Ford_UDS", "Ford_S197", "Haval_UDS", "VAG", "VAG_MED91", "VAG_MED912",
+    "Subaru",
 ]
 DEFAULT = "P1"
 
@@ -18,6 +19,7 @@ GROUPS = [
     ("Ford", ["Ford_KWP", "Ford_UDS", "Ford_S197"]),
     ("VW / Audi (VAG)", ["VAG", "VAG_MED91", "VAG_MED912"]),
     ("Haval / GWM", ["Haval_UDS"]),
+    ("Subaru", ["Subaru"]),
 ]
 LABELS = {
     "P1": "P1 (D2 over CAN)",
@@ -35,6 +37,7 @@ LABELS = {
     "VAG_MED91": "VAG TP2.0 MED9.1 (petrol)",
     "VAG_MED912": "VAG TP2.0 MED9.1.2 (petrol)",
     "Haval_UDS": "Haval UDS",
+    "Subaru": "Subaru (Denso SH7058, CAN)",
 }
 
 
@@ -142,6 +145,12 @@ CAPS = {
     "VAG":       {"read", "flash", "logger"},   # EDC17 diesel: RAM logging over TP2.0
     "VAG_MED91": {"read", "flash"},
     "VAG_MED912": {"read", "flash"},
+    # Subaru Denso SH7058 over CAN. Logging + identify work in the stock ECU;
+    # read/flash need a RAM kernel that isn't built yet (platforms/subaru.py),
+    # so they show but stop with a plain message before any car traffic. The
+    # SH7058 checksum table is handled (checksums_subaru.py) but not surfaced
+    # as a tool until flashing is wired, so "checksum" is not a cap yet.
+    "Subaru": {"read", "flash", "logger", "obd"},
 }
 
 
@@ -177,6 +186,7 @@ PROTOCOL = {
     "Ford_KWP": "kwp",
     "Ford_S197": "ford",
     "VAG": "tp20", "VAG_MED91": "tp20", "VAG_MED912": "tp20",
+    "Subaru": "subaru",
 }
 
 

@@ -1,0 +1,202 @@
+"""Subaru (Denso SH7058, CAN) support: SSM identify + logging, the stock
+seed/key, checksums, the kernel read protocol, and the read/flash gate.
+
+Everything runs against the simulated ECU in tests/subaru_host.py or on pure
+data -- no hardware, no car. The platform is flagged NEVER TESTED; this proves
+the bytes are shaped right.
+"""
+
+import os
+import unittest
+
+from nodice import operations, checksums_subaru as cs
+from nodice.platforms import subaru, registry
+from nodice.protocols import subaru as proto
+from nodice.protocols.subaru import SsmClient, KernelClient
+
+from tests.subaru_host import SimEcu
+from tests.subaru_kernel_sim import build_sim as build_kernel_sim, KernelSim
+
+KERNEL_SIM = build_kernel_sim()          # None without a C compiler (tests then skip)
+
+STOCK_DIR = "/mnt/project-files/bins/Subaru WRX 2013"
+STOCK_600 = os.path.join(STOCK_DIR, "AE5L600L-2013-USDM-Subaru-Impreza-WRX-MT.hex")
+
+
+class SeedKey(unittest.TestCase):
+    def test_deterministic_and_four_bytes(self):
+        key = subaru.seed_to_key(b"\x11\x22\x33\x44")
+        self.assertEqual(len(key), 4)
+        self.assertEqual(key, subaru.seed_to_key(b"\x11\x22\x33\x44"))
+
+    def test_different_seeds_differ(self):
+        self.assertNotEqual(subaru.seed_to_key(b"\x00\x00\x00\x01"),
+                            subaru.seed_to_key(b"\x00\x00\x00\x02"))
+
+    def test_rejects_wrong_length(self):
+        with self.assertRaises(ValueError):
+            subaru.seed_to_key(b"\x01\x02\x03")
+
+
+class Identify(unittest.TestCase):
+    def test_reads_ids(self):
+        with SimEcu(cal_id="AE5L600L", vin="JF1GR7E6XDG123456") as ecu:
+            res = subaru.read_identity(None, conn_factory=lambda: _Conn(ecu))
+        self.assertEqual(res["cal_id"], "AE5L600L")
+        self.assertEqual(res["ecu_id"], "8A12587007")
+        self.assertEqual(res["vin"], "JF1GR7E6XDG123456")
+        self.assertTrue(res["untested"])
+        self.assertTrue(any("2013 USDM WRX" in line for line in res["lines"]))
+
+    def test_describe_cal_id(self):
+        self.assertIn("2013 USDM WRX", subaru.describe_cal_id("AE5L700L")["car"])
+        self.assertIn("update", subaru.describe_cal_id("AE5L700L")["note"])
+        self.assertIn("STI", subaru.describe_cal_id("AE5Z500V")["note"])
+
+
+class Logging(unittest.TestCase):
+    def test_items_and_split(self):
+        params = subaru.standard_parameters()
+        rpm = [p for p in params if p.name == "rpm"][0]
+        # rpm is id 0x0E, 2 bytes -> items 0x0E, 0x0F.
+        items = subaru.log_items([rpm])
+        self.assertEqual(items, [0x0E, 0x0F])
+        raw = subaru.split_reply([rpm], bytes([0x1A, 0xF8]))
+        self.assertEqual(raw, [0x1AF8])
+        self.assertEqual(rpm.format_value(0x1AF8), 0x1AF8 * 0.25)
+
+    def test_disabled_params_skipped(self):
+        params = subaru.standard_parameters()[:1] + subaru.extended_parameters()
+        # extended ones are disabled by default.
+        self.assertEqual(subaru.log_items(params), subaru.log_items(params[:1]))
+
+    def test_session_polls_sim(self):
+        params = [p for p in subaru.standard_parameters() if p.name in ("rpm", "coolant", "battery")]
+        with SimEcu() as ecu:
+            s = operations.SubaruLoggerSession(None, params, conn_factory=lambda: _Conn(ecu))
+            with s._open() as conn:
+                s._register(conn.can)
+                raw = s._poll(conn.can)
+        # rpm=2 items, coolant=1, battery=1 -> 3 parameters back.
+        self.assertEqual(len(raw), 3)
+        # coolant id 0x08 -> byte 0x08 -> value 0x08-40.
+        coolant = [p for p in params if p.name == "coolant"][0]
+        i = params.index(coolant)
+        self.assertEqual(coolant.format_value(raw[i]), 0x08 - 40)
+
+    def test_factory_picks_subaru_session(self):
+        self.assertIsInstance(
+            operations.logger_session(None, [], None, platform="Subaru"),
+            operations.SubaruLoggerSession)
+        self.assertTrue(registry.has_cap("Subaru", "logger"))
+
+
+class KernelRead(unittest.TestCase):
+    def test_kernel_id_read_and_crc(self):
+        import zlib
+        img = bytearray(subaru.FLASH_SIZE)
+        img[0x1000:0x1010] = bytes(range(16))
+        with SimEcu(image=img) as ecu:
+            k = KernelClient(ecu.tester_channel())
+            self.assertEqual(k.kernel_id(), "NODICE-SIM")
+            self.assertEqual(k.read_area(0x1000, 16), bytes(range(16)))
+            self.assertEqual(k.crc32(0x1000, 16), zlib.crc32(bytes(range(16))) & 0xFFFFFFFF)
+
+    def test_payload_checksum_rule(self):
+        # 0x5AA5A55A - sum of BE words, like the real uploader.
+        payload = b"\x00\x00\x00\x01\x00\x00\x00\x02"
+        self.assertEqual(proto.kernel_payload_checksum(payload), (0x5AA5A55A - 3) & 0xFFFFFFFF)
+
+
+@unittest.skipIf(KERNEL_SIM is None, "the pretend SH7058 needs Linux/macOS and a C compiler")
+class RealKernel(unittest.TestCase):
+    """Drive the REAL kernel code (firmware/subaru_kernel/src/kernel.c) on a
+    simulated SH7058: the read path over full ISO-TP, end to end."""
+
+    def _ecu(self, flash=None):
+        ecu = KernelSim(flash)
+        self.addCleanup(ecu.close)
+        return ecu
+
+    def test_id(self):
+        k = KernelClient(self._ecu())
+        self.assertEqual(k.kernel_id(), "NODICE-SUB1")
+
+    def test_read_area_single_and_multiframe(self):
+        img = bytearray(b"\xFF" * 0x100000)
+        img[0x20000:0x20000 + 300] = bytes((i * 7) & 0xFF for i in range(300))
+        k = KernelClient(self._ecu(bytes(img)))
+        self.assertEqual(k.read_area(0x20000, 4), bytes(img[0x20000:0x20004]))     # single frame
+        self.assertEqual(k.read_area(0x20000, 300), bytes(img[0x20000:0x20000 + 300]))  # multi-frame
+
+    def test_crc_matches_zlib(self):
+        import zlib
+        img = bytearray(b"\xFF" * 0x100000)
+        img[0:0x1000] = bytes(range(256)) * 16
+        k = KernelClient(self._ecu(bytes(img)))
+        self.assertEqual(k.crc32(0, 0x1000), zlib.crc32(bytes(img[0:0x1000])) & 0xFFFFFFFF)
+
+    def test_read_refuses_unmapped(self):
+        k = KernelClient(self._ecu())
+        with self.assertRaises(Exception):
+            k.read_area(0x400000, 16)          # above the 1 MB flash, not RAM
+
+
+class Checksums(unittest.TestCase):
+    @unittest.skipUnless(os.path.exists(STOCK_600), "stock WRX file not present")
+    def test_stock_file_verifies(self):
+        data = open(STOCK_600, "rb").read()
+        ok, es = cs.check(data)
+        self.assertTrue(ok)
+        self.assertGreaterEqual(len(es), 11)
+        self.assertIsNone(cs.problem(data))
+
+    def test_correct_fixes_a_tampered_byte(self):
+        if not os.path.exists(STOCK_600):
+            self.skipTest("stock WRX file not present")
+        data = bytearray(open(STOCK_600, "rb").read())
+        data[0x50000] ^= 0xFF                     # inside the main checked range
+        self.assertIsNotNone(cs.problem(bytes(data)))
+        fixed = cs.correct(bytes(data))
+        self.assertIsNone(cs.problem(fixed))
+
+    def test_rejects_wrong_size(self):
+        with self.assertRaises(ValueError):
+            cs.check(b"\x00" * 1000)
+
+
+class Gating(unittest.TestCase):
+    def test_registry(self):
+        self.assertIn("Subaru", registry.PLATFORMS)
+        self.assertEqual(registry.protocol("Subaru"), "subaru")
+        self.assertEqual(registry.group_of("Subaru"), "Subaru")
+        for cap in ("logger", "read", "flash", "obd"):
+            self.assertTrue(registry.has_cap("Subaru", cap))
+        for cap in ("pin", "d2dtc", "carconfig", "tcu", "checksum"):
+            self.assertFalse(registry.has_cap("Subaru", cap))
+        self.assertNotIn("Subaru", registry.TESTED)
+        self.assertFalse(registry.supported("Subaru"))
+
+    def test_read_and_flash_refuse_before_car(self):
+        with self.assertRaises(subaru.NotBuiltYet):
+            operations.dump_regions(None, 0x7E0, [(0, 0x100)], "x.bin", platform="Subaru")
+        with self.assertRaises(subaru.NotBuiltYet):
+            operations.flash_firmware(None, 0x7E0, "x.bin", platform="Subaru")
+
+
+class _Conn:
+    """Wraps a SimEcu as the context manager identify/logging expect, handing
+    back an SsmClient on the sim's tester channel."""
+
+    def __init__(self, ecu):
+        self._ecu = ecu
+
+    def __enter__(self):
+        return SsmClient(self._ecu.tester_channel())
+
+    def __exit__(self, *exc):
+        return False
+
+
+if __name__ == "__main__":
+    unittest.main()

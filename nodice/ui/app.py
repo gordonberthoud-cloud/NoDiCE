@@ -427,12 +427,15 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             add += [None, ("Haldex (AWD) channels, listen only", self._haldex_add)]
         if platforms.has_cap(plat, "tcu"):
             add += [("Transmission (TCU) channels, automatics", self._tcu_add)]
+        if platforms.protocol(plat) == "subaru":
+            add += [None, ("Subaru standard channels (SSM)", self._subaru_add_standard),
+                    ("Subaru extended channels (need a tuned ROM)", self._subaru_add_extended)]
         if hasattr(self, "_add_btn"):
             self._add_btn.menu_entries = add
         # Security-access inputs only for the non-D2 platforms that need them.
         sec_row = getattr(self, "_sec_row", None)
         if sec_row is not None:
-            if platforms.protocol(plat) not in ("d2", "ford"):
+            if platforms.protocol(plat) not in ("d2", "ford", "subaru"):
                 sec_row.pack(fill="x", pady=(0, 4), after=self._sec_row_anchor)
             else:
                 sec_row.pack_forget()
@@ -2675,6 +2678,30 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.params.extend(new)
         self._refill_tree()
         self._status(f"Added {len(new)} standard OBD-II parameter(s).")
+
+    def _subaru_add_standard(self):
+        """Subaru: add the standard SSM logger channels (work on any software)."""
+        if self._params_locked():
+            return
+        from ..platforms import subaru
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in subaru.standard_parameters() if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} standard Subaru SSM channel(s). Never tested on a car yet.")
+
+    def _subaru_add_extended(self):
+        """Subaru: add extended RAM channels (need the read-addresses patch a
+        tuned ROM carries). Added switched off."""
+        if self._params_locked():
+            return
+        from ..platforms import subaru
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in subaru.extended_parameters() if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} extended Subaru channel(s), switched off. They only read on a tuned "
+                     "ROM that carries the read-addresses patch (most Tactrix/COBB/RomRaider tunes do).")
 
     def _haldex_add(self):
         """P1: add the passive Haldex (AWD) channels (listen-only)."""

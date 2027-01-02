@@ -902,6 +902,9 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None, b
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         return ford_s197.read_identity(device, pins, on_status)
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        return subaru.read_identity(device, pins, on_status)
     if platform is not None and registry.protocol(platform) != "d2":
         with ClientConnection(device, platform, pins=pins) as conn:
             return _client_identity(conn, on_status)
@@ -1725,6 +1728,39 @@ class FordLoggerSession(LoggerSession):
         return values
 
 
+class SubaruLoggerSession(LoggerSession):
+    """Subaru (Denso SH7058, CAN) logging over SSM: ask the stock ECU for each
+    channel's bytes with the SSM "read addresses" command (0xA8), one request
+    per poll for the whole enabled set, and split the reply per channel (see
+    nodice/platforms/subaru.py). Same poll loop, CSV and UI as the Volvo
+    logger. Needs NO kernel -- SSM runs in the stock ECU. Read-only.
+    NEVER TESTED on a car.
+    """
+
+    POLL_PERIOD_S = 0.0          # one request per poll: go round as fast as it answers
+
+    def __init__(self, device, parameters, pins=None, on_status=None, conn_factory=None):
+        super().__init__(device, parameters, pins=pins)
+        self._conn_factory = conn_factory
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        from .platforms import subaru
+        return subaru.LogConnection(self.device, self.pins, conn_factory=self._conn_factory)
+
+    def _register(self, can):
+        # SSM is stateless: nothing to register with the ECU.
+        pass
+
+    def _poll(self, can):
+        from .platforms import subaru
+        items = subaru.log_items(self.parameters)
+        if not items:
+            return []
+        data = can.ssm.read_addresses(items)
+        return subaru.split_reply(self.parameters, data)
+
+
 class _Edc17LogLink:
     """What LoggerSession.run needs from a connection: `.can` with
     clear_rx()/clear_tx(). Holds the KWP client that the poll reads through."""
@@ -2074,6 +2110,8 @@ def logger_session(device, parameters, pins, platform=None, on_status=None, secu
         return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if _all_of_kind(parameters, "tcu"):
         return TcuLoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "subaru":
+        return SubaruLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
@@ -2332,6 +2370,9 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        raise subaru.NotBuiltYet(subaru.NO_KERNEL_TEXT)         # before any car traffic
     if platform is not None and registry.protocol(platform) != "d2":
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop,
@@ -2754,6 +2795,9 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        raise subaru.NotBuiltYet(subaru.NO_KERNEL_TEXT)         # before any car traffic
     # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
     # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
     if reason := flash_incomplete_reason(platform):
