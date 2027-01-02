@@ -115,6 +115,47 @@ uint32_t hal_flash_write(uint32_t dest, const uint8_t *src, uint32_t len)
     return 0;
 }
 
+/* ---- external serial EEPROM (Microwire 93Cxx) model --------------------
+ * A simple byte array standing in for the 256/512-byte chip, so kernel.c's
+ * EEPROM read/write/verify path is exercised. Env:
+ *   SIM_EEPROM       starting contents (default 0xFF)
+ *   SIM_EEPROM_SIZE  256 or 512 (default 512 = 93C66)
+ *   SIM_EEPROM_NONE  if set, no chip answers (models an untraced wiring) */
+
+static uint8_t eeprom[512];
+static uint16_t eeprom_size = 512;
+static int eeprom_present = 1;
+
+int hal_eeprom_probe(uint16_t *size_bytes)
+{
+    if (!eeprom_present)
+        return 0;
+    if (size_bytes)
+        *size_bytes = eeprom_size;
+    return 1;
+}
+
+uint32_t hal_eeprom_read(uint16_t addr, uint8_t *dst, uint16_t len)
+{
+    if (!eeprom_present || (uint32_t)addr + len > eeprom_size)
+        return 1;
+    for (uint16_t i = 0; i < len; i++)
+        dst[i] = eeprom[addr + i];
+    return 0;
+}
+
+uint32_t hal_eeprom_write(uint16_t addr, const uint8_t *src, uint16_t len)
+{
+    if (!eeprom_present || (uint32_t)addr + len > eeprom_size)
+        return 1;
+    for (uint16_t i = 0; i < len; i++)
+        eeprom[addr + i] = src[i];
+    for (uint16_t i = 0; i < len; i++)     /* read back + verify, like the chip */
+        if (eeprom[addr + i] != src[i])
+            return 2;
+    return 0;
+}
+
 /* ---- main --------------------------------------------------------------- */
 
 int main(void)
@@ -126,6 +167,26 @@ int main(void)
         FILE *fh = fopen(path, "rb");
         if (fh) {
             if (fread(flash, 1, sizeof flash, fh) == 0 && ferror(fh)) {
+                fclose(fh);
+                return 1;
+            }
+            fclose(fh);
+        }
+    }
+    memset(eeprom, 0xFF, sizeof eeprom);
+    if (getenv("SIM_EEPROM_NONE"))
+        eeprom_present = 0;
+    const char *esz = getenv("SIM_EEPROM_SIZE");
+    if (esz) {
+        int v = atoi(esz);
+        if (v == 256 || v == 512)
+            eeprom_size = (uint16_t)v;
+    }
+    const char *epath = getenv("SIM_EEPROM");
+    if (epath) {
+        FILE *fh = fopen(epath, "rb");
+        if (fh) {
+            if (fread(eeprom, 1, eeprom_size, fh) == 0 && ferror(fh)) {
                 fclose(fh);
                 return 1;
             }

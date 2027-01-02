@@ -34,12 +34,20 @@ def build_sim():
 
 
 class KernelSim(CanChannel):
-    def __init__(self, flash=None):
+    def __init__(self, flash=None, eeprom=None, eeprom_size=512, eeprom_none=False):
         self.tmp = tempfile.mkdtemp(prefix="nodice-subk-")
         self.flash_in = os.path.join(self.tmp, "in.bin")
         with open(self.flash_in, "wb") as fh:
             fh.write(flash if flash is not None else b"\xFF" * 0x100000)
-        env = dict(os.environ, SIM_FLASH=self.flash_in)
+        env = dict(os.environ, SIM_FLASH=self.flash_in,
+                   SIM_EEPROM_SIZE=str(eeprom_size))
+        if eeprom_none:
+            env["SIM_EEPROM_NONE"] = "1"
+        if eeprom is not None:
+            self.eeprom_in = os.path.join(self.tmp, "eep.bin")
+            with open(self.eeprom_in, "wb") as fh:
+                fh.write(bytes(eeprom).ljust(eeprom_size, b"\xFF")[:eeprom_size])
+            env["SIM_EEPROM"] = self.eeprom_in
         self.proc = subprocess.Popen([SIM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         self.rx = []
         self._buf = b""

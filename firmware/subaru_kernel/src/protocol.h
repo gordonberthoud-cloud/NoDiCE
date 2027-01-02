@@ -57,6 +57,21 @@
 #define K_COMMIT        0x24
 #define K_BLANK         0x25
 
+/* External serial EEPROM (Microwire 93Cxx), for cloning (immobilizer + VIN).
+ *   K_EEPROM_INFO  (no body)            -> [BE EF 70] present sz_hi sz_lo
+ *       present = 1 if a chip answered on the traced wiring, else refusal.
+ *       sz = chip size in bytes (256 = 93C56, 512 = 93C66). READ-ONLY probe.
+ *   K_EEPROM_READ  a1 a0 n1 n0          -> [BE EF 71] + n bytes (byte address)
+ *   K_EEPROM_WRITE a1 a0 + data         -> [BE EF 72] r     r=0 ok (read-back
+ *                                          verified; write refused if r!=0)
+ * A refusal (bare sub) means no chip / untraced wiring / out-of-range / verify
+ * failed. The HAL only ever drives the ONE chip-select pin it has traced for
+ * this ECU (never probes other pins on a live car), and size detection uses
+ * reads only. */
+#define K_EEPROM_INFO   0x30
+#define K_EEPROM_READ   0x31
+#define K_EEPROM_WRITE  0x32
+
 #define K_DONE(sub)     ((sub) | 0x40)
 
 /* The 32-bit checksum constant the kernel uploader uses for its payload

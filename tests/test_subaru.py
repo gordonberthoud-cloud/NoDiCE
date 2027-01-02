@@ -457,6 +457,121 @@ class ReadFlashEndToEnd(unittest.TestCase):
             self.assertRegex(msg.lower(), r"engine|mov|volt")
 
 
+class Eeprom(unittest.TestCase):
+    """The external-EEPROM (clone) path, against the simulated ECU. The CAL
+    gate, read, write+read-back-verify, donor backup, and the combined clone."""
+
+    def _img(self, cal=b"AE5L600L", fill=0x00):
+        img = bytearray(fill.to_bytes(1, "big") * subaru.FLASH_SIZE)
+        img[0x2004:0x2004 + 8] = cal
+        return bytes(img)
+
+    def test_read_returns_chip_contents(self):
+        eep = bytes((i * 5) & 0xFF for i in range(512))
+        with SimEcu(image=self._img(), require_jump=True,
+                    eeprom=eep, eeprom_size=512) as ecu:
+            got = subaru.read_eeprom(None, "AE5L600L", conn_factory=_can_conn(ecu),
+                                     seed_to_key_fn=subaru.seed_to_key)
+        self.assertEqual(got, eep)
+
+    def test_read_256_byte_chip(self):
+        eep = bytes((i * 3) & 0xFF for i in range(256))
+        with SimEcu(image=self._img(), require_jump=True,
+                    eeprom=eep, eeprom_size=256) as ecu:
+            got = subaru.read_eeprom(None, "AE5L600L", conn_factory=_can_conn(ecu),
+                                     seed_to_key_fn=subaru.seed_to_key)
+        self.assertEqual(got, eep)
+        self.assertEqual(len(got), 256)
+
+    def test_untraced_cal_refused_read_and_write(self):
+        with SimEcu(image=self._img(b"AE5L700L"), require_jump=True) as ecu:
+            with self.assertRaises(subaru.NotBuiltYet):
+                subaru.read_eeprom(None, "AE5L700L", conn_factory=_can_conn(ecu),
+                                   seed_to_key_fn=subaru.seed_to_key)
+            with self.assertRaises(subaru.NotBuiltYet):
+                subaru.write_eeprom(None, "AE5L700L", b"\x00" * 512,
+                                    conn_factory=_can_conn(ecu),
+                                    seed_to_key_fn=subaru.seed_to_key)
+
+    def test_no_chip_stops_cleanly(self):
+        with SimEcu(image=self._img(), require_jump=True,
+                    eeprom_present=False) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.read_eeprom(None, "AE5L600L", conn_factory=_can_conn(ecu),
+                                   seed_to_key_fn=subaru.seed_to_key)
+
+    def test_write_verifies_and_reads_back(self):
+        new = bytes((0xFF - (i & 0xFF)) for i in range(512))
+        with SimEcu(image=self._img(), require_jump=True,
+                    eeprom=b"\xFF" * 512, eeprom_size=512) as ecu:
+            res = subaru.write_eeprom(None, "AE5L600L", new,
+                                      conn_factory=_can_conn(ecu),
+                                      seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(res["written"], 512)
+            self.assertEqual(bytes(ecu.eeprom), new)
+
+    def test_write_rejects_wrong_size(self):
+        with SimEcu(image=self._img(), require_jump=True,
+                    eeprom_size=512) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.write_eeprom(None, "AE5L600L", b"\x00" * 256,
+                                    conn_factory=_can_conn(ecu),
+                                    seed_to_key_fn=subaru.seed_to_key)
+
+    def test_write_backs_up_donor_first(self):
+        import tempfile
+        donor = bytes((i & 0xFF) for i in range(512))
+        new = bytes((i * 9) & 0xFF for i in range(512))
+        with tempfile.TemporaryDirectory() as d:
+            bpath = os.path.join(d, "donor-eeprom.bin")
+            with SimEcu(image=self._img(), require_jump=True,
+                        eeprom=donor, eeprom_size=512) as ecu:
+                subaru.write_eeprom(None, "AE5L600L", new, backup_path=bpath,
+                                    conn_factory=_can_conn(ecu),
+                                    seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(open(bpath, "rb").read(), donor)  # donor's own data saved
+
+    def test_clone_writes_eeprom_then_flash(self):
+        flash = bytearray(self._img())
+        flash[0x40000:0x40010] = bytes(range(16))        # a changed block vs donor
+        eep = bytes((i * 7) & 0xFF for i in range(512))
+        donor_flash = self._img()                         # donor starts different
+        with SimEcu(image=bytearray(donor_flash), require_jump=True,
+                    eeprom=b"\xFF" * 512, eeprom_size=512) as ecu:
+            res = subaru.write_clone(None, "AE5L600L", bytes(flash), eep,
+                                     conn_factory=_can_conn(ecu),
+                                     seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(bytes(ecu.eeprom), eep)      # EEPROM cloned
+            self.assertIn(0x40000, res["written"])        # flash block written
+            self.assertEqual(bytes(ecu.image[0x40000:0x40010]), bytes(range(16)))
+
+
+@unittest.skipUnless(KERNEL_SIM, "no C compiler for the kernel sim")
+class RealKernelEeprom(unittest.TestCase):
+    """Drive the REAL kernel's EEPROM handlers (kernel.c) on the simulated HAL."""
+
+    def test_info_read_write(self):
+        eep = bytes((i * 11) & 0xFF for i in range(512))
+        ecu = KernelSim(eeprom=eep, eeprom_size=512)
+        self.addCleanup(ecu.close)
+        k = KernelClient(ecu)
+        self.assertEqual(k.eeprom_info(), 512)
+        self.assertEqual(k.eeprom_read(0, 512), eep)
+        new = bytes((i & 1) * 0x5A for i in range(512))
+        self.assertEqual(k.eeprom_write(0, new), 0)
+        self.assertEqual(k.eeprom_read(0, 512), new)
+
+    def test_info_256(self):
+        ecu = KernelSim(eeprom_size=256)
+        self.addCleanup(ecu.close)
+        self.assertEqual(KernelClient(ecu).eeprom_info(), 256)
+
+    def test_no_chip_refused(self):
+        ecu = KernelSim(eeprom_none=True)
+        self.addCleanup(ecu.close)
+        self.assertIsNone(KernelClient(ecu).eeprom_info())
+
+
 class _Conn:
     """Wraps a SimEcu as the context manager identify/logging expect, handing
     back an SsmClient on the sim's tester channel."""

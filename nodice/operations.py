@@ -2765,6 +2765,63 @@ def flash_incomplete_reason(platform):
     return None
 
 
+def read_eeprom(device, platform, cal_id, out_path, pins=p1.PINS_DEFAULT,
+                on_status=None, should_stop=None):
+    """Read the external EEPROM (immobiliser/VIN/adaptation) and save it.
+    Subaru only; refused for a CAL whose EEPROM wiring isn't traced. Read-only.
+    """
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("EEPROM read is only available on the Subaru platform.")
+    from .platforms import subaru
+    data = subaru.read_eeprom(device, cal_id, pins=pins, on_status=on_status)
+    with open(out_path, "wb") as fh:
+        fh.write(data)
+    return data
+
+
+def write_eeprom(device, platform, cal_id, eeprom_path, out_backup_path=None,
+                 pins=p1.PINS_DEFAULT, on_status=None):
+    """Write an EEPROM image to the ECU's external EEPROM. WRITES -- the UI
+    confirms first. Subaru only; refused for an untraced CAL. The kernel reads
+    every byte back and this re-reads the whole chip to confirm. With
+    `out_backup_path`, the ECU's current EEPROM is saved there first."""
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("EEPROM write is only available on the Subaru platform.")
+    from .platforms import subaru
+    data = load_firmware(eeprom_path)
+    return subaru.write_eeprom(device, cal_id, data, pins=pins, on_status=on_status,
+                               backup_path=out_backup_path)
+
+
+def clone_ecu(device, platform, cal_id, firmware_path, eeprom_path,
+              eeprom_backup_path=None, flash_backup_path=None,
+              pins=p1.PINS_DEFAULT, on_state=None, on_status=None,
+              on_progress=None, should_stop=None, allow_boot=False):
+    """Write a clone (flash + EEPROM, read from a good ECU) onto the connected
+    spare ECU. WRITES -- the UI confirms first. Subaru only; refused for an
+    untraced CAL. Writes the EEPROM first (saving the spare's own EEPROM), then
+    the flash; both are read back and verified."""
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("Cloning is only available on the Subaru platform.")
+    from .platforms import subaru
+    on_state = on_state or (lambda s: None)
+    image = load_firmware(firmware_path)
+    if len(image) != subaru.FLASH_SIZE:
+        raise ValueError(
+            f"A Subaru image must be the full {subaru.FLASH_SIZE} bytes (1 MB); "
+            f"this file is {len(image)} bytes.")
+    eeprom = load_firmware(eeprom_path)
+    on_state("write")
+    res = subaru.write_clone(device, cal_id, image, eeprom, pins=pins,
+                             on_status=on_status, on_progress=on_progress,
+                             should_stop=should_stop,
+                             eeprom_backup_path=eeprom_backup_path,
+                             flash_backup_path=flash_backup_path,
+                             write_boot=allow_boot)
+    on_state("done")
+    return res
+
+
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,

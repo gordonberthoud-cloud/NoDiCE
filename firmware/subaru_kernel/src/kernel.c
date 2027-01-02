@@ -261,6 +261,55 @@ static void cmd_write(uint32_t n)
     reply(K_WRITE_BUFFER, out, 4);                   /* r == 0 -> written + verified */
 }
 
+static void cmd_eeprom_info(void)
+{
+    uint16_t size = 0;
+    if (!hal_eeprom_probe(&size)) {      /* no chip / untraced wiring */
+        refuse(K_EEPROM_INFO);
+        return;
+    }
+    uint8_t out[3] = { 1, (uint8_t)(size >> 8), (uint8_t)size };
+    reply(K_EEPROM_INFO, out, 3);
+}
+
+static void cmd_eeprom_read(const uint8_t *body)
+{
+    uint16_t size = 0;
+    uint16_t addr = ((uint16_t)body[0] << 8) | body[1];
+    uint16_t len = ((uint16_t)body[2] << 8) | body[3];
+    if (len == 0 || len > sizeof g_out - 3 || !hal_eeprom_probe(&size)
+        || (uint32_t)addr + len > size) {
+        refuse(K_EEPROM_READ);
+        return;
+    }
+    if (hal_eeprom_read(addr, &g_out[3], len) != 0) {
+        refuse(K_EEPROM_READ);
+        return;
+    }
+    g_out[0] = KERNEL_COMM_HI;
+    g_out[1] = KERNEL_COMM_LO;
+    g_out[2] = K_DONE(K_EEPROM_READ);
+    isotp_send(g_out, 3 + len);
+}
+
+static void cmd_eeprom_write(uint32_t n)
+{
+    /* g_msg = [BE EF 32] a1 a0 <data...> */
+    uint16_t size = 0;
+    if (n < 3 + 2 + 1 || !hal_eeprom_probe(&size)) {
+        refuse(K_EEPROM_WRITE);
+        return;
+    }
+    uint16_t addr = ((uint16_t)g_msg[3] << 8) | g_msg[4];
+    uint32_t len = n - (3 + 2);
+    if ((uint32_t)addr + len > size) {
+        refuse(K_EEPROM_WRITE);
+        return;
+    }
+    uint8_t r = hal_eeprom_write(addr, &g_msg[3 + 2], (uint16_t)len) ? 1 : 0;
+    reply(K_EEPROM_WRITE, &r, 1);        /* r == 0 -> written + read-back verified */
+}
+
 static void process(uint32_t n)
 {
     if (n < 3 || g_msg[0] != KERNEL_COMM_HI || g_msg[1] != KERNEL_COMM_LO)
@@ -291,6 +340,15 @@ static void process(uint32_t n)
         break;
     case K_WRITE_BUFFER:
         cmd_write(n);
+        break;
+    case K_EEPROM_INFO:
+        cmd_eeprom_info();
+        break;
+    case K_EEPROM_READ:
+        cmd_eeprom_read(body);
+        break;
+    case K_EEPROM_WRITE:
+        cmd_eeprom_write(n);
         break;
     default:
         refuse(sub);

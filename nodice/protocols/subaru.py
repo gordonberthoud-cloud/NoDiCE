@@ -148,6 +148,10 @@ K_WRITE_BUFFER = 0x22
 K_ERASE = 0x23
 K_COMMIT = 0x24
 K_BLANK = 0x25
+# External Microwire EEPROM (immobiliser/VIN/adaptation), for ECU cloning.
+K_EEPROM_INFO = 0x30
+K_EEPROM_READ = 0x31
+K_EEPROM_WRITE = 0x32
 
 KERNEL_CHECKSUM_CONST = 0x5AA5A55A   # 32-bit payload checksum the uploader uses
 
@@ -226,6 +230,38 @@ class KernelClient:
         if result != 0:
             raise SubaruError(f"write at 0x{addr:06X} failed (code 0x{result:08X})")
         return result
+
+    # -- external EEPROM (for cloning) --------------------------------------
+
+    def eeprom_info(self):
+        """Ask the kernel about the external Microwire EEPROM. Returns its size
+        in bytes, or None if no chip answers (e.g. the wiring isn't traced for
+        this ECU so the kernel refuses)."""
+        try:
+            data = self._command(K_EEPROM_INFO)
+        except SubaruError:
+            return None
+        if len(data) < 3 or data[0] != 1:
+            return None
+        return int.from_bytes(data[1:3], "big")
+
+    def eeprom_read(self, addr, length):
+        """Read `length` bytes from byte address `addr` of the EEPROM."""
+        body = bytes([(addr >> 8) & 0xFF, addr & 0xFF,
+                      (length >> 8) & 0xFF, length & 0xFF])
+        return self._command(K_EEPROM_READ, body)[:length]
+
+    def eeprom_write(self, addr, data):
+        """Write `data` at byte address `addr`; the kernel reads it back and
+        compares. Returns 0 on success."""
+        body = bytes([(addr >> 8) & 0xFF, addr & 0xFF]) + bytes(data)
+        result = self._command(K_EEPROM_WRITE, body)
+        status = result[0] if result else 0xFF
+        if status != 0:
+            raise SubaruError(
+                f"EEPROM write at 0x{addr:04X} failed (status 0x{status:02X}); "
+                "nothing was confirmed written")
+        return status
 
 
 # ---------------------------------------------------------------------------

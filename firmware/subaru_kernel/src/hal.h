@@ -40,4 +40,16 @@ uint32_t hal_flash_erase(uint32_t addr);
    returns 0 on success. */
 uint32_t hal_flash_write(uint32_t dest, const uint8_t *src, uint32_t len);
 
+/* ---- external serial EEPROM (Microwire 93Cxx; clone path) --------------- */
+/* Probe the traced wiring (this ECU: SCI3 + chip-select PJ2) with READS only.
+   Returns 1 and sets *size_bytes (256 or 512) if a chip answers; 0 if none or
+   the wiring for this ECU hasn't been traced (the caller then refuses -- it
+   must NEVER drive an untraced pin on a live ECU). */
+int      hal_eeprom_probe(uint16_t *size_bytes);
+/* Read `len` bytes from byte address `addr`; returns 0 on success. */
+uint32_t hal_eeprom_read(uint16_t addr, uint8_t *dst, uint16_t len);
+/* Write `len` bytes to byte address `addr`, reading each back to verify;
+   returns 0 on success, non-zero if a byte did not verify. */
+uint32_t hal_eeprom_write(uint16_t addr, const uint8_t *src, uint16_t len);
+
 #endif

@@ -100,4 +100,33 @@
 #define FLASH_FCCS_SCO   0x01u
 #define FLASH_FTDAR_TDER 0x80u
 
+/* ---- SCI3 (serial), used as the Microwire clock/data for the ext EEPROM ----
+ * Basic SH7058 SCI register file, 8-bit registers, base 0xFFFFF018. Offsets are
+ * the standard SCI order SMR/BRR/SCR/TDR/SSR/RDR/SCMR. Confirmed that THIS ECU's
+ * EEPROM driver uses SCI3 (0xFFFFF018) from the Ghidra teardown of AE5L600L. */
+#define SCI3_SMR    REG8(0xFFFFF018)     /* C/A=0x80 selects clocked-sync mode */
+#define SCI3_BRR    REG8(0xFFFFF019)
+#define SCI3_SCR    REG8(0xFFFFF01A)     /* TE 0x20, RE 0x10, CKE0 0x01         */
+#define SCI3_TDR    REG8(0xFFFFF01B)
+#define SCI3_SSR    REG8(0xFFFFF01C)     /* TDRE 0x80, RDRF 0x40, TEND 0x04     */
+#define SCI3_RDR    REG8(0xFFFFF01D)
+#define SCI3_SCMR   REG8(0xFFFFF01E)     /* SDIR 0x08 = MSB-first               */
+
+#define SCI_SSR_TDRE  0x80u
+#define SCI_SSR_RDRF  0x40u
+#define SCI_SSR_ORER  0x20u
+#define SCI_SSR_TEND  0x04u
+#define SCI_SCR_TE    0x20u
+#define SCI_SCR_RE    0x10u
+#define SCI_SCR_CKE0  0x01u
+#define SCI_SMR_CA    0x80u
+#define SCI_SCMR_SDIR 0x08u
+
+/* ---- Port J: bit 2 (PJ2) is the EEPROM chip-select, active-high ----
+ * Confirmed from AE5L600L: the driver drives PJ2 via the set-pin helper with
+ * mask 0x04, active-high; PJ3 is not touched. We only read/modify the PJ data
+ * register and leave PJ's direction/function as the running ECU set it. */
+#define PJ_DR       REG16(0xFFFFF76C)
+#define PJ_EEP_CS   0x0004u              /* PJ2 */
+
 #endif /* NODICE_SH7058_REGS_H */

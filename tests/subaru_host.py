@@ -91,8 +91,17 @@ class SimEcu:
     def __init__(self, image=None, cal_id="AE5L600L", ecu_id="8A12587007",
                  vin="JF1GR7E6XDG123456", cvn="1234ABCD", kernel_running=False,
                  seed_to_key=None, check_upload=True, require_jump=False,
-                 hung=False, refuse_session_nrc=None):
+                 hung=False, refuse_session_nrc=None,
+                 eeprom=None, eeprom_size=512, eeprom_present=True):
         self.require_jump = require_jump    # if set, kernel answers only after the jump
+        # External Microwire EEPROM model (for cloning). `eeprom_present=False`
+        # models an untraced/absent chip so the kernel refuses K_EEPROM_*.
+        self.eeprom_present = eeprom_present
+        self.eeprom_size = eeprom_size
+        if eeprom is None:
+            self.eeprom = bytearray(b"\xFF" * eeprom_size)
+        else:
+            self.eeprom = bytearray(bytes(eeprom).ljust(eeprom_size, b"\xFF")[:eeprom_size])
         # `hung` models an ECU that an interrupted flash left jumping into a
         # half-written app: it answers nothing over ISO-TP until the stage-1
         # power-up frame catches it. `refuse_session_nrc`, if set, makes 0x10
@@ -307,7 +316,31 @@ class SimEcu:
         if sub == proto.K_WRITE_BUFFER:
             addr = int.from_bytes(body[0:4], "big")
             return head + self._write(addr, bytes(body[4:])).to_bytes(4, "big")
-        return bytes([(proto.KERNEL_COMM >> 8) & 0xFF, proto.KERNEL_COMM & 0xFF, sub])  # refuse
+        if sub == proto.K_EEPROM_INFO:
+            if not self.eeprom_present:
+                return self._refuse(sub)
+            return head + b"\x01" + self.eeprom_size.to_bytes(2, "big")
+        if sub == proto.K_EEPROM_READ:
+            if not self.eeprom_present:
+                return self._refuse(sub)
+            addr = int.from_bytes(body[0:2], "big")
+            length = int.from_bytes(body[2:4], "big")
+            if addr + length > self.eeprom_size:
+                return self._refuse(sub)
+            return head + bytes(self.eeprom[addr:addr + length])
+        if sub == proto.K_EEPROM_WRITE:
+            if not self.eeprom_present:
+                return self._refuse(sub)
+            addr = int.from_bytes(body[0:2], "big")
+            data = bytes(body[2:])
+            if addr + len(data) > self.eeprom_size:
+                return head + b"\x01"           # out of range
+            self.eeprom[addr:addr + len(data)] = data
+            return head + b"\x00"               # written (read-back verified)
+        return self._refuse(sub)
+
+    def _refuse(self, sub):
+        return bytes([(proto.KERNEL_COMM >> 8) & 0xFF, proto.KERNEL_COMM & 0xFF, sub])
 
     # -- flash model (erase -> 0xFF; write can only clear bits) --------------
 

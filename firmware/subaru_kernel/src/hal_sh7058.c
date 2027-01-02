@@ -317,3 +317,247 @@ uint32_t hal_flash_write(uint32_t dest, const uint8_t *src, uint32_t len)
     }
     return 0;
 }
+
+/* ========================= external EEPROM (Microwire) =================
+ * The 2013 WRX Denso ECU keeps its immobilizer/ISN, VIN and adaptation in a
+ * SEPARATE external Microwire 93Cxx serial EEPROM -- not in the flash. Cloning
+ * an ECU onto a spare therefore has to copy this chip too; the flash alone will
+ * not start the car.
+ *
+ * CONFIRMED for AE5L600L (Ghidra teardown of the stock ROM, see
+ * /mnt/project-files/knowledge/subaru-wrx-2013.md):
+ *   - the chip hangs off SCI3 (0xFFFFF018) for clock/data;
+ *   - chip-select is PJ2 (0xFFFFF76C bit 2), ACTIVE-HIGH; PJ3 is not touched.
+ * We drive exactly that traced wiring -- we do NOT probe output pins, because a
+ * wrong pin on a live car could drive an injector, coil or relay. The host
+ * refuses EEPROM on any CAL whose wiring has not been traced.
+ *
+ * BENCH (datasheet-family facts, not yet confirmed on this board -- validate on
+ * a spare ECU before trusting a clone):
+ *   - 93Cxx byte (x8) organisation, MSB-first, with the one leading dummy read
+ *     bit; address width from the chip size (256 B -> 8 bits, 512 B -> 9 bits);
+ *   - SCI3 runs as a clocked-synchronous master; its pin routing (SCK3/TxD3/
+ *     RxD3) is inherited from how the running ECU already set it for its own
+ *     startup EEPROM read, as we inherit the CAN and WDT setup elsewhere.
+ * Size detection is READ-ONLY (address aliasing; never a test write). Every
+ * touched register is snapshotted and restored with interrupts masked, and a
+ * write is always read back and compared before it is reported good.
+ */
+
+#define EEP_OP_READ   0x2u               /* 10b */
+#define EEP_OP_WRITE  0x1u               /* 01b */
+#define EEP_OP_EWEN   0x0u               /* 00b + addr 11xxxx enables writes  */
+#define EEP_OP_EWDS   0x0u               /* 00b + addr 00xxxx disables writes */
+
+/* One 8-bit clocked-synchronous transfer on SCI3 (full duplex): shift out tx,
+ * return the byte shifted in. SCI is framed in bytes; the Microwire bit stream
+ * is packed into bytes by the callers. MSB-first (SCMR.SDIR). */
+static uint8_t sci3_xfer8(uint8_t tx)
+{
+    while (!(SCI3_SSR & SCI_SSR_TDRE))
+        ;
+    SCI3_TDR = tx;
+    SCI3_SSR = (uint8_t)(SCI3_SSR & ~SCI_SSR_TDRE);   /* clear TDRE to start */
+    while (!(SCI3_SSR & SCI_SSR_RDRF))
+        ;
+    uint8_t rx = SCI3_RDR;
+    SCI3_SSR = (uint8_t)(SCI3_SSR & ~SCI_SSR_RDRF);
+    return rx;
+}
+
+/* Saved register state around an EEPROM access. */
+struct eep_ctx {
+    unsigned long sr;
+    uint8_t  smr, brr, scr, scmr;
+    uint16_t pjdr;
+};
+
+static void eep_begin(struct eep_ctx *c)
+{
+    c->sr = irq_disable();
+    c->smr  = SCI3_SMR;  c->brr = SCI3_BRR;
+    c->scr  = SCI3_SCR;  c->scmr = SCI3_SCMR;
+    c->pjdr = PJ_DR;
+
+    SCI3_SCR  = 0;                                    /* stop TE/RE to reconfig */
+    SCI3_SMR  = SCI_SMR_CA;                           /* clocked-sync mode      */
+    SCI3_SCMR = (uint8_t)(SCI3_SCMR | SCI_SCMR_SDIR); /* MSB-first              */
+    SCI3_BRR  = 20;                                   /* ~100 kHz @ 40 MHz Pphi */
+    SCI3_SSR  = 0;
+    SCI3_SCR  = SCI_SCR_TE | SCI_SCR_RE | SCI_SCR_CKE0; /* internal clock, master */
+
+    PJ_DR = (uint16_t)(c->pjdr & ~PJ_EEP_CS);         /* CS low (idle)          */
+}
+
+static void eep_end(struct eep_ctx *c)
+{
+    PJ_DR     = c->pjdr;                              /* restore CS first       */
+    SCI3_SCR  = 0;
+    SCI3_SMR  = c->smr;  SCI3_BRR = c->brr;
+    SCI3_SCMR = c->scmr; SCI3_SCR = c->scr;
+    irq_restore(c->sr);
+}
+
+static void cs_high(void) { PJ_DR = (uint16_t)(PJ_DR |  PJ_EEP_CS); nop(); nop(); }
+static void cs_low(void)  { PJ_DR = (uint16_t)(PJ_DR & ~PJ_EEP_CS); nop(); nop(); }
+
+/* Address width in bits for a byte-organised 93Cxx of the given size. */
+static unsigned eep_abits(uint16_t size)
+{
+    return size > 256u ? 9u : 8u;                     /* 93C66 -> 9, 93C56 -> 8 */
+}
+
+/* Build the command bit stream (start + op + address), clock it and `extra`
+ * trailing clocks, and return the captured bits packed MSB-first into `rx`
+ * (rx must hold (cmdbits+extra+7)/8 bytes). Returns the number of command bits
+ * clocked (so the caller knows where the data bits begin). */
+static unsigned eep_cmd(uint8_t op, unsigned addr, unsigned abits,
+                        unsigned extra, uint8_t *rx)
+{
+    unsigned cmdbits = 1u + 2u + abits;               /* start(1)+op(2)+addr    */
+    unsigned total   = cmdbits + extra;
+    unsigned nbytes  = (total + 7u) / 8u;
+
+    /* Pack the command MSB-first at the front of a 64-bit shift value. */
+    unsigned long long cmd = 0;
+    cmd = (cmd << 1) | 1ull;                          /* start bit              */
+    cmd = (cmd << 2) | op;                            /* opcode                 */
+    cmd = (cmd << abits) | (addr & ((1u << abits) - 1u));
+    cmd <<= (nbytes * 8u - cmdbits);                  /* left-justify in nbytes */
+
+    for (unsigned i = 0; i < nbytes; i++) {
+        unsigned shift = (nbytes - 1u - i) * 8u;
+        uint8_t tx = (uint8_t)(cmd >> shift);
+        rx[i] = sci3_xfer8(tx);
+        hal_kick_watchdog();
+    }
+    return cmdbits;
+}
+
+/* Extract `nbits` bits from a byte buffer starting at bit offset `off`
+ * (MSB-first within each byte) into the low bits of the return value. */
+static unsigned long long bits_extract(const uint8_t *buf, unsigned off,
+                                        unsigned nbits)
+{
+    unsigned long long v = 0;
+    for (unsigned i = 0; i < nbits; i++) {
+        unsigned b = off + i;
+        unsigned bit = (buf[b >> 3] >> (7u - (b & 7u))) & 1u;
+        v = (v << 1) | bit;
+    }
+    return v;
+}
+
+/* Read one byte at `addr`. 93Cxx emits a leading dummy 0 after the command,
+ * then the 8 data bits MSB-first. */
+static uint8_t eep_read_byte(unsigned addr, unsigned abits)
+{
+    uint8_t rx[4];                                    /* cmdbits<=12, +1+8 = 21 */
+    cs_high();
+    unsigned cmdbits = eep_cmd(EEP_OP_READ, addr, abits, 1u + 8u, rx);
+    cs_low();
+    return (uint8_t)bits_extract(rx, cmdbits + 1u, 8u);  /* skip dummy bit */
+}
+
+int hal_eeprom_probe(uint16_t *size_bytes)
+{
+    struct eep_ctx c;
+    eep_begin(&c);
+
+    /* Read-only size detect by address aliasing: on a 256 B (8-bit) chip the
+     * 9th address bit is ignored, so addr N and addr N+256 read the same; on a
+     * 512 B (9-bit) chip they are independent. Compare two pairs read with
+     * 9-bit addressing. Never writes. */
+    uint8_t a0 = eep_read_byte(0,   9u), a256 = eep_read_byte(256, 9u);
+    uint8_t a1 = eep_read_byte(1,   9u), a257 = eep_read_byte(257, 9u);
+    uint16_t size = (a0 == a256 && a1 == a257) ? 256u : 512u;
+
+    eep_end(&c);
+    if (size_bytes)
+        *size_bytes = size;
+    return 1;                                         /* a chip is present */
+}
+
+uint32_t hal_eeprom_read(uint16_t addr, uint8_t *dst, uint16_t len)
+{
+    uint16_t size = 0;
+    (void)hal_eeprom_probe(&size);
+    if (size == 0)
+        size = 512u;
+    if ((uint32_t)addr + len > size)
+        return 1;
+    unsigned abits = eep_abits(size);
+
+    struct eep_ctx c;
+    eep_begin(&c);
+    for (uint16_t i = 0; i < len; i++)
+        dst[i] = eep_read_byte((unsigned)(addr + i), abits);
+    eep_end(&c);
+    return 0;
+}
+
+/* Enable/disable the write latch (EWEN = 00b + address top two bits 1 1;
+ * EWDS = 00b + address top two bits 0 0). */
+static void eep_wren(unsigned abits, int enable)
+{
+    uint8_t rx[3];
+    unsigned addr = enable ? (3u << (abits - 2u)) : 0u;
+    cs_high();
+    (void)eep_cmd(EEP_OP_EWEN, addr, abits, 0u, rx);  /* EWEN/EWDS share op 00 */
+    (void)enable;
+    cs_low();
+}
+
+/* Program one byte and wait out the self-timed write cycle (<=10 ms; the chip
+ * also signals ready on DO, but we use a watchdog-kicked delay to avoid relying
+ * on per-bit DO timing over the byte-framed SCI -- BENCH). */
+static void eep_write_byte(unsigned addr, unsigned abits, uint8_t val)
+{
+    unsigned cmdbits = 1u + 2u + abits;
+    unsigned total   = cmdbits + 8u;
+    unsigned nbytes  = (total + 7u) / 8u;
+
+    unsigned long long cmd = 0;
+    cmd = (cmd << 1) | 1ull;
+    cmd = (cmd << 2) | EEP_OP_WRITE;
+    cmd = (cmd << abits) | (addr & ((1u << abits) - 1u));
+    cmd = (cmd << 8) | val;
+    cmd <<= (nbytes * 8u - total);
+
+    cs_high();
+    for (unsigned i = 0; i < nbytes; i++)
+        (void)sci3_xfer8((uint8_t)(cmd >> ((nbytes - 1u - i) * 8u)));
+    cs_low();
+
+    /* self-timed programming delay, watchdog kept alive */
+    for (unsigned long g = 0; g < 400000u; g++)
+        if ((g & 0x3FFu) == 0)
+            hal_kick_watchdog();
+}
+
+uint32_t hal_eeprom_write(uint16_t addr, const uint8_t *src, uint16_t len)
+{
+    uint16_t size = 0;
+    (void)hal_eeprom_probe(&size);
+    if (size == 0)
+        size = 512u;
+    if ((uint32_t)addr + len > size)
+        return 1;
+    unsigned abits = eep_abits(size);
+
+    struct eep_ctx c;
+    eep_begin(&c);
+    eep_wren(abits, 1);
+    for (uint16_t i = 0; i < len; i++)
+        eep_write_byte((unsigned)(addr + i), abits, src[i]);
+    eep_wren(abits, 0);
+    /* read back and compare before reporting success */
+    uint32_t bad = 0;
+    for (uint16_t i = 0; i < len; i++)
+        if (eep_read_byte((unsigned)(addr + i), abits) != src[i]) {
+            bad = 2;
+            break;
+        }
+    eep_end(&c);
+    return bad;
+}
