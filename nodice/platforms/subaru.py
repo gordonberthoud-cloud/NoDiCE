@@ -177,25 +177,144 @@ def standard_parameters():
     return out
 
 
-# A few well-known EXTENDED channels: real RAM addresses the ECU only answers
-# when the flashed software carries the RomRaider/MerpMod "read addresses"
-# patch (most Tactrix/COBB/RomRaider tunes do). Switched OFF by default, since
-# a stock ROM returns a table index for these, not the value.
-#   (name, ram_addr, n_bytes, unit, factor, offset, description)
+# EXTENDED channels: real RAM addresses the ECU only answers when the flashed
+# software carries the RomRaider/MerpMod "read addresses" patch (most Tactrix/
+# COBB/RomRaider tunes do). These are our OWN AE5L600L trace (Ghidra; see
+# /mnt/project-files/knowledge/subaru-wrx-ram-addresses.md), RAM-only quantities
+# that the standard SSM list does NOT carry -- so logging them adds information
+# rather than duplicating a standard channel. Addresses are the full 32-bit RAM
+# address; the SSM "read addresses" item is the low 24 bits (0xFFFFxxxx ->
+# 0xFFxxxx). Switched OFF until NoDiCE confirms the patch is present (see
+# read_addresses_patch_present); a stock ROM can't answer them.
+#
+# data: float = 4-byte IEEE (value used as-is); u16/u8 = raw integer. conf is
+# our confidence: "confirmed" (matched in the emulator checks), "traced" (found
+# in the code), "inferred" (cell traced, meaning inferred).
+#   (name, ram_addr, dtype, unit, description, conf)
 _EXTENDED = [
-    ("engine_load", 0xFF63F8, 4, "",   1.0, 0.0, "Engine load (needs read-addresses patch)"),
-    ("target_boost", 0xFF5CA4, 4, "",  1.0, 0.0, "Target boost (needs read-addresses patch)"),
+    # Knock -- the instant feedback retard is the important one: the standard
+    # SSM knock channel (0x28) only shows IAM + learned retard, so timing can be
+    # pulled while a stock log still looks clean.
+    ("knock_retard_instant", 0xFFFF81F0, "float", "deg",
+     "Instant (feedback) knock retard -- NOT in the standard knock channel", "confirmed"),
+    ("knock_retard_learned", 0xFFFF828C, "float", "deg", "Learned (fine) retard in use", "confirmed"),
+    ("knock_adv_x_iam",      0xFFFF8260, "float", "deg", "Knock advance map x IAM", "confirmed"),
+    ("iam_step",             0xFFFF323C, "float", "",    "IAM step", "confirmed"),
+    ("knock_cell",           0xFFFF8298, "u8",    "",    "Current knock-learning cell (0..34)", "confirmed"),
+    ("knock_detected",       0xFFFF81BA, "u8",    "",    "Knock detected flag", "traced"),
+    # Boost -- wastegate duty itself is standard (0x30); these add the target and
+    # the correction terms, which stock SSM doesn't give.
+    ("requested_torque",     0xFFFF8558, "float", "Nm",  "Requested torque -- drives all three boost maps", "inferred"),
+    ("target_boost_abs",     0xFFFF5CA8, "float", "mmHg","Target boost, absolute", "confirmed"),
+    ("target_boost_rel",     0xFFFF5CA4, "float", "mmHg","Target boost minus air pressure", "confirmed"),
+    ("boost_error",          0xFFFF5CA0, "float", "mmHg","Boost error (target - actual)", "traced"),
+    ("wgdc_limit",           0xFFFF5CC4, "float", "%",   "Wastegate duty limit", "confirmed"),
+    ("boost_p_correction",   0xFFFF5CAC, "float", "",    "Boost proportional correction", "traced"),
+    ("boost_i_correction",   0xFFFF5CB0, "float", "",    "Boost integral correction", "traced"),
+    ("boost_cut_by_knock",   0xFFFF5D07, "u8",    "",    "Boost shut off by knock", "traced"),
+    # Fueling -- short/long trims are standard (0x09/0x0A); these add the rest.
+    ("fuel_command",         0xFFFF730C, "float", "",    "Fuel command (AFR = 14.7 / value)", "confirmed"),
+    ("fullload_enrich",      0xFFFF798C, "float", "",    "Full-load enrichment (added to 1.0)", "confirmed"),
+    ("cl_target",            0xFFFF77C8, "float", "lambda","Closed-loop lambda target", "inferred"),
+    ("injector_time",        0xFFFF7324, "float", "",    "Injector time (raw)", "confirmed"),
+    # Timing -- final timing is standard (0x11); these add the breakdown.
+    ("timing_base",          0xFFFF7F0C, "float", "deg", "Base timing after blending", "confirmed"),
+    ("timing_knock_total",   0xFFFF81EC, "float", "deg", "Total knock timing", "confirmed"),
+    ("timing_coolant_corr",  0xFFFF7F68, "float", "deg", "Coolant timing correction", "confirmed"),
+    ("timing_iat_corr",      0xFFFF7F6C, "float", "deg", "Intake-temp timing correction", "confirmed"),
+    ("timing_tipin_retard",  0xFFFF805C, "float", "deg", "Tip-in retard", "traced"),
+    # Other RAM-only quantities the standard list lacks.
+    ("engine_load",          0xFFFF63F8, "float", "g/rev","Engine load", "confirmed"),
+    ("vehicle_speed",        0xFFFF65FC, "float", "km/h","Vehicle speed", "traced"),
+    ("gear_estimated",       0xFFFF6810, "u8",    "",    "Estimated gear (1..6)", "traced"),
+    ("front_o2_lambda",      0xFFFF653C, "float", "lambda","Front O2 sensor lambda", "traced"),
 ]
+
+# Addresses read to tell whether the flashed ROM answers direct RAM reads (the
+# read-addresses patch). All three are RAM floats that sit in plausible ranges
+# on any running or key-on ECU; a ROM without the patch returns a table index /
+# junk for a RAM address, which almost never decodes to a float in range.
+_PATCH_PROBE = (
+    (0xFFFF6624, 0.0,  9000.0),   # engine speed, rpm
+    (0xFFFF6350, -50.0, 160.0),   # coolant, degC
+    (0xFFFF4130, 5.0,  18.0),     # battery, V
+)
+
+
+def _ram_item(addr):
+    """The 3-byte SSM 'read addresses' item for a 32-bit RAM address."""
+    return addr & 0xFFFFFF
+
+
+def requires_patch(param):
+    """True if this is an extended RAM channel (needs the read-addresses patch).
+    Standard SSM channels use a small logger id; RAM addresses are 0xFFxxxx."""
+    return (param.addr & 0xFFFFFF) >= 0xFF0000
 
 
 def extended_parameters():
     from ..logging_params import LogParameter
     out = []
-    for name, addr, n, unit, factor, offset, desc in _EXTENDED:
-        out.append(LogParameter(name=name, addr=addr, size=n, unit=unit,
-                                 factor=factor, offset=offset, description=desc,
-                                 enabled=False, match="SSM extended (needs patch)"))
+    for name, addr, dtype, unit, desc, conf in _EXTENDED:
+        size = 4 if dtype == "float" else (2 if dtype == "u16" else 1)
+        out.append(LogParameter(name=name, addr=_ram_item(addr), size=size, unit=unit,
+                                 data_type=("float" if dtype == "float" else "int"),
+                                 factor=1.0, offset=0.0, description=desc, enabled=False,
+                                 match=f"RAM {addr:08X} · {conf} · needs read-addresses patch"))
     return out
+
+
+def read_addresses_patch_present(ssm):
+    """Does the flashed ROM answer direct RAM reads? Reads a few known RAM
+    floats and checks they decode to plausible values. Read-only; works key-on.
+    Returns True/False, or None if the ECU didn't answer at all."""
+    import struct
+    items = []
+    for addr, _lo, _hi in _PATCH_PROBE:
+        base = _ram_item(addr)
+        items += [base + k for k in range(4)]
+    try:
+        data = ssm.read_addresses(items)
+    except Exception:  # noqa: BLE001
+        return None
+    if len(data) < len(items):
+        return None
+    for i, (_addr, lo, hi) in enumerate(_PATCH_PROBE):
+        raw = int.from_bytes(data[i * 4:i * 4 + 4], "big")
+        val = struct.unpack(">f", raw.to_bytes(4, "big"))[0]
+        if val != val or val in (float("inf"), float("-inf")) or not (lo <= val <= hi):
+            return False
+    return True
+
+
+def enable_supported_extended(parameters, ssm, on_status=None):
+    """At logging start: if the user added extended RAM channels, check the ROM
+    for the read-addresses patch. If present, leave them on; if not, switch them
+    off and say which ones and why. Standard channels are untouched. Returns the
+    list of channels turned off (empty if none / not needed)."""
+    say = on_status or (lambda m: None)
+    extended = [p for p in parameters if requires_patch(p)]
+    if not extended:
+        return []
+    present = read_addresses_patch_present(ssm)
+    if present:
+        for p in extended:
+            p.enabled = True                 # the ROM can read them -- log them
+        say(f"This ROM answers direct RAM reads -- logging {len(extended)} extended "
+            f"channel(s), including the instant knock retard.")
+        return []
+    turned_off = [p for p in extended if p.enabled]
+    for p in extended:
+        p.enabled = False
+    if present is None:
+        say("Couldn't tell whether this ROM answers direct RAM reads (no answer to "
+            "the test); the extended RAM channels are left off to be safe.")
+    else:
+        names = ", ".join(p.name for p in turned_off) or "the extended RAM channels"
+        say(f"This ROM doesn't answer direct RAM reads -- the read-addresses patch "
+            f"isn't in the flashed software, so these are turned off: {names}. Flash a "
+            f"ROM with the patch (most Tactrix/COBB/RomRaider tunes have it) to log them.")
+    return turned_off
 
 
 def log_items(parameters):

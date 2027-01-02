@@ -92,8 +92,13 @@ class SimEcu:
                  vin="JF1GR7E6XDG123456", cvn="1234ABCD", kernel_running=False,
                  seed_to_key=None, check_upload=True, require_jump=False,
                  hung=False, refuse_session_nrc=None,
-                 eeprom=None, eeprom_size=512, eeprom_present=True):
+                 eeprom=None, eeprom_size=512, eeprom_present=True,
+                 read_addresses_patch=True):
         self.require_jump = require_jump    # if set, kernel answers only after the jump
+        # `read_addresses_patch` models the RomRaider/MerpMod patch: when True,
+        # an extended RAM-address read returns the RAM contents (seeded below);
+        # when False (stock), it returns the low id byte, as the stock ECU does.
+        self.read_addresses_patch = read_addresses_patch
         # External Microwire EEPROM model (for cloning). `eeprom_present=False`
         # models an untraced/absent chip so the kernel refuses K_EEPROM_*.
         self.eeprom_present = eeprom_present
@@ -116,6 +121,11 @@ class SimEcu:
         self.cvn = bytes.fromhex(cvn)
         self.kernel_running = kernel_running
         self.ram = {}                       # RAM address -> byte, for extended reads
+        # Seed plausible RAM floats so a patched ROM reads sensibly: the three
+        # patch-probe cells plus the two headline extended channels.
+        for addr, val in ((0xFFFF6624, 820.0), (0xFFFF6350, 86.0), (0xFFFF4130, 13.6),
+                          (0xFFFF81F0, -1.5), (0xFFFF8558, 140.0)):
+            self.set_ram_float(addr, val)
         self.seed = b"\x11\x22\x33\x44"
         self.unlocked = False
         # boot loader / upload state
@@ -286,8 +296,18 @@ class SimEcu:
 
     def _byte_for_item(self, item):
         if item >= 0xFF0000:                 # extended: a real RAM address
-            return self.ram.get(item, (item & 0xFF))
+            if not self.read_addresses_patch:
+                return item & 0xFF           # stock ROM: returns an id byte, not the value
+            return self.ram.get(item, 0xFF)
         return item & 0xFF                   # standard id: deterministic stand-in
+
+    def set_ram_float(self, addr, value):
+        """Seed a big-endian IEEE float at a 32-bit RAM address (stored under the
+        3-byte SSM item keys the read-addresses command uses)."""
+        import struct
+        base = addr & 0xFFFFFF
+        for k, b in enumerate(struct.pack(">f", value)):
+            self.ram[base + k] = b
 
     # -- kernel (read protocol) ----------------------------------------------
 

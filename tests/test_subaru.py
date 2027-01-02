@@ -583,6 +583,66 @@ class Eeprom(unittest.TestCase):
             self.assertEqual(bytes(ecu.image[0x40000:0x40010]), bytes(range(16)))
 
 
+class RamLogger(unittest.TestCase):
+    """The extended RAM logging channels and read-addresses-patch detection."""
+
+    def test_extended_set_shape(self):
+        ext = subaru.extended_parameters()
+        names = {p.name for p in ext}
+        self.assertIn("knock_retard_instant", names)   # the must-have
+        self.assertIn("requested_torque", names)
+        for p in ext:
+            self.assertTrue(subaru.requires_patch(p))   # all are RAM addresses
+            self.assertFalse(p.enabled)                 # added switched off
+            if p.data_type == "float":
+                self.assertEqual(p.size, 4)
+        # no extended channel duplicates a standard SSM channel's quantity
+        self.assertFalse(names & {p.name for p in subaru.standard_parameters()})
+
+    def test_float_channel_decodes(self):
+        p = next(p for p in subaru.extended_parameters() if p.name == "knock_retard_instant")
+        import struct
+        raw = int.from_bytes(struct.pack(">f", -1.5), "big")
+        self.assertAlmostEqual(p.native_value(raw), -1.5, places=4)
+
+    def test_patch_detected_when_present(self):
+        with SimEcu(read_addresses_patch=True) as ecu:
+            self.assertTrue(subaru.read_addresses_patch_present(proto.SsmClient(ecu.tester_channel())))
+
+    def test_patch_absent_on_stock(self):
+        with SimEcu(read_addresses_patch=False) as ecu:
+            self.assertFalse(subaru.read_addresses_patch_present(proto.SsmClient(ecu.tester_channel())))
+
+    def test_enable_supported_extended_on_patched_rom(self):
+        params = subaru.standard_parameters()[:2] + subaru.extended_parameters()
+        with SimEcu(read_addresses_patch=True) as ecu:
+            off = subaru.enable_supported_extended(params, proto.SsmClient(ecu.tester_channel()))
+        self.assertEqual(off, [])
+        self.assertTrue(all(p.enabled for p in params if subaru.requires_patch(p)))
+
+    def test_extended_disabled_on_stock_rom(self):
+        params = subaru.extended_parameters()
+        for p in params:
+            p.enabled = True                            # as if auto-enabled
+        msgs = []
+        with SimEcu(read_addresses_patch=False) as ecu:
+            off = subaru.enable_supported_extended(params, proto.SsmClient(ecu.tester_channel()),
+                                                    on_status=msgs.append)
+        self.assertTrue(off)                            # reported which were turned off
+        self.assertTrue(all(not p.enabled for p in params))
+        self.assertTrue(any("read-addresses patch" in m for m in msgs))
+
+    def test_logger_reads_instant_knock_retard(self):
+        params = [p for p in subaru.extended_parameters() if p.name == "knock_retard_instant"]
+        params[0].enabled = True
+        with SimEcu(read_addresses_patch=True) as ecu:
+            sess = operations.SubaruLoggerSession(None, params, conn_factory=lambda: _Conn(ecu))
+            with sess._open() as can:          # noqa: SLF001 - drive the poll directly
+                sess._register(can)
+                vals = sess._poll(can)
+        self.assertAlmostEqual(params[0].native_value(vals[0]), -1.5, places=3)
+
+
 @unittest.skipUnless(KERNEL_SIM, "no C compiler for the kernel sim")
 class RealKernelEeprom(unittest.TestCase):
     """Drive the REAL kernel's EEPROM handlers (kernel.c) on the simulated HAL."""

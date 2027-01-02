@@ -1749,8 +1749,13 @@ class SubaruLoggerSession(LoggerSession):
         return subaru.LogConnection(self.device, self.pins, conn_factory=self._conn_factory)
 
     def _register(self, can):
-        # SSM is stateless: nothing to register with the ECU.
-        pass
+        # SSM is stateless, but extended RAM channels only read on a ROM with the
+        # read-addresses patch: check once here and turn off the ones it can't do.
+        from .platforms import subaru
+        try:
+            subaru.enable_supported_extended(self.parameters, can.ssm, self._say)
+        except Exception:  # noqa: BLE001 - never let the check stop logging
+            pass
 
     def _poll(self, can):
         from .platforms import subaru
