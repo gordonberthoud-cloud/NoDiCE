@@ -62,8 +62,15 @@ class SimEcu:
     """The simulated ECU. `start()`/`stop()` run its thread; `tester_channel()`
     gives the CanChannel the client talks through."""
 
+    # Erase-block map (SH7058): 8 x 4 KB then 7 x 128 KB.
+    FBLOCKS = (0x00000, 0x01000, 0x02000, 0x03000, 0x04000, 0x05000, 0x06000,
+               0x07000, 0x08000, 0x20000, 0x40000, 0x60000, 0x80000, 0xA0000,
+               0xC0000, 0xE0000, 0x100000)
+
     def __init__(self, image=None, cal_id="AE5L600L", ecu_id="8A12587007",
-                 vin="JF1GR7E6XDG123456", cvn="1234ABCD", kernel_running=False):
+                 vin="JF1GR7E6XDG123456", cvn="1234ABCD", kernel_running=False,
+                 seed_to_key=None, check_upload=True, require_jump=False):
+        self.require_jump = require_jump    # if set, kernel answers only after the jump
         self.image = bytearray(image if image is not None else b"\x00" * proto_flash_size())
         self.cal_id = cal_id
         self.ecu_id_bytes = bytes.fromhex(ecu_id)
@@ -73,6 +80,16 @@ class SimEcu:
         self.ram = {}                       # RAM address -> byte, for extended reads
         self.seed = b"\x11\x22\x33\x44"
         self.unlocked = False
+        # boot loader / upload state
+        if seed_to_key is None:
+            from nodice.platforms.subaru import seed_to_key as _s2k
+            seed_to_key = _s2k
+        self._seed_to_key = seed_to_key
+        self._check_upload = check_upload
+        self.prog_session = False
+        self.kernel_ram = {}                # uploaded (encrypted) bytes by address
+        self.uploaded_payload = None        # decrypted, after jump
+        self.flash_enabled = False
         self._bus = _Bus()
         self._stop = threading.Event()
         self._thread = None
@@ -122,16 +139,85 @@ class SimEcu:
     def _dispatch(self, req):
         if not req:
             return None
+        if len(req) >= 3 and req[0] == ((proto.KERNEL_COMM >> 8) & 0xFF) \
+                and req[1] == (proto.KERNEL_COMM & 0xFF):
+            if self.require_jump and not self.kernel_running:
+                return None                 # no kernel yet: caller must upload it
+            return self._kernel(req[2], req[3:])
+        # Stock boot loader services (before a kernel runs).
+        if req[0] == 0x10:
+            return self._session(req)
+        if req[0] == 0x27:
+            return self._security(req)
+        if req[0] == 0x34:
+            return self._request_download(req)
+        if req[0] == 0xB6:
+            return self._transfer(req)
+        if req[0] == 0x37:
+            return self._transfer_exit()
+        if req[0] == 0x31:
+            return self._jump_to_kernel()
+        # SSM / OBD (stock ECU, no kernel).
         if req[0] == proto.SSM_ECUID:
             return bytes([proto.SSM_ECUID_REPLY, 0, 0, 0]) + self.ecu_id_bytes
         if req[0] == proto.OBD_INFO:
             return self._mode09(req[1]) if len(req) >= 2 else None
         if req[0] == proto.SSM_READ_ADDR:
             return self._read_addr(req)
-        if len(req) >= 3 and req[0] == ((proto.KERNEL_COMM >> 8) & 0xFF) \
-                and req[1] == (proto.KERNEL_COMM & 0xFF):
-            return self._kernel(req[2], req[3:])
         return None
+
+    # -- stock boot loader ---------------------------------------------------
+
+    def _session(self, req):
+        sub = req[1] if len(req) > 1 else 0
+        if sub in (0x03, 0x43):
+            return bytes([0x50, sub])
+        if sub in (0x02, 0x42):
+            self.prog_session = True
+            return bytes([0x50, sub])
+        return bytes([0x7F, 0x10, 0x12])
+
+    def _security(self, req):
+        sub = req[1] if len(req) > 1 else 0
+        if sub == 0x01:
+            return bytes([0x67, 0x01]) + self.seed
+        if sub == 0x02:
+            key = bytes(req[2:6])
+            if key == self._seed_to_key(self.seed):
+                self.unlocked = True
+                return bytes([0x67, 0x02])
+            return bytes([0x7F, 0x27, 0x35])    # invalid key
+        return bytes([0x7F, 0x27, 0x12])
+
+    def _request_download(self, req):
+        if not self.unlocked:
+            return bytes([0x7F, 0x34, 0x33])
+        self.kernel_ram = {}
+        return bytes([0x74, 0x20])
+
+    def _transfer(self, req):
+        addr = (req[1] << 16) | (req[2] << 8) | req[3]
+        for i, b in enumerate(req[4:]):
+            self.kernel_ram[addr + i] = b
+        return bytes([0xF6])
+
+    def _transfer_exit(self):
+        return bytes([0x77])
+
+    def _jump_to_kernel(self):
+        # Reassemble the uploaded (encrypted) bytes, decrypt, check the payload
+        # checksum -- exactly what a real ECU needs to accept before it runs.
+        if self.kernel_ram:
+            lo, hi = min(self.kernel_ram), max(self.kernel_ram)
+            enc = bytes(self.kernel_ram.get(a, 0) for a in range(lo, hi + 1))
+            plain = proto.decrypt_payload(enc)
+            self.uploaded_payload = plain
+            if self._check_upload:
+                stored = int.from_bytes(plain[-4:], "big")
+                if proto.kernel_payload_checksum(plain[:-4]) != stored:
+                    return bytes([0x7F, 0x31, 0x31])   # bad checksum: refuse
+        self.kernel_running = True
+        return bytes([0x71])
 
     def _mode09(self, pid):
         body = {0x02: self.vin, 0x04: self.cal_id.encode(), 0x06: self.cvn}.get(pid)
@@ -169,7 +255,43 @@ class SimEcu:
             length = int.from_bytes(body[4:7], "big")
             crc = zlib.crc32(self._mem(addr, length)) & 0xFFFFFFFF
             return head + crc.to_bytes(4, "big")
+        if sub == proto.K_FLASH_ENABLE:
+            self.flash_enabled = True
+            return head + b"\x00"
+        if sub == proto.K_FLASH_DISABLE:
+            self.flash_enabled = False
+            return head
+        if sub == proto.K_ERASE:
+            return head + self._erase(int.from_bytes(body[0:4], "big")).to_bytes(4, "big")
+        if sub == proto.K_WRITE_BUFFER:
+            addr = int.from_bytes(body[0:4], "big")
+            return head + self._write(addr, bytes(body[4:])).to_bytes(4, "big")
         return bytes([(proto.KERNEL_COMM >> 8) & 0xFF, proto.KERNEL_COMM & 0xFF, sub])  # refuse
+
+    # -- flash model (erase -> 0xFF; write can only clear bits) --------------
+
+    def _erase(self, addr):
+        if not self.flash_enabled:
+            return 0x10
+        if addr not in self.FBLOCKS[:-1]:
+            return 0x11
+        nxt = self.FBLOCKS[self.FBLOCKS.index(addr) + 1]
+        for a in range(addr, nxt):
+            self.image[a] = 0xFF
+        return 0
+
+    def _write(self, addr, data):
+        if not self.flash_enabled:
+            return 0x20
+        if (addr & 0x7F) or (len(data) & 0x7F):
+            return 0x21
+        if addr + len(data) > len(self.image):
+            return 0x22
+        for i, b in enumerate(data):
+            if (self.image[addr + i] & b) != b:     # a bit needs setting: not erased
+                return 0x23
+            self.image[addr + i] = b
+        return 0
 
     def _mem(self, addr, length):
         if addr < len(self.image):

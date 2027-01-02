@@ -6,16 +6,19 @@ Scope, and why:
     built here and tested against a simulated ECU.
   * Identify (ECU id, CAL id, VIN, CVN) is read-only SSM / OBD-II mode 09.
   * Read and Flash need a reflashing kernel loaded into the ECU's RAM to do the
-    erase/write. NoDiCE bundles no Subaru kernel yet (a licence / build
-    decision), so Read and Flash stop with a plain message BEFORE any car
-    traffic -- like the Mustang platform's first step. The protocol to drive a
-    kernel is written (protocols/subaru.py, KernelClient) and tested against
-    the simulated ECU, ready for a kernel later.
+    erase/write. NoDiCE builds its own SH7058 kernel (firmware/subaru_kernel)
+    and bundles it at nodice/data/subaru_kernel_sh7058.bin. Read unlocks the
+    ECU, uploads the kernel through the stock Denso boot loader, then reads the
+    flash through it; Flash adds the erase/program commands with per-block CRC
+    diffing and read-back verification. The whole path is tested against a
+    simulated ECU AND against the real compiled kernel running in a host
+    simulator, but has NEVER run on a real car.
 
 Everything is a clean-room implementation from the published SSM protocol and
 the open-source FastECU/npkern *protocol* facts (wire bytes, the seed/key
-algorithm and its constants). No third-party code is copied. NEVER TESTED on a
-real car; the platform is gated off (registry.SUPPORTED) until it has been.
+algorithm and its constants, the flash download-mode procedure). No
+third-party code is copied. NEVER TESTED on a real car; the user gets a clear
+never-tested warning (registry UNTESTED path) before any read or flash.
 """
 
 PLATFORM = "Subaru"
@@ -30,16 +33,29 @@ CAL_ID_LEN = 8
 WRX_2013_CAL_IDS = ("AE5L500L", "AE5L600L", "AE5L700L")
 
 NO_KERNEL_TEXT = (
-    "Reading and flashing a Subaru (Denso SH7058) aren't built yet.\n\n"
-    "These need a small program (a 'kernel') loaded into the ECU's RAM to do "
-    "the flash erase and write, like the custom loader NoDiCE uses on the "
-    "Volvo. NoDiCE doesn't have a Subaru kernel yet. Logging and Identify work "
-    "without one and are available.\n\n"
-    "Nothing was sent to the car.")
+    "This build is missing its Subaru reflash kernel image "
+    "(nodice/data/subaru_kernel_sh7058.bin), so reading and flashing can't "
+    "run. This points to a broken install.\n\nNothing was sent to the car.")
 
 
 class NotBuiltYet(RuntimeError):
-    """Raised by Read/Flash on this platform before any car traffic."""
+    """Raised if the kernel image is missing (a broken build) before any car
+    traffic."""
+
+
+# Erase-block map (SH7058): 8 x 4 KB then 7 x 128 KB. Used for changed-block
+# detection and erase during flashing.
+FBLOCKS = (0x00000, 0x01000, 0x02000, 0x03000, 0x04000, 0x05000, 0x06000,
+           0x07000, 0x08000, 0x20000, 0x40000, 0x60000, 0x80000, 0xA0000,
+           0xC0000, 0xE0000, 0x100000)
+
+READ_PAGE = 0x400            # bytes per kernel read
+WRITE_CHUNK = 0x400          # bytes per kernel write (multiple of 128)
+
+NEVER_TESTED_NOTE = (
+    "Subaru support has NEVER been tested on a real car. Read the car's "
+    "current tune first (strongly recommended -- there's no spare WRX ECU, so "
+    "a saved backup is your only undo) and flash at your own risk.")
 
 
 # ---------------------------------------------------------------------------
@@ -318,3 +334,238 @@ class _LogLink:
 
     def clear_tx(self):
         pass
+
+
+# ---------------------------------------------------------------------------
+# Reading and flashing through an in-RAM kernel
+# ---------------------------------------------------------------------------
+# NoDiCE uploads its own SH7058 kernel (firmware/subaru_kernel, built to
+# nodice/data/subaru_kernel_sh7058.bin) via the stock boot loader, then talks
+# to it. NEVER TESTED on a real car -- see NEVER_TESTED_NOTE.
+
+import os
+
+KERNEL_IMAGE_PATH = os.path.join(os.path.dirname(__file__), "..", "data",
+                                 "subaru_kernel_sh7058.bin")
+
+
+def kernel_image():
+    """The bundled SH7058 reflash kernel bytes, or raise NotBuiltYet."""
+    try:
+        with open(KERNEL_IMAGE_PATH, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        raise NotBuiltYet(NO_KERNEL_TEXT) from exc
+    if not data:
+        raise NotBuiltYet(NO_KERNEL_TEXT)
+    return data
+
+
+def ensure_kernel(channel, seed_to_key_fn=None, on_status=None, image=None):
+    """Return a running KernelClient: reuse the kernel if it already answers,
+    otherwise unlock the ECU and upload it."""
+    from ..protocols.subaru import KernelClient, upload_kernel, SubaruError
+    say = on_status or (lambda m: None)
+    client = KernelClient(channel, timeout_ms=400)
+    try:
+        if client.kernel_id():
+            say("A kernel is already running.")
+            return KernelClient(channel)
+    except SubaruError:
+        pass
+    return upload_kernel(channel, image or kernel_image(),
+                         seed_to_key_fn or seed_to_key, on_status=say)
+
+
+def read_regions(device, regions, image_size=None, pins=None, on_status=None,
+                 on_progress=None, should_stop=None, conn_factory=None,
+                 seed_to_key_fn=None):
+    """Read one or more [start, end) regions through the kernel and return the
+    bytes. With image_size, the result is that big with each region at its own
+    address and everything else 0xFF (a whole-flash read); without it, the
+    regions are concatenated. Matches operations.dump_regions' contract.
+    Read-only: this never erases or writes."""
+    say = on_status or (lambda m: None)
+    progress = on_progress or (lambda n: None)
+    stop = should_stop or (lambda: False)
+    factory = conn_factory or (lambda: _CanConnection(device, pins))
+    total = sum(hi - lo for lo, hi in regions)
+    say(NEVER_TESTED_NOTE)
+    with factory() as channel:
+        kernel = ensure_kernel(channel, seed_to_key_fn, say)
+        if image_size is not None:
+            out = bytearray(b"\xFF" * image_size)
+        else:
+            out = bytearray()
+        done = 0
+        for lo, hi in regions:
+            for addr in range(lo, hi, READ_PAGE):
+                if stop():
+                    say("Read stopped.")
+                    return bytes(out)
+                n = min(READ_PAGE, hi - addr)
+                chunk = kernel.read_area(addr, n)
+                if image_size is not None:
+                    out[addr:addr + n] = chunk
+                else:
+                    out += chunk
+                done += n
+                progress(done)
+                if (addr & 0x1FFFF) == 0:
+                    say(f"Reading 0x{addr:06X} ({done * 100 // max(1, total)}%)...")
+        say("Read finished.")
+        return bytes(out)
+
+
+def read_firmware(device, pins=None, on_status=None, conn_factory=None,
+                  seed_to_key_fn=None, size=FLASH_SIZE):
+    """Read the whole 1 MB flash through the kernel. Returns the bytes."""
+    return read_regions(device, [(0, size)], image_size=size, pins=pins,
+                        on_status=on_status, conn_factory=conn_factory,
+                        seed_to_key_fn=seed_to_key_fn)
+
+
+def changed_blocks(kernel, new_image):
+    """Which erase blocks differ between the ECU and `new_image`, by CRC-32."""
+    import zlib
+    changed = []
+    for i in range(len(FBLOCKS) - 1):
+        start, end = FBLOCKS[i], FBLOCKS[i + 1]
+        want = zlib.crc32(bytes(new_image[start:end])) & 0xFFFFFFFF
+        if kernel.crc32(start, end - start) != want:
+            changed.append(start)
+    return changed
+
+
+def flash_firmware(device, new_image, backup_path=None, pins=None, on_status=None,
+                   on_progress=None, should_stop=None, conn_factory=None,
+                   seed_to_key_fn=None):
+    """Flash `new_image` (a full 1 MB image) through the kernel: only the erase
+    blocks that differ are erased and rewritten, each verified by CRC-32 after.
+
+    If `backup_path` is given, the whole flash is read and saved there FIRST,
+    in the same kernel session (strongly recommended -- there is no spare WRX
+    ECU, so the backup is the only undo). This is offered by the UI, never
+    forced.
+
+    The boot block (0x0000) is done last, so an interruption is least likely to
+    leave the ECU unable to restart. If flashing is interrupted, the kernel
+    stays running in RAM: calling this again re-checks every block by CRC and
+    continues with whatever still differs (a safe resume). Raises SubaruError
+    with the blocks already written if it cannot finish.
+    """
+    import zlib
+    from ..protocols.subaru import SubaruError
+    say = on_status or (lambda m: None)
+    progress = on_progress or (lambda n: None)
+    stop = should_stop or (lambda: False)
+    factory = conn_factory or (lambda: _CanConnection(device, pins))
+    new_image = bytes(new_image)
+    if len(new_image) != FLASH_SIZE:
+        raise ValueError(f"a Subaru image is {FLASH_SIZE} bytes, got {len(new_image)}")
+    say(NEVER_TESTED_NOTE)
+    with factory() as channel:
+        kernel = ensure_kernel(channel, seed_to_key_fn, say)
+        if backup_path:
+            say("Backing up the current tune first (strongly recommended)...")
+            out = bytearray()
+            for addr in range(0, FLASH_SIZE, READ_PAGE):
+                if stop():
+                    raise SubaruError("Stopped before flashing; no writing was done.")
+                out += kernel.read_area(addr, min(READ_PAGE, FLASH_SIZE - addr))
+                if (addr & 0x3FFFF) == 0:
+                    say(f"Backup: reading 0x{addr:06X}...")
+            with open(backup_path, "wb") as fh:
+                fh.write(out)
+            say(f"Backup saved ({len(out)} bytes). Now flashing.")
+        todo = changed_blocks(kernel, new_image)
+        # Boot block (0x0000) last.
+        todo.sort(key=lambda a: (a == 0x0000, a))
+        if not todo:
+            say("The ECU already matches the file; nothing to flash.")
+            return {"written": [], "skipped": "all"}
+        say(f"{len(todo)} of {len(FBLOCKS) - 1} blocks differ; flashing those.")
+        written_bytes = [0]
+        total_bytes = sum(FBLOCKS[FBLOCKS.index(s) + 1] - s for s in todo)
+        kernel.flash_enable()
+        done = []
+        try:
+            for start in todo:
+                end = FBLOCKS[FBLOCKS.index(start) + 1]
+                # Stop only BETWEEN blocks: a half-written block is the one
+                # thing we never leave behind. A stop here is safe (boot block
+                # is last, and a re-run resumes).
+                if stop() and start != 0x0000:
+                    raise SubaruError("Stopped between blocks at your request.")
+                say(f"Erasing 0x{start:06X}...")
+                kernel.erase_block(start)
+                for off in range(start, end, WRITE_CHUNK):
+                    chunk = new_image[off:min(off + WRITE_CHUNK, end)]
+                    kernel.write_block(off, chunk)
+                    written_bytes[0] += len(chunk)
+                    progress(written_bytes[0] * 100 // max(1, total_bytes))
+                want = zlib.crc32(new_image[start:end]) & 0xFFFFFFFF
+                if kernel.crc32(start, end - start) != want:
+                    raise SubaruError(f"block 0x{start:06X} did not verify after writing")
+                done.append(start)
+                say(f"Block 0x{start:06X} written and verified.")
+        except Exception as exc:  # noqa: BLE001
+            raise SubaruError(
+                f"Flashing stopped after {len(done)}/{len(todo)} blocks "
+                f"({', '.join('0x%06X' % b for b in done) or 'none'} done). "
+                f"The kernel is still running, so running the flash again "
+                f"resumes from here. Cause: {exc}") from exc
+        finally:
+            try:
+                kernel.flash_disable()
+            except Exception:  # noqa: BLE001
+                pass
+        say("Flash finished and verified.")
+        return {"written": done, "skipped": []}
+
+
+class _CanConnection:
+    """Context manager: opens the adapter with an 11-bit CAN channel and yields
+    the raw CanChannel for kernel work (upload + read/flash)."""
+
+    def __init__(self, device, pins=None):
+        self.device = device
+        self.pins = pins
+        self._lib = self._ch = None
+
+    def __enter__(self):
+        from .. import j2534
+        from ..j2534 import constants as c
+        from ..can.channel import J2534CanChannel
+        from ..protocols.subaru import BAUD
+        from . import p1
+        self._lib = j2534.shared.acquire(self.device.function_library)
+        try:
+            if self.pins is None:
+                ch = self._lib.connect(c.CAN, 0, BAUD)
+            else:
+                ch = self._lib.connect(c.CAN_PS, 0, BAUD)
+                ch.set_config([(c.J1962_PINS, self.pins)])
+            ch.set_config([(c.DATA_RATE, BAUD), (c.LOOPBACK, 0),
+                           (c.BIT_SAMPLE_POINT, p1.sample_point_for(BAUD))])
+            ch.start_pass_filter([0x00, 0x00, 0x07, 0xFF], [0x00, 0x00, 0x07, 0xE8])
+            ch.clear_rx_buffer()
+            self._ch = ch
+        except BaseException:
+            j2534.shared.release(self._lib)
+            self._lib = None
+            raise
+        return J2534CanChannel(self._ch)
+
+    def __exit__(self, *exc):
+        from .. import j2534
+        try:
+            if self._ch is not None:
+                try:
+                    self._ch.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if self._lib is not None:
+                j2534.shared.release(self._lib)
+                self._lib = None

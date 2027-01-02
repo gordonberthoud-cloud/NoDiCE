@@ -32,7 +32,8 @@ uint8_t hal_read8(uint32_t addr);
 /* ---- internal flash (write path; used by later steps) ------------------- */
 /* True once the chip's built-in erase/write microcode is ready to use. */
 int      hal_flash_init(void);
-void     hal_flash_unprotect(void);
+void     hal_flash_unprotect(void);   /* allow erase/write            */
+void     hal_flash_protect(void);     /* forbid erase/write again     */
 /* Erase the block that starts at `addr`; returns 0 on success. */
 uint32_t hal_flash_erase(uint32_t addr);
 /* Program `len` bytes (a multiple of 128) from `src` to flash `dest`;

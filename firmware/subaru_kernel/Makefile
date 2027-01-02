@@ -45,6 +45,26 @@ $(OUT)/hal-sh7058.o: src/hal_sh7058.c src/hal.h src/protocol.h src/sh7058_regs.h
 	mkdir -p $(OUT)
 	$(TCC) $(TCFLAGS) -c -o $@ src/hal_sh7058.c
 
+# Link the real kernel image that runs at 0xFFFF3000 and is uploaded to the
+# ECU. Output: build/subaru-kernel-7058.bin (flat binary). Also copies it to
+# the package data dir so NoDiCE can upload it.
+DATA = ../../nodice/data
+kernel-bin: $(OUT)/subaru-kernel-7058.bin
+
+$(OUT)/subaru-kernel-7058.bin: src/start.S src/kernel.c src/hal_sh7058.c src/kernel.ld \
+                               src/hal.h src/protocol.h src/sh7058_regs.h src/hcan2_frame.h
+	mkdir -p $(OUT) $(DATA)
+	$(TCC) $(TCFLAGS) -c -o $(OUT)/start.o src/start.S
+	$(TCC) $(TCFLAGS) -c -o $(OUT)/kernel-sh7058.o src/kernel.c
+	$(TCC) $(TCFLAGS) -c -o $(OUT)/hal-sh7058.o src/hal_sh7058.c
+	$(TCC) -m2e -mb -nostartfiles -nostdlib -T src/kernel.ld \
+	    -o $(OUT)/subaru-kernel-7058.elf \
+	    $(OUT)/start.o $(OUT)/kernel-sh7058.o $(OUT)/hal-sh7058.o -lgcc
+	$(CROSS)objcopy -O binary $(OUT)/subaru-kernel-7058.elf $@
+	cp $@ $(DATA)/subaru_kernel_sh7058.bin
+	@echo "kernel image: $$($(CROSS)size -d $(OUT)/subaru-kernel-7058.elf | tail -1)"
+	@echo "flat binary: $$(wc -c < $@) bytes -> $(DATA)/subaru_kernel_sh7058.bin"
+
 # Run everything that works without a chip; only try check-target if the
 # cross compiler is installed.
 check: sim frame-test
@@ -57,4 +77,4 @@ check: sim frame-test
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all sim frame-test check-target check clean
+.PHONY: all sim frame-test check-target kernel-bin check clean

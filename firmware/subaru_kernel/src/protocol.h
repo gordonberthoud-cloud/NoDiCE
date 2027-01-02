@@ -38,15 +38,22 @@
 #define KERNEL_COMM_LO  0xEF
 
 /* sub-commands (request byte 2) */
-#define K_ID            0x01    /* -> [BE EF 41] + id text                    */
-#define K_CRC           0x02    /* a3..a0 n2 n1 n0 -> [BE EF 42] c3 c2 c1 c0  */
-#define K_READ_AREA     0x03    /* a3..a0 l1 l0 -> [BE EF 43] + l bytes        */
+#define K_ID            0x01    /* -> [BE EF 41] + id text                     */
+#define K_CRC           0x02    /* a3..a0 n2 n1 n0 -> [BE EF 42] c3 c2 c1 c0   */
+#define K_READ_AREA     0x03    /* a3..a0 l1 l0 -> [BE EF 43] + l bytes         */
 #define K_PROG_VOLT     0x04
 #define K_MAX_MSG       0x05
 #define K_MAX_BLK       0x06
-#define K_FLASH_ENABLE  0x20    /* (write path; not built in this step)        */
+/* write path:
+ *   K_FLASH_ENABLE  (no body)           -> [BE EF 60] s        s=0 ready to write
+ *   K_FLASH_DISABLE (no body)           -> [BE EF 61]
+ *   K_WRITE_BUFFER  a3..a0 + N*128 data -> [BE EF 62] r3 r2 r1 r0   r=0 ok
+ *   K_ERASE         a3..a0 (block start)-> [BE EF 63] r3 r2 r1 r0   r=0 ok
+ * A refusal is the bare sub (no 0x40). */
+#define K_FLASH_ENABLE  0x20
 #define K_FLASH_DISABLE 0x21
 #define K_WRITE_BUFFER  0x22
+#define K_ERASE         0x23
 #define K_COMMIT        0x24
 #define K_BLANK         0x25
 

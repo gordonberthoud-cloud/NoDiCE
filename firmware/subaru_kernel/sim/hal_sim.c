@@ -68,14 +68,51 @@ uint8_t hal_read8(uint32_t addr)
     return 0xFF;
 }
 
-/* ---- flash write path (stubbed until the write step) -------------------- */
+/* ---- flash write path (modelled so the kernel's write code is tested) ----
+ * A simple, faithful model of SH7058 flash: erase sets a block to 0xFF; write
+ * can only clear bits (0xFF -> value), 128 bytes at a time, and must have been
+ * erased first. Matches the real chip closely enough to exercise kernel.c. */
 
-int      hal_flash_init(void) { return 1; }
-void     hal_flash_unprotect(void) { }
-uint32_t hal_flash_erase(uint32_t addr) { (void)addr; return 1; }
+static const uint32_t sim_fblocks[] = {
+    0x00000000u, 0x00001000u, 0x00002000u, 0x00003000u,
+    0x00004000u, 0x00005000u, 0x00006000u, 0x00007000u,
+    0x00008000u, 0x00020000u, 0x00040000u, 0x00060000u,
+    0x00080000u, 0x000A0000u, 0x000C0000u, 0x000E0000u,
+    0x00100000u,
+};
+#define SIM_NBLOCKS (int)(sizeof sim_fblocks / sizeof sim_fblocks[0] - 1)
+
+static int sim_reflash_enabled = 0;
+
+int  hal_flash_init(void)      { return 1; }
+void hal_flash_unprotect(void) { sim_reflash_enabled = 1; }
+void hal_flash_protect(void)   { sim_reflash_enabled = 0; }
+
+uint32_t hal_flash_erase(uint32_t addr)
+{
+    if (!sim_reflash_enabled)
+        return 0x10;
+    for (int i = 0; i < SIM_NBLOCKS; i++) {
+        if (sim_fblocks[i] == addr) {
+            for (uint32_t a = sim_fblocks[i]; a < sim_fblocks[i + 1]; a++)
+                flash[a] = 0xFF;
+            return 0;
+        }
+    }
+    return 0x11;                         /* not a block boundary */
+}
+
 uint32_t hal_flash_write(uint32_t dest, const uint8_t *src, uint32_t len)
 {
-    (void)dest; (void)src; (void)len; return 1;
+    if (!sim_reflash_enabled)           return 0x20;
+    if ((dest & 0x7F) || (len & 0x7F))  return 0x21;
+    if (dest + len > FLASH_SIZE)        return 0x22;
+    for (uint32_t i = 0; i < len; i++) {
+        if ((flash[dest + i] & src[i]) != src[i])
+            return 0x23;                /* a bit needs setting: not erased */
+        flash[dest + i] = src[i];
+    }
+    return 0;
 }
 
 /* ---- main --------------------------------------------------------------- */

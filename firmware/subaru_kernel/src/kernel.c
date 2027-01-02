@@ -212,6 +212,55 @@ static void cmd_crc(const uint8_t *body)
     reply(K_CRC, out, 4);
 }
 
+static void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static void cmd_flash_enable(void)
+{
+    /* Ready the chip's erase/write microcode and unlock writing. */
+    uint8_t status = hal_flash_init() ? 0 : 1;
+    if (status == 0)
+        hal_flash_unprotect();
+    reply(K_FLASH_ENABLE, &status, 1);
+}
+
+static void cmd_erase(const uint8_t *body)
+{
+    uint32_t addr = be32(&body[0]);
+    if (addr >= FLASH_SIZE) {
+        refuse(K_ERASE);
+        return;
+    }
+    uint32_t r = hal_flash_erase(addr);
+    uint8_t out[4];
+    put_be32(out, r);
+    reply(K_ERASE, out, 4);                          /* r == 0 -> erased */
+}
+
+static void cmd_write(uint32_t n)
+{
+    /* g_msg = [BE EF 22] a3 a2 a1 a0 <data...> ; n is the whole message len. */
+    if (n < 3 + 4 + 128) {                           /* need addr + >=1 block */
+        refuse(K_WRITE_BUFFER);
+        return;
+    }
+    uint32_t addr = be32(&g_msg[3]);
+    uint32_t len = n - (3 + 4);
+    if ((len & 0x7F) != 0 || addr + len > FLASH_SIZE) {
+        refuse(K_WRITE_BUFFER);
+        return;
+    }
+    uint32_t r = hal_flash_write(addr, &g_msg[3 + 4], len);
+    uint8_t out[4];
+    put_be32(out, r);
+    reply(K_WRITE_BUFFER, out, 4);                   /* r == 0 -> written + verified */
+}
+
 static void process(uint32_t n)
 {
     if (n < 3 || g_msg[0] != KERNEL_COMM_HI || g_msg[1] != KERNEL_COMM_LO)
@@ -230,8 +279,21 @@ static void process(uint32_t n)
     case K_CRC:
         cmd_crc(body);
         break;
+    case K_FLASH_ENABLE:
+        cmd_flash_enable();
+        break;
+    case K_FLASH_DISABLE:
+        hal_flash_protect();
+        reply(K_FLASH_DISABLE, 0, 0);
+        break;
+    case K_ERASE:
+        cmd_erase(body);
+        break;
+    case K_WRITE_BUFFER:
+        cmd_write(n);
+        break;
     default:
-        refuse(sub);                                /* write path: not built yet */
+        refuse(sub);
         break;
     }
 }

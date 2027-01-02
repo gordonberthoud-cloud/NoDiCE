@@ -145,6 +145,7 @@ K_MAX_BLK = 0x06
 K_FLASH_ENABLE = 0x20
 K_FLASH_DISABLE = 0x21
 K_WRITE_BUFFER = 0x22
+K_ERASE = 0x23
 K_COMMIT = 0x24
 K_BLANK = 0x25
 
@@ -192,6 +193,217 @@ class KernelClient:
                       (length >> 16) & 0xFF, (length >> 8) & 0xFF, length & 0xFF])
         data = self._command(K_CRC, body)
         return int.from_bytes(data[:4], "big")
+
+    # -- write path (erase / program) ---------------------------------------
+
+    def flash_enable(self):
+        """Ready the chip's erase/write microcode and unlock writing. Returns
+        the kernel's status byte (0 = ready)."""
+        data = self._command(K_FLASH_ENABLE)
+        status = data[0] if data else 0xFF
+        if status != 0:
+            raise SubaruError(f"the kernel could not enable flashing (status 0x{status:02X})")
+        return status
+
+    def flash_disable(self):
+        self._command(K_FLASH_DISABLE)
+
+    def erase_block(self, addr):
+        """Erase the flash block that starts at `addr`. Returns 0 on success."""
+        body = addr.to_bytes(4, "big")
+        result = int.from_bytes(self._command(K_ERASE, body)[:4], "big")
+        if result != 0:
+            raise SubaruError(f"erase of block 0x{addr:06X} failed (code 0x{result:08X})")
+        return result
+
+    def write_block(self, addr, data):
+        """Program `data` (a multiple of 128 bytes) at `addr`; the kernel reads
+        each block back and verifies it. Returns 0 on success."""
+        if len(data) % 128:
+            raise ValueError("a Subaru flash write must be a multiple of 128 bytes")
+        body = addr.to_bytes(4, "big") + bytes(data)
+        result = int.from_bytes(self._command(K_WRITE_BUFFER, body)[:4], "big")
+        if result != 0:
+            raise SubaruError(f"write at 0x{addr:06X} failed (code 0x{result:08X})")
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Denso upload encryption (the stock boot loader decrypts the uploaded kernel)
+# ---------------------------------------------------------------------------
+# A clean-room reimplementation of the per-32-bit-word transform the Subaru
+# Denso CAN boot loader uses on a downloaded kernel: four rounds with a small
+# key table and a 32-entry nibble substitution (facts from the open FastECU
+# protocol, like the seed/key above). The ECU decrypts on receipt, so NoDiCE
+# must encrypt the kernel with the same transform or the ECU stores garbage.
+
+_CRYPT_XFORM = (
+    0x5, 0x6, 0x7, 0x1, 0x9, 0xC, 0xD, 0x8, 0xA, 0xD, 0x2, 0xB, 0xF, 0x4, 0x0, 0x3,
+    0xB, 0x4, 0x6, 0x0, 0xF, 0x2, 0xD, 0x9, 0x5, 0xC, 0x1, 0xA, 0x3, 0xD, 0xE, 0x8,
+)
+_ENCRYPT_KEYS = (0xC85B, 0x32C0, 0xE282, 0x92A0)
+_DECRYPT_KEYS = (0x92A0, 0xE282, 0x32C0, 0xC85B)
+
+
+def _crypt_word(word, keys):
+    w = word & 0xFFFFFFFF
+    for k in keys:
+        widx = w & 0xFFFF
+        wenc = (w >> 16) & 0xFFFF
+        index = (widx ^ k) & 0xFFFF
+        index = (index + (index << 16)) & 0xFFFFFFFF
+        ek = 0
+        for n in range(4):
+            ek += _CRYPT_XFORM[(index >> (n * 4)) & 0x1F] << (n * 4)
+        ek &= 0xFFFF
+        ek = ((ek >> 3) + (ek << 13)) & 0xFFFF
+        w = (((ek ^ wenc) & 0xFFFF) + ((widx << 16) & 0xFFFF0000)) & 0xFFFFFFFF
+    w = ((w >> 16) + ((w << 16) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    return w
+
+
+def _crypt(buf, keys):
+    buf = bytes(buf)
+    out = bytearray()
+    for i in range(0, len(buf) & ~3, 4):
+        w = int.from_bytes(buf[i:i + 4], "big")
+        out += _crypt_word(w, keys).to_bytes(4, "big")
+    return bytes(out)
+
+
+def encrypt_payload(buf):
+    """Encrypt a kernel payload for upload (what NoDiCE sends)."""
+    return _crypt(buf, _ENCRYPT_KEYS)
+
+
+def decrypt_payload(buf):
+    """Decrypt an uploaded payload (what the ECU does on receipt)."""
+    return _crypt(buf, _DECRYPT_KEYS)
+
+
+# ---------------------------------------------------------------------------
+# Stock boot loader: session, seed/key unlock, and kernel upload
+# ---------------------------------------------------------------------------
+# These are the fixed commands the Subaru Denso CAN ECU answers in its own boot
+# loader, before any kernel is running (UDS-style services over ISO-TP
+# 0x7E0/0x7E8): session 0x10, security access 0x27, RequestDownload 0x34,
+# TransferData 0xB6, RequestTransferExit 0x37, and the 0x31 routine that jumps
+# to the uploaded kernel. Byte sequences are facts from the open FastECU
+# protocol. NEVER TESTED on a real car.
+
+UPLOAD_BLOCK = 128              # the boot loader takes 128-byte TransferData blocks
+
+
+class BootstrapClient:
+    """Drive the stock boot loader to unlock the ECU and upload + start a
+    kernel. `seed_to_key` is the platform's key function (stock/COBB/EcuTek)."""
+
+    def __init__(self, channel, seed_to_key, tx_id=REQ_ID, rx_id=RESP_ID, timeout_ms=2000):
+        self.link = IsoTpLink(channel, tx_id, rx_id, extended=False, padding=0x00,
+                              timeout_ms=timeout_ms)
+        self.seed_to_key = seed_to_key
+        self.timeout_ms = timeout_ms
+
+    def _ask(self, payload, timeout_ms=None):
+        try:
+            self.link.send(bytes(payload), timeout_ms or self.timeout_ms)
+            return self.link.recv(timeout_ms or self.timeout_ms)
+        except IsoTpError as exc:
+            raise SubaruError(f"no answer from the boot loader ({exc})") from exc
+
+    def _expect(self, payload, want, timeout_ms=None):
+        reply = self._ask(payload, timeout_ms)
+        if len(reply) < len(want) or bytes(reply[:len(want)]) != bytes(want):
+            raise SubaruError(
+                f"boot loader refused {bytes(payload).hex()} "
+                f"(said {bytes(reply).hex() or 'nothing'})")
+        return bytes(reply)
+
+    def start_session(self):
+        """Open the programming session; returns which session modes answered."""
+        modes = []
+        for req, resp in ((0x03, 0x03), (0x43, 0x43)):
+            try:
+                self._expect([0x10, req], [0x50, resp])
+                modes.append(req)
+            except SubaruError:
+                pass
+        if not modes:
+            raise SubaruError("the ECU would not enter a programming session (0x10)")
+        return modes
+
+    def unlock(self):
+        """Security-access seed/key handshake (0x27)."""
+        reply = self._expect([0x27, 0x01], [0x67, 0x01])
+        seed = reply[2:6]
+        if len(seed) < 4:
+            raise SubaruError("the ECU's seed was too short")
+        key = self.seed_to_key(seed[:4])
+        self._expect([0x27, 0x02] + list(key), [0x67, 0x02])
+
+    def set_programming_session(self, modes):
+        sub = 0x02 if 0x03 in modes else 0x42
+        self._expect([0x10, sub], [0x50, sub])
+
+    def request_download(self, addr, length):
+        body = [0x34, 0x04, 0x33,
+                (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF,
+                (length >> 16) & 0xFF, (length >> 8) & 0xFF, length & 0xFF]
+        self._expect(body, [0x74, 0x20])
+
+    def transfer_block(self, addr, data):
+        body = [0xB6, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF] + list(data)
+        reply = self._ask(body)
+        if reply and reply[0] == 0x7F:
+            raise SubaruError(f"the boot loader rejected a block at 0x{addr:06X}")
+
+    def transfer_exit(self):
+        self._expect([0x37], [0x77])
+
+    def jump_to_kernel(self):
+        self._expect([0x31, 0x01, 0x02, 0x02, 0x02], [0x71])
+
+
+def build_kernel_payload(image, start_addr, block=UPLOAD_BLOCK):
+    """Pad a kernel image to a whole number of upload blocks, append the
+    boot-loader payload checksum (last 4 bytes), and encrypt it -- the exact
+    bytes the ECU expects to receive."""
+    image = bytes(image)
+    padded = image + b"\x00" * ((-len(image)) % 4)
+    nblocks = (len(padded) + block - 1) // block
+    data_len = nblocks * block
+    padded = padded.ljust(data_len, b"\x00")
+    body = bytearray(padded[:-4])                 # checksum replaces the last word
+    chk = kernel_payload_checksum(body)
+    body += chk.to_bytes(4, "big")
+    return encrypt_payload(body), data_len
+
+
+def upload_kernel(channel, image, seed_to_key, start_addr=KERNEL_START_ADDR,
+                  on_status=None):
+    """Unlock the ECU and upload + start `image` as a RAM kernel. Returns a
+    KernelClient once the kernel answers its ID."""
+    say = on_status or (lambda m: None)
+    boot = BootstrapClient(channel, seed_to_key)
+    say("Opening the programming session...")
+    modes = boot.start_session()
+    say("Unlocking the ECU (seed/key)...")
+    boot.unlock()
+    boot.set_programming_session(modes)
+    payload, data_len = build_kernel_payload(image, start_addr)
+    say(f"Uploading the kernel ({data_len} bytes)...")
+    boot.request_download(start_addr, data_len)
+    for off in range(0, data_len, UPLOAD_BLOCK):
+        boot.transfer_block(start_addr + off, payload[off:off + UPLOAD_BLOCK])
+    boot.transfer_exit()
+    say("Starting the kernel...")
+    boot.jump_to_kernel()
+    client = KernelClient(channel)
+    kid = client.kernel_id()
+    if not kid:
+        raise SubaruError("the kernel did not answer after upload")
+    say(f"Kernel running ({kid}).")
+    return client
 
 
 def kernel_payload_checksum(payload):

@@ -2372,7 +2372,12 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
     if platform is not None and registry.protocol(platform) == "subaru":
         from .platforms import subaru
-        raise subaru.NotBuiltYet(subaru.NO_KERNEL_TEXT)         # before any car traffic
+        data = subaru.read_regions(device, regions, image_size=image_size, pins=pins,
+                                   on_status=on_status, on_progress=on_progress,
+                                   should_stop=should_stop)
+        with open(out_path, "wb") as fh:
+            fh.write(data)
+        return data
     if platform is not None and registry.protocol(platform) != "d2":
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop,
@@ -2797,7 +2802,17 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
     if platform is not None and registry.protocol(platform) == "subaru":
         from .platforms import subaru
-        raise subaru.NotBuiltYet(subaru.NO_KERNEL_TEXT)         # before any car traffic
+        image = load_firmware(firmware_path)                    # checks size before car traffic
+        if len(image) != subaru.FLASH_SIZE:
+            raise ValueError(
+                f"A Subaru image must be the full {subaru.FLASH_SIZE} bytes "
+                f"(1 MB); this file is {len(image)} bytes.")
+        on_state("write")
+        res = subaru.flash_firmware(device, image, backup_path=out_backup_path,
+                                    pins=pins, on_status=on_status,
+                                    on_progress=on_progress, should_stop=should_stop)
+        on_state("done")
+        return res
     # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
     # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
     if reason := flash_incomplete_reason(platform):

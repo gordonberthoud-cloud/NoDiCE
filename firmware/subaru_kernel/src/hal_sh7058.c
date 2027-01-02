@@ -78,13 +78,31 @@ void hal_reset(void)
 
 /* ================================== CAN ================================= */
 /* We inherit the boot loader's HCAN0 setup and only shuttle frames through the
- * mailboxes, filtering RX to the tester id. Two things are BENCH items: which
- * mailbox the Denso loader uses for its 0x7E8 replies (TX_MBOX below), and the
- * bit order of the TX/RX pending bitmaps (MB0 = LSB assumed). Both are just
- * constants -- a read auto-discovers the RX mailbox from RXPR, and a wrong
- * guess fails safe (no comms), it cannot corrupt anything. */
+ * mailboxes. On the Denso SH7058 gasoline ECU with ISO 15765 (MY07+, which
+ * covers the 2013 WRX) the boot loader's diagnostic mailboxes are:
+ *   RX (tester 0x7E0) = mailbox 14,  TX (reply 0x7E8) = mailbox 15.
+ * The pending-bit registers are split MB0..15 in the *0 word and MB16..31 in
+ * the *1 word, with bit N = mailbox N (MB0 = LSB); a bit is cleared/armed by
+ * writing a 1 to it.
+ *
+ * SOURCE (settled each, not guessed): both the mailbox assignment and the bit
+ * order are confirmed by the public FastECU/rimwall Subaru kernel
+ * (miikasyvanen/FastECU-kernels, cmd_parser.c can_rx8bytes/can_tx8bytes, the
+ * `#if defined SH7058 ... #elif defined CAN_TP` branch -- its RXPR0.BIT.MB14 /
+ * RXPR0.WORD=0x4000 and TXPR0.BIT.MB15 / TXACK0.WORD=0x8000 give MB14/MB15 and
+ * bit N = MB N directly). HCAN0 base 0xFFFFD000 and the register layout are
+ * cross-checked against the Ghidra teardown of the stock AE5L600L ROM (see
+ * /mnt/project-files/knowledge/subaru-wrx-2013.md). GPLv3 source read for its
+ * hardware facts only; no code copied.
+ *
+ * RX still auto-discovers the mailbox by scanning RXPR and matching the tester
+ * id, so it lands on 14 on its own and is robust to a different filter config;
+ * TX is pinned to 15 (the loader's TX-configured mailbox) and we set its id +
+ * DLC before sending. A wrong constant would only mean no comms -- it cannot
+ * corrupt anything. */
 
-#define TX_MBOX   0u                      /* BENCH: confirm on a spare ECU */
+#define TX_MBOX   15u                     /* FastECU SH7058 CAN_TP: reply MB */
+#define RX_MBOX   14u                     /* (informational; RX auto-scans)  */
 
 static int rxpr_is_set(unsigned n)
 {
@@ -256,6 +274,7 @@ int hal_flash_init(void)
 }
 
 void hal_flash_unprotect(void) { reflash_enabled = 1; }
+void hal_flash_protect(void)   { reflash_enabled = 0; }
 
 uint32_t hal_flash_erase(uint32_t addr)
 {

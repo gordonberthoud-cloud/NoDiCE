@@ -141,6 +141,26 @@ class RealKernel(unittest.TestCase):
         with self.assertRaises(Exception):
             k.read_area(0x400000, 16)          # above the 1 MB flash, not RAM
 
+    def test_write_path_enable_erase_write_verify(self):
+        import zlib
+        img = bytearray(b"\x00" * 0x100000)    # a 4 KB block starts all-0x00
+        k = KernelClient(self._ecu(bytes(img)))
+        # Writing before erase must be refused (can't set 0->1 bits).
+        k.flash_enable()
+        with self.assertRaises(Exception):
+            k.write_block(0x00000, b"\xAA" * 128)
+        # Erase, then write, then read back.
+        self.assertEqual(k.erase_block(0x00000), 0)
+        self.assertEqual(k.read_area(0x00000, 4), b"\xFF\xFF\xFF\xFF")  # erased
+        payload = bytes((i * 3) & 0xFF for i in range(0x1000))
+        for off in range(0, 0x1000, 0x80):
+            k.write_block(off, payload[off:off + 0x80])
+        got = b"".join(k.read_area(o, 0x400) for o in range(0, 0x1000, 0x400))
+        self.assertEqual(got, payload)
+        self.assertEqual(k.crc32(0x00000, 0x1000),
+                         zlib.crc32(payload) & 0xFFFFFFFF)
+        k.flash_disable()
+
 
 class Checksums(unittest.TestCase):
     @unittest.skipUnless(os.path.exists(STOCK_600), "stock WRX file not present")
@@ -177,11 +197,106 @@ class Gating(unittest.TestCase):
         self.assertNotIn("Subaru", registry.TESTED)
         self.assertFalse(registry.supported("Subaru"))
 
-    def test_read_and_flash_refuse_before_car(self):
-        with self.assertRaises(subaru.NotBuiltYet):
-            operations.dump_regions(None, 0x7E0, [(0, 0x100)], "x.bin", platform="Subaru")
-        with self.assertRaises(subaru.NotBuiltYet):
-            operations.flash_firmware(None, 0x7E0, "x.bin", platform="Subaru")
+    def test_kernel_image_bundled(self):
+        img = subaru.kernel_image()
+        self.assertGreater(len(img), 0)
+        # Fits the boot loader's 128-byte TransferData blocks and the payload.
+        enc, dlen = proto.build_kernel_payload(img, proto.KERNEL_START_ADDR)
+        self.assertEqual(dlen % proto.UPLOAD_BLOCK, 0)
+        self.assertEqual(len(enc), dlen)
+
+
+def _can_conn(ecu):
+    """A conn_factory for read/flash: yields the sim's raw CAN channel."""
+    class _CM:
+        def __enter__(self_):
+            return ecu.tester_channel()
+        def __exit__(self_, *exc):
+            return False
+    return lambda: _CM()
+
+
+class ReadFlashEndToEnd(unittest.TestCase):
+    """Drive the whole read + write path (unlock, upload the kernel, read,
+    erase/write, verify) against the simulated ECU."""
+
+    def _make_image(self, fill=0x00):
+        img = bytearray(fill.to_bytes(1, "big") * subaru.FLASH_SIZE)
+        img[0x2004:0x2004 + 8] = b"AE5L600L"
+        return bytes(img)
+
+    def test_full_upload_then_read(self):
+        base = self._make_image()
+        for i in range(0x40000, 0x40100):
+            base = base[:i] + bytes([i & 0xFF]) + base[i + 1:]
+        with SimEcu(image=base, require_jump=True) as ecu:
+            got = subaru.read_firmware(None, conn_factory=_can_conn(ecu),
+                                       seed_to_key_fn=subaru.seed_to_key)
+        self.assertEqual(got, base)
+        self.assertTrue(ecu.unlocked)            # the upload really unlocked it
+        self.assertTrue(ecu.kernel_running)      # and jumped into the kernel
+        self.assertEqual(proto.decrypt_payload(
+            bytes(ecu.kernel_ram[a] for a in sorted(ecu.kernel_ram)))[:-4],
+            subaru.kernel_image().ljust(
+                len(ecu.kernel_ram) - 4, b"\x00")[:len(ecu.kernel_ram) - 4])
+
+    def test_flash_only_changed_blocks(self):
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x40000:0x40010] = b"\xAA" * 16     # one 128 KB block differs
+        new[0x00010:0x00020] = b"\xBB" * 16     # and the boot block
+        new = bytes(new)
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(bytes(ecu.image), new)
+            self.assertCountEqual(res["written"], [0x40000, 0x00000])
+            # boot block written LAST
+            self.assertEqual(res["written"][-1], 0x00000)
+            self.assertFalse(ecu.flash_enabled)  # re-protected at the end
+
+    def test_flash_noop_when_identical(self):
+        img = self._make_image()
+        with SimEcu(image=bytearray(img), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, img, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+        self.assertEqual(res["written"], [])
+
+    def test_backup_before_flash(self):
+        old = self._make_image()
+        new = bytearray(old); new[0x40000] = 0x99; new = bytes(new)
+        bpath = os.path.join(os.path.dirname(__file__), "_subaru_backup.bin")
+        try:
+            with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+                subaru.flash_firmware(None, new, backup_path=bpath,
+                                      conn_factory=_can_conn(ecu),
+                                      seed_to_key_fn=subaru.seed_to_key)
+            with open(bpath, "rb") as fh:
+                self.assertEqual(fh.read(), old)    # backup is the ORIGINAL
+        finally:
+            if os.path.exists(bpath):
+                os.remove(bpath)
+
+    def test_resume_after_interruption(self):
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x20000] = 0x11; new[0x40000] = 0x22; new[0x60000] = 0x33
+        new = bytes(new)
+        stop_flag = {"n": 0}
+        def stop():
+            stop_flag["n"] += 1
+            return stop_flag["n"] > 2           # stop partway through
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                      should_stop=stop,
+                                      seed_to_key_fn=subaru.seed_to_key)
+            self.assertNotEqual(bytes(ecu.image), new)   # not finished
+            # Re-run: kernel still up, resumes from the remaining blocks.
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(bytes(ecu.image), new)
+            self.assertTrue(res["written"])
 
 
 class _Conn:
