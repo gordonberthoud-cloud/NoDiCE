@@ -244,16 +244,53 @@ class ReadFlashEndToEnd(unittest.TestCase):
         old = self._make_image()
         new = bytearray(old)
         new[0x40000:0x40010] = b"\xAA" * 16     # one 128 KB block differs
-        new[0x00010:0x00020] = b"\xBB" * 16     # and the boot block
+        new[0x08000:0x08010] = b"\xBB" * 16     # and a non-boot 4 KB block
         new = bytes(new)
         with SimEcu(image=bytearray(old), require_jump=True) as ecu:
             res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
                                         seed_to_key_fn=subaru.seed_to_key)
             self.assertEqual(bytes(ecu.image), new)
-            self.assertCountEqual(res["written"], [0x40000, 0x00000])
-            # boot block written LAST
-            self.assertEqual(res["written"][-1], 0x00000)
+            self.assertCountEqual(res["written"], [0x40000, 0x08000])
             self.assertFalse(ecu.flash_enabled)  # re-protected at the end
+
+    def test_boot_area_skipped_by_default(self):
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x00010:0x00020] = b"\xBB" * 16     # boot block 0x0000 differs
+        new[0x40000:0x40010] = b"\xAA" * 16     # and a normal block
+        new = bytes(new)
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            # normal block written; boot block left as it was, and reported
+            self.assertEqual(res["written"], [0x40000])
+            self.assertEqual(res["skipped_boot"], [0x00000])
+            self.assertEqual(bytes(ecu.image[0x00000:0x01000]), old[0x00000:0x01000])
+            self.assertEqual(bytes(ecu.image[0x40000:0x41000]), new[0x40000:0x41000])
+
+    def test_boot_area_written_when_opted_in(self):
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x00010:0x00020] = b"\xBB" * 16
+        new[0x40000:0x40010] = b"\xAA" * 16
+        new = bytes(new)
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, new, write_boot=True,
+                                        conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(bytes(ecu.image), new)           # fully matches now
+            self.assertCountEqual(res["written"], [0x00000, 0x40000])
+            self.assertEqual(res["written"][-1], 0x00000)     # boot block LAST
+
+    def test_only_boot_differs_is_a_noop_by_default(self):
+        old = self._make_image()
+        new = bytearray(old); new[0x00010] = 0x77; new = bytes(new)
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(res["written"], [])
+            self.assertEqual(res["skipped_boot"], [0x00000])
+            self.assertEqual(bytes(ecu.image), old)           # nothing written
 
     def test_flash_noop_when_identical(self):
         img = self._make_image()
@@ -292,11 +329,50 @@ class ReadFlashEndToEnd(unittest.TestCase):
                                       should_stop=stop,
                                       seed_to_key_fn=subaru.seed_to_key)
             self.assertNotEqual(bytes(ecu.image), new)   # not finished
-            # Re-run: kernel still up, resumes from the remaining blocks.
+            # Re-run: kernel still up (a dropped cable), resumes from the rest.
             res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
                                         seed_to_key_fn=subaru.seed_to_key)
             self.assertEqual(bytes(ecu.image), new)
             self.assertTrue(res["written"])
+
+    def test_recovers_after_power_loss(self):
+        """Power lost mid-write wipes the kernel from RAM (unlike a dropped
+        cable). Recovery: on the next attempt NoDiCE re-unlocks and re-uploads
+        the kernel, re-diffs by CRC, and finishes -- the flash itself erases
+        only what is still different. The flashed flash survives a power cut
+        (it is non-volatile), so the partly-written ECU is recoverable as long
+        as the boot area is intact (it is, being protected by default)."""
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x20000] = 0x11; new[0x40000] = 0x22; new[0x60000] = 0x33
+        new = bytes(new)
+        stop_flag = {"n": 0}
+        def stop():
+            stop_flag["n"] += 1
+            return stop_flag["n"] > 2
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                      should_stop=stop,
+                                      seed_to_key_fn=subaru.seed_to_key)
+            # Simulate the ECU losing power: the RAM kernel is gone, the ECU is
+            # back in its stock boot loader (locked, nothing uploaded). The
+            # flash contents written so far survive.
+            flash_after_cut = bytes(ecu.image)
+            ecu.kernel_running = False
+            ecu.unlocked = False
+            ecu.prog_session = False
+            ecu.kernel_ram = {}
+            ecu.uploaded_payload = None
+            # Re-run the same flash. It must notice there is no kernel, upload a
+            # fresh one (unlock again), and finish from the flash's real state.
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertTrue(ecu.kernel_running)   # a fresh kernel was uploaded
+            self.assertTrue(ecu.unlocked)         # after re-unlocking
+            self.assertEqual(bytes(ecu.image), new)
+            self.assertTrue(res["written"])
+            self.assertNotEqual(flash_after_cut, new)  # the cut really was partway
 
 
 class _Conn:

@@ -1359,8 +1359,16 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             w.pack_forget()
         if self._fast_loader():
             self._fast_note.pack(anchor="w", padx=4, before=self._flasher_cols)
+            self._boot_box.configure(text="Allow boot area writes (0x0-0x1FFFF, 0x90000-0x9FFFF)")
             self._boot_box.pack(anchor="w", padx=14, pady=(4, 0), before=self._flash_info)
             self._compare_btn.pack(side="left", padx=(10, 0))
+        elif platforms.protocol(self.selected_platform()) == "subaru":
+            # The Subaru kernel CAN erase the boot area, so it needs the same
+            # opt-in: off by default, the boot loader (first 8 KB) is left alone.
+            self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
+            self._boot_box.configure(text="Allow boot area writes (0x0-0x1FFF, the stock boot loader)")
+            self._boot_box.pack(anchor="w", padx=14, pady=(4, 0), before=self._flash_info)
+            self.allow_boot_var.set(False)
         else:
             self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
             self.allow_boot_var.set(False)
@@ -2389,7 +2397,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                                 platform=self.selected_platform(),
                                                 security=self._security_inputs(),
                                                 on_address=self._cb_address(),
-                                                loader_variant=self._p3_loader_variant())
+                                                loader_variant=self._p3_loader_variant(),
+                                                allow_boot=bool(self.allow_boot_var.get()))
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:

@@ -2685,6 +2685,9 @@ def boot_area_in(platform, ecu_addr, regions):
     """The first part of these [start, end) regions that is, or may be, the ECU's boot area, or None."""
     if platform == registry.DEFAULT and ecu_addr == 0x7A:
         areas = [(0, 0x20000), (0x90000, 0xA0000)]
+    elif platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        areas = [subaru.BOOT_AREA]           # the SH7058 two-stage boot loader (first 8 KB)
     else:
         areas = [(0, BOOT_GUESS)] + [(a, a + BOOT_GUESS_TRICORE) for a in (0x80000000, 0xA0000000)]
     for lo, hi in regions:
@@ -2766,7 +2769,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
                    pause_point=None, platform=None, security=None, on_address=None,
-                   loader_variant=None):
+                   loader_variant=None, allow_boot=False):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
 
     `on_address(addr)` is told the flash address being written as it goes
@@ -2809,6 +2812,7 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                 f"(1 MB); this file is {len(image)} bytes.")
         on_state("write")
         res = subaru.flash_firmware(device, image, backup_path=out_backup_path,
+                                    write_boot=allow_boot,
                                     pins=pins, on_status=on_status,
                                     on_progress=on_progress, should_stop=should_stop)
         on_state("done")

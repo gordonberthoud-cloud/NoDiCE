@@ -49,6 +49,16 @@ FBLOCKS = (0x00000, 0x01000, 0x02000, 0x03000, 0x04000, 0x05000, 0x06000,
            0x07000, 0x08000, 0x20000, 0x40000, 0x60000, 0x80000, 0xA0000,
            0xC0000, 0xE0000, 0x100000)
 
+# The ECU's own boot area: the reset vector + the two-stage stock boot loader
+# live in the first 8 KB (stage 1 0x0000-0x0FFF, stage 2 0x1000-0x1FFF). These
+# are the two erase blocks whose loss would leave the ECU unable to talk over
+# OBD at all (it needs a bench/BDM recovery). NoDiCE NEVER erases or writes
+# them unless the user opts in (write_boot=True), and even then writes the
+# 0x0000 block last. A normal tune file matches the ECU here, so they are
+# skipped as unchanged anyway; this guard matters only if a file differs there.
+BOOT_BLOCKS = (0x00000, 0x01000)
+BOOT_AREA = (0x00000, 0x02000)
+
 READ_PAGE = 0x400            # bytes per kernel read
 WRITE_CHUNK = 0x400          # bytes per kernel write (multiple of 128)
 
@@ -437,8 +447,8 @@ def changed_blocks(kernel, new_image):
     return changed
 
 
-def flash_firmware(device, new_image, backup_path=None, pins=None, on_status=None,
-                   on_progress=None, should_stop=None, conn_factory=None,
+def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=None,
+                   on_status=None, on_progress=None, should_stop=None, conn_factory=None,
                    seed_to_key_fn=None):
     """Flash `new_image` (a full 1 MB image) through the kernel: only the erase
     blocks that differ are erased and rewritten, each verified by CRC-32 after.
@@ -448,11 +458,18 @@ def flash_firmware(device, new_image, backup_path=None, pins=None, on_status=Non
     ECU, so the backup is the only undo). This is offered by the UI, never
     forced.
 
-    The boot block (0x0000) is done last, so an interruption is least likely to
-    leave the ECU unable to restart. If flashing is interrupted, the kernel
-    stays running in RAM: calling this again re-checks every block by CRC and
-    continues with whatever still differs (a safe resume). Raises SubaruError
-    with the blocks already written if it cannot finish.
+    By default the ECU's boot area (BOOT_BLOCKS) is NOT touched, even if the
+    file differs there: losing power while the boot loader is being rewritten
+    would leave the ECU unrecoverable over OBD. Set write_boot=True to include
+    it (the opt-in, like the ME9 boot checkbox); the 0x0000 block is then
+    written last. Any differing boot block that is skipped is reported under
+    "skipped_boot".
+
+    Of the non-boot blocks, the boot-adjacent order still puts 0x0000 last. If
+    flashing is interrupted, the kernel stays running in RAM: calling this
+    again re-checks every block by CRC and continues with whatever still
+    differs (a safe resume). Raises SubaruError with the blocks already written
+    if it cannot finish.
     """
     import zlib
     from ..protocols.subaru import SubaruError
@@ -479,11 +496,24 @@ def flash_firmware(device, new_image, backup_path=None, pins=None, on_status=Non
                 fh.write(out)
             say(f"Backup saved ({len(out)} bytes). Now flashing.")
         todo = changed_blocks(kernel, new_image)
-        # Boot block (0x0000) last.
+        # Protect the boot area unless the user opted in. A differing boot block
+        # that we refuse to write is reported, so the UI can warn that the
+        # flashed ROM won't fully match the file there.
+        skipped_boot = [b for b in todo if b in BOOT_BLOCKS]
+        if not write_boot:
+            todo = [b for b in todo if b not in BOOT_BLOCKS]
+            if skipped_boot:
+                say(f"Boot area differs ({', '.join('0x%06X' % b for b in skipped_boot)}) "
+                    f"but is left untouched (turn on 'write boot area' to include it).")
+        # Boot block (0x0000) last, whether or not it is in this flash.
         todo.sort(key=lambda a: (a == 0x0000, a))
         if not todo:
-            say("The ECU already matches the file; nothing to flash.")
-            return {"written": [], "skipped": "all"}
+            msg = "The ECU already matches the file; nothing to flash."
+            if skipped_boot and not write_boot:
+                msg = ("Only the boot area differs, and that is left untouched by default. "
+                       "Nothing was written.")
+            say(msg)
+            return {"written": [], "skipped_boot": skipped_boot, "skipped": "all"}
         say(f"{len(todo)} of {len(FBLOCKS) - 1} blocks differ; flashing those.")
         written_bytes = [0]
         total_bytes = sum(FBLOCKS[FBLOCKS.index(s) + 1] - s for s in todo)
@@ -520,8 +550,12 @@ def flash_firmware(device, new_image, backup_path=None, pins=None, on_status=Non
                 kernel.flash_disable()
             except Exception:  # noqa: BLE001
                 pass
-        say("Flash finished and verified.")
-        return {"written": done, "skipped": []}
+        if skipped_boot and not write_boot:
+            say(f"Done. The boot area ({', '.join('0x%06X' % b for b in skipped_boot)}) was left "
+                f"as it is; the rest is written and verified.")
+        else:
+            say("Flash finished and verified.")
+        return {"written": done, "skipped_boot": skipped_boot, "skipped": []}
 
 
 class _CanConnection:
