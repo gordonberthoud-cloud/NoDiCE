@@ -427,12 +427,15 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             add += [None, ("Haldex (AWD) channels, listen only", self._haldex_add)]
         if platforms.has_cap(plat, "tcu"):
             add += [("Transmission (TCU) channels, automatics", self._tcu_add)]
+        if platforms.protocol(plat) == "subaru":
+            add += [None, ("Subaru standard channels (SSM)", self._subaru_add_standard),
+                    ("Subaru extended channels (need a tuned ROM)", self._subaru_add_extended)]
         if hasattr(self, "_add_btn"):
             self._add_btn.menu_entries = add
         # Security-access inputs only for the non-D2 platforms that need them.
         sec_row = getattr(self, "_sec_row", None)
         if sec_row is not None:
-            if platforms.protocol(plat) not in ("d2", "ford"):
+            if platforms.protocol(plat) not in ("d2", "ford", "subaru"):
                 sec_row.pack(fill="x", pady=(0, 4), after=self._sec_row_anchor)
             else:
                 sec_row.pack_forget()
@@ -1226,8 +1229,32 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                         command=self._on_flash)
         self._flash_btn.pack(side="left")
         self._compare_btn = second_button(brow, "Compare ECU to file", self._on_compare, width=160)
+
+        # EEPROM / clone (Subaru only): the immobiliser/VIN/adaptation live in a
+        # separate external EEPROM, so a true clone onto a spare ECU copies it
+        # too. Shown only for the Subaru platform (see _on_loader).
+        self._eeprom_frame = ctk.CTkFrame(fl, fg_color="transparent")
+        ctk.CTkLabel(self._eeprom_frame, text="EEPROM (immobiliser / VIN) — for cloning onto a spare ECU",
+                     anchor="w", justify="left").pack(anchor="w", padx=14, pady=(2, 0))
+        erow = row(self._eeprom_frame, "EEPROM file")
+        self.eeprom_file = file_entry(erow, True, [("Binary", "*.bin")])
+        ebrow = ctk.CTkFrame(self._eeprom_frame, fg_color="transparent")
+        ebrow.pack(anchor="w", padx=14, pady=(6, 10))
+        self._eeprom_read_btn = second_button(ebrow, "Read EEPROM", self._on_read_eeprom, width=130)
+        self._eeprom_read_btn.pack(side="left")
+        self._eeprom_write_btn = ctk.CTkButton(ebrow, text="Write EEPROM (writes)", width=170,
+                                               fg_color=theme.RED, hover_color=theme.RED_HOVER,
+                                               command=self._on_write_eeprom)
+        self._eeprom_write_btn.pack(side="left", padx=(10, 0))
+        self._clone_btn = ctk.CTkButton(ebrow, text="Clone to spare (writes)", width=180,
+                                        fg_color=theme.RED, hover_color=theme.RED_HOVER,
+                                        command=self._on_clone)
+        self._clone_btn.pack(side="left", padx=(10, 0))
+
         for widget, need in ((self._read_btn, "read"), (self._flash_btn, "flash"), (self._compare_btn, "read"),
-                             (self._boot_box, "boot")):
+                             (self._boot_box, "boot"),
+                             (self._eeprom_read_btn, "read"), (self._eeprom_write_btn, "flash"),
+                             (self._clone_btn, "flash")):
             self._gate(widget, need)
 
         # Tools row + Advanced
@@ -1352,12 +1379,22 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
 
     def _on_loader(self):
         """Show the choices that fit the loader, the same ones Wired and Wireless."""
-        for w in (self._fast_note, self._flash_start_row, self._boot_box, self._wl_note, self._compare_btn):
+        for w in (self._fast_note, self._flash_start_row, self._boot_box, self._wl_note,
+                  self._compare_btn, self._eeprom_frame):
             w.pack_forget()
         if self._fast_loader():
             self._fast_note.pack(anchor="w", padx=4, before=self._flasher_cols)
+            self._boot_box.configure(text="Allow boot area writes (0x0-0x1FFFF, 0x90000-0x9FFFF)")
             self._boot_box.pack(anchor="w", padx=14, pady=(4, 0), before=self._flash_info)
             self._compare_btn.pack(side="left", padx=(10, 0))
+        elif platforms.protocol(self.selected_platform()) == "subaru":
+            # The Subaru kernel CAN erase the boot area, so it needs the same
+            # opt-in: off by default, the boot loader (first 8 KB) is left alone.
+            self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
+            self._boot_box.configure(text="Allow boot area writes (0x0-0x1FFF, the stock boot loader)")
+            self._boot_box.pack(anchor="w", padx=14, pady=(4, 0), before=self._flash_info)
+            self.allow_boot_var.set(False)
+            self._eeprom_frame.pack(fill="x", pady=(8, 0))
         else:
             self._flash_start_row.pack(fill="x", padx=14, pady=3, before=self._flash_info)
             self.allow_boot_var.set(False)
@@ -2049,8 +2086,11 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
 
     def _on_wait_for_power_up(self):
         """For an ECU whose software crashes, so that Flash gets no answer."""
+        if platforms.protocol(self.selected_platform()) == "subaru" and not self.tcu_picked():
+            self._on_subaru_recover(); return
         if self.selected_platform() != platforms.DEFAULT or self.tcu_picked():
-            self._status("Wait for power-up works on the P1 Bosch ME9.0 engine ECU only."); return
+            self._status("Wait for power-up works on the P1 Bosch ME9.0 engine "
+                         "ECU and the Subaru WRX only."); return
         if self.wireless_on and self.selected_elm() is None and not self.wican_does_it():
             self._status("Not started: set CAN pins and speed on the Connection page back to the P1's first."); return
         if not messagebox.askokcancel(
@@ -2074,6 +2114,141 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.wait_for_power_up(d, ecu, p, self._cb_status(), self.stop_flag.is_set)
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_subaru_recover(self):
+        """WRX recovery: catch the ECU at power-up (stage-1 handshake), then
+        flash the chosen file. Use when a flash was interrupted and the ECU no
+        longer answers."""
+        if not self._adapter_allows("flash"):
+            return
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        fw = self.flash_fw.get().strip()
+        if not fw:
+            self._status("Choose the firmware file to flash (Flasher page) first."); return
+        allow_boot = bool(self.allow_boot_var.get())
+        if not messagebox.askokcancel(
+                "Recover the WRX ECU", parent=self,
+                message="Use this if a flash was interrupted and the ECU no longer answers. "
+                        "The ECU can be left jumping into a half-written program and hanging; "
+                        "the only way back is to catch it in the brief moment it powers up.\n\n"
+                        f"It will then flash the chosen file:\n{os.path.basename(fw)}\n\n"
+                        "1. Switch the ECU's power off (key off for a minute, or pull its fuse, "
+                        "or the bench supply off). Leave the adapter powered.\n"
+                        "2. Press OK.\n"
+                        "3. Switch the ECU's power on.\n\n"
+                        "If it isn't caught, switch the power off and on again while NoDiCE keeps "
+                        "trying. The dash stays dark until the flash has finished.\n\n"
+                        "This hasn't been tried on a real car yet. Proceed?"):
+            return
+        def work():
+            inc = self._cb_progress(0x100000)        # WRX flash is 1 MB
+            operations.last_traffic_log = None
+            try:
+                operations.flash_firmware(
+                    d, ecu, fw, None, pins=p, on_status=self._cb_status(),
+                    on_state=self._cb_state(), on_progress=inc,
+                    should_stop=self._should_stop_or_pause,
+                    platform=self.selected_platform(),
+                    allow_boot=allow_boot, recover=True)
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_read_eeprom(self):
+        """Read the external EEPROM (immobiliser/VIN/adaptation) and save it."""
+        if platforms.protocol(self.selected_platform()) != "subaru":
+            self._status("EEPROM read is for the Subaru platform only."); return
+        if not self._adapter_allows("read"):
+            return
+        out = self.eeprom_file.get().strip()
+        if not out:
+            self._status("Choose where to save the EEPROM (the 'EEPROM file' box) first."); return
+        d, p = self.selected_device(), self.selected_pins()
+        plat = self.selected_platform()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.read_eeprom(d, plat, None, out, pins=p,
+                                       on_status=self._cb_status(),
+                                       should_stop=self.stop_flag.is_set)
+                self._cb_status()(f"EEPROM saved to {os.path.basename(out)}.")
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_write_eeprom(self):
+        """Write an EEPROM image back to the connected ECU (writes)."""
+        if platforms.protocol(self.selected_platform()) != "subaru":
+            self._status("EEPROM write is for the Subaru platform only."); return
+        if not self._adapter_allows("flash"):
+            return
+        src = self.eeprom_file.get().strip()
+        if not src:
+            self._status("Choose the EEPROM file to write (the 'EEPROM file' box) first."); return
+        backup = filedialog.asksaveasfilename(
+            parent=self, title="Save this ECU's current EEPROM first (recommended)",
+            defaultextension=".bin", filetypes=[("Binary", "*.bin")])
+        if not messagebox.askokcancel(
+                "Write EEPROM", parent=self, icon="warning",
+                message=("This writes the EEPROM file to the connected ECU's external EEPROM "
+                         "(immobiliser / VIN / adaptation). Every byte is read back and checked.\n\n"
+                         f"File:\n{os.path.basename(src)}\n\n"
+                         + (f"The ECU's current EEPROM will be saved first to:\n{os.path.basename(backup)}\n\n"
+                            if backup else "No backup of the ECU's current EEPROM will be saved.\n\n")
+                         + "Use a spare/donor ECU. This hasn't been tried on a real car yet. Proceed?")):
+            return
+        d, p = self.selected_device(), self.selected_pins()
+        plat = self.selected_platform()
+        def work():
+            operations.last_traffic_log = None
+            try:
+                operations.write_eeprom(d, plat, None, src, out_backup_path=backup or None,
+                                        pins=p, on_status=self._cb_status())
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_clone(self):
+        """Clone a good ECU onto the connected spare: flash + EEPROM (writes)."""
+        if platforms.protocol(self.selected_platform()) != "subaru":
+            self._status("Cloning is for the Subaru platform only."); return
+        if not self._adapter_allows("flash"):
+            return
+        fw = self.flash_fw.get().strip()
+        eep = self.eeprom_file.get().strip()
+        if not fw or not eep:
+            self._status("Pick the flash file (Flash box) and the EEPROM file, both read "
+                         "from the good ECU, first."); return
+        allow_boot = bool(self.allow_boot_var.get())
+        eep_backup = filedialog.asksaveasfilename(
+            parent=self, title="Save the spare's current EEPROM first (recommended)",
+            defaultextension=".bin", filetypes=[("Binary", "*.bin")])
+        if not messagebox.askokcancel(
+                "Clone onto the spare ECU", parent=self, icon="warning",
+                message=("This writes BOTH the flash and the EEPROM, read from the good ECU, onto "
+                         "the connected spare, so the spare becomes a clone.\n\n"
+                         f"Flash:  {os.path.basename(fw)}\n"
+                         f"EEPROM: {os.path.basename(eep)}\n\n"
+                         + (f"The spare's current EEPROM is saved first to:\n{os.path.basename(eep_backup)}\n\n"
+                            if eep_backup else "No backup of the spare's current EEPROM will be saved.\n\n")
+                         + "The spare's boot area is left untouched unless 'Allow boot area writes' is on.\n\n"
+                         "This hasn't been tried on a real car yet. Proceed?")):
+            return
+        d, p = self.selected_device(), self.selected_pins()
+        plat = self.selected_platform()
+        def work():
+            inc = self._cb_progress(0x100000)        # WRX flash is 1 MB
+            operations.last_traffic_log = None
+            try:
+                operations.clone_ecu(d, plat, None, fw, eep,
+                                     eeprom_backup_path=eep_backup or None,
+                                     pins=p, on_state=self._cb_state(),
+                                     on_status=self._cb_status(), on_progress=inc,
+                                     should_stop=self._should_stop_or_pause,
+                                     allow_boot=allow_boot)
             finally:
                 self._note_traffic_log()
         self._run(work)
@@ -2386,7 +2561,8 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
                                                 platform=self.selected_platform(),
                                                 security=self._security_inputs(),
                                                 on_address=self._cb_address(),
-                                                loader_variant=self._p3_loader_variant())
+                                                loader_variant=self._p3_loader_variant(),
+                                                allow_boot=bool(self.allow_boot_var.get()))
                 self._post("log", ("flasher", f"  Flash finished: wrote 0x{res.get('bytes', 0):X} bytes"
                                               + (f", backup in {res['backup']}" if res.get("backup") else "")))
             finally:
@@ -2675,6 +2851,32 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
         self.params.extend(new)
         self._refill_tree()
         self._status(f"Added {len(new)} standard OBD-II parameter(s).")
+
+    def _subaru_add_standard(self):
+        """Subaru: add the standard SSM logger channels (work on any software)."""
+        if self._params_locked():
+            return
+        from ..platforms import subaru
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in subaru.standard_parameters() if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} standard Subaru SSM channel(s). Never tested on a car yet.")
+
+    def _subaru_add_extended(self):
+        """Subaru: add extended RAM channels (need the read-addresses patch a
+        tuned ROM carries). Added switched off."""
+        if self._params_locked():
+            return
+        from ..platforms import subaru
+        have = {(p.addr, p.size) for p in self.params}
+        new = [p for p in subaru.extended_parameters() if (p.addr, p.size) not in have]
+        self.params.extend(new)
+        self._refill_tree()
+        self._status(f"Added {len(new)} extended Subaru channel(s), switched off. When logging starts NoDiCE "
+                     "turns them on only if the ROM carries the read-addresses patch (most Tactrix/COBB/"
+                     "RomRaider tunes do) AND its code matches the traced AE5L600L labels; otherwise it leaves "
+                     "them off and says why.")
 
     def _haldex_add(self):
         """P1: add the passive Haldex (AWD) channels (listen-only)."""

@@ -902,6 +902,9 @@ def read_identity(device, pins=p1.PINS_DEFAULT, on_status=None, platform=None, b
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         return ford_s197.read_identity(device, pins, on_status)
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        return subaru.read_identity(device, pins, on_status)
     if platform is not None and registry.protocol(platform) != "d2":
         with ClientConnection(device, platform, pins=pins) as conn:
             return _client_identity(conn, on_status)
@@ -1725,6 +1728,44 @@ class FordLoggerSession(LoggerSession):
         return values
 
 
+class SubaruLoggerSession(LoggerSession):
+    """Subaru (Denso SH7058, CAN) logging over SSM: ask the stock ECU for each
+    channel's bytes with the SSM "read addresses" command (0xA8), one request
+    per poll for the whole enabled set, and split the reply per channel (see
+    nodice/platforms/subaru.py). Same poll loop, CSV and UI as the Volvo
+    logger. Needs NO kernel -- SSM runs in the stock ECU. Read-only.
+    NEVER TESTED on a car.
+    """
+
+    POLL_PERIOD_S = 0.0          # one request per poll: go round as fast as it answers
+
+    def __init__(self, device, parameters, pins=None, on_status=None, conn_factory=None):
+        super().__init__(device, parameters, pins=pins)
+        self._conn_factory = conn_factory
+        self._say = on_status or (lambda m: None)
+
+    def _open(self):
+        from .platforms import subaru
+        return subaru.LogConnection(self.device, self.pins, conn_factory=self._conn_factory)
+
+    def _register(self, can):
+        # SSM is stateless, but extended RAM channels only read on a ROM with the
+        # read-addresses patch: check once here and turn off the ones it can't do.
+        from .platforms import subaru
+        try:
+            subaru.enable_supported_extended(self.parameters, can.ssm, self._say)
+        except Exception:  # noqa: BLE001 - never let the check stop logging
+            pass
+
+    def _poll(self, can):
+        from .platforms import subaru
+        items = subaru.log_items(self.parameters)
+        if not items:
+            return []
+        data = can.ssm.read_addresses(items)
+        return subaru.split_reply(self.parameters, data)
+
+
 class _Edc17LogLink:
     """What LoggerSession.run needs from a connection: `.can` with
     clear_rx()/clear_tx(). Holds the KWP client that the poll reads through."""
@@ -2074,6 +2115,8 @@ def logger_session(device, parameters, pins, platform=None, on_status=None, secu
         return HaldexLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if _all_of_kind(parameters, "tcu"):
         return TcuLoggerSession(device, parameters, pins=pins, on_status=on_status)
+    if platform is not None and registry.protocol(platform) == "subaru":
+        return SubaruLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "ford":
         return FordLoggerSession(device, parameters, pins=pins, on_status=on_status)
     if platform is not None and registry.protocol(platform) == "tp20":
@@ -2235,7 +2278,10 @@ def default_uds_loader(platform, ecu_addr=None, variant=None):
 
 
 def checksum_rules(platform=None, ecu_addr=p1.ECM_ADDRESS):
-    """The module that knows this ECU's checksums (both have the same functions)."""
+    """The module that knows this ECU's checksums (all have the same functions)."""
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from . import checksums_subaru
+        return checksums_subaru.rules
     return checksums_me7 if me7.is_me7(platform, ecu_addr) else checksums
 
 
@@ -2332,6 +2378,14 @@ def dump_regions(device, ecu_addr, regions, out_path, image_size=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        data = subaru.read_regions(device, regions, image_size=image_size, pins=pins,
+                                   on_status=on_status, on_progress=on_progress,
+                                   should_stop=should_stop)
+        with open(out_path, "wb") as fh:
+            fh.write(data)
+        return data
     if platform is not None and registry.protocol(platform) != "d2":
         return _client_read_regions(device, platform, ecu_addr, regions, out_path,
                                     image_size, pins, on_status, on_progress, should_stop,
@@ -2639,6 +2693,9 @@ def boot_area_in(platform, ecu_addr, regions):
     """The first part of these [start, end) regions that is, or may be, the ECU's boot area, or None."""
     if platform == registry.DEFAULT and ecu_addr == 0x7A:
         areas = [(0, 0x20000), (0x90000, 0xA0000)]
+    elif platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        areas = [subaru.BOOT_AREA]           # the SH7058 two-stage boot loader (first 8 KB)
     else:
         areas = [(0, BOOT_GUESS)] + [(a, a + BOOT_GUESS_TRICORE) for a in (0x80000000, 0xA0000000)]
     for lo, hi in regions:
@@ -2671,9 +2728,16 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
             "me9": me9, "me7": me7.is_loader(sbl), "checksum": None, "start": start,
             # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.
             "expect_refusal": me9 and start is not None and start not in p1.ME9_ERASE_TARGETS}
-    if (me9 or plan["me7"]) and load_firmware(firmware_path, base_address=base_address).source == "bin":
+    is_subaru = platform is not None and registry.protocol(platform) == "subaru"
+    if (me9 or plan["me7"] or is_subaru) and \
+            load_firmware(firmware_path, base_address=base_address).source == "bin":
         with open(firmware_path, "rb") as fh:
-            plan["checksum"] = (checksums if me9 else checksums_me7).check(fh.read())
+            data = fh.read()
+        if is_subaru:
+            from . import checksums_subaru
+            plan["checksum"] = checksums_subaru.rules.check(data)
+        else:
+            plan["checksum"] = (checksums if me9 else checksums_me7).check(data)
     return plan
 
 
@@ -2716,12 +2780,72 @@ def flash_incomplete_reason(platform):
     return None
 
 
+def read_eeprom(device, platform, cal_id, out_path, pins=p1.PINS_DEFAULT,
+                on_status=None, should_stop=None):
+    """Read the external EEPROM (immobiliser/VIN/adaptation) and save it.
+    Subaru only; refused for a CAL whose EEPROM wiring isn't traced. Read-only.
+    """
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("EEPROM read is only available on the Subaru platform.")
+    from .platforms import subaru
+    data = subaru.read_eeprom(device, cal_id, pins=pins, on_status=on_status)
+    with open(out_path, "wb") as fh:
+        fh.write(data)
+    return data
+
+
+def write_eeprom(device, platform, cal_id, eeprom_path, out_backup_path=None,
+                 pins=p1.PINS_DEFAULT, on_status=None):
+    """Write an EEPROM image to the ECU's external EEPROM. WRITES -- the UI
+    confirms first. Subaru only; refused for an untraced CAL. The kernel reads
+    every byte back and this re-reads the whole chip to confirm. With
+    `out_backup_path`, the ECU's current EEPROM is saved there first."""
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("EEPROM write is only available on the Subaru platform.")
+    from .platforms import subaru
+    data = load_firmware(eeprom_path)
+    return subaru.write_eeprom(device, cal_id, data, pins=pins, on_status=on_status,
+                               backup_path=out_backup_path)
+
+
+def clone_ecu(device, platform, cal_id, firmware_path, eeprom_path,
+              eeprom_backup_path=None, flash_backup_path=None,
+              pins=p1.PINS_DEFAULT, on_state=None, on_status=None,
+              on_progress=None, should_stop=None, allow_boot=False):
+    """Write a clone (flash + EEPROM, read from a good ECU) onto the connected
+    spare ECU. WRITES -- the UI confirms first. Subaru only; refused for an
+    untraced CAL. Writes the EEPROM first (saving the spare's own EEPROM), then
+    the flash; both are read back and verified."""
+    if platform is None or registry.protocol(platform) != "subaru":
+        raise ValueError("Cloning is only available on the Subaru platform.")
+    from .platforms import subaru
+    on_state = on_state or (lambda s: None)
+    image = load_firmware(firmware_path)
+    if len(image) != subaru.FLASH_SIZE:
+        raise ValueError(
+            f"A Subaru image must be the full {subaru.FLASH_SIZE} bytes (1 MB); "
+            f"this file is {len(image)} bytes.")
+    eeprom = load_firmware(eeprom_path)
+    on_state("write")
+    res = subaru.write_clone(device, cal_id, image, eeprom, pins=pins,
+                             on_status=on_status, on_progress=on_progress,
+                             should_stop=should_stop,
+                             eeprom_backup_path=eeprom_backup_path,
+                             flash_backup_path=flash_backup_path,
+                             write_boot=allow_boot)
+    on_state("done")
+    return res
+
+
 def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
                    pause_point=None, platform=None, security=None, on_address=None,
-                   loader_variant=None):
+                   loader_variant=None, allow_boot=False, recover=False):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
+
+    `recover=True` (Subaru only) runs the "Wait for power-up" recovery first:
+    it catches an ECU that an interrupted flash left hung, then flashes.
 
     `on_address(addr)` is told the flash address being written as it goes
     (for the loading bar).
@@ -2754,6 +2878,21 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
     if platform is not None and registry.protocol(platform) == "ford":
         from .platforms import ford_s197
         raise ford_s197.NotBuiltYet(ford_s197.NOT_BUILT_TEXT)   # before any car traffic
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from .platforms import subaru
+        image = load_firmware(firmware_path)                    # checks size before car traffic
+        if len(image) != subaru.FLASH_SIZE:
+            raise ValueError(
+                f"A Subaru image must be the full {subaru.FLASH_SIZE} bytes "
+                f"(1 MB); this file is {len(image)} bytes.")
+        on_state("write")
+        flash = subaru.wait_for_powerup_flash if recover else subaru.flash_firmware
+        res = flash(device, image, backup_path=out_backup_path,
+                    write_boot=allow_boot,
+                    pins=pins, on_status=on_status,
+                    on_progress=on_progress, should_stop=should_stop)
+        on_state("done")
+        return res
     # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not
     # erase (UDS) or unlock (VAG) an ECU it can't finish writing.
     if reason := flash_incomplete_reason(platform):
