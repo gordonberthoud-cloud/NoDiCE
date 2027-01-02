@@ -708,6 +708,67 @@ class RealKernelEeprom(unittest.TestCase):
         self.assertIsNone(KernelClient(ecu).eeprom_info())
 
 
+class StockFile(unittest.TestCase):
+    def test_stock_file_note(self):
+        self.assertIn("available", subaru.stock_file_note("AE5L600L"))
+        self.assertIn("available", subaru.stock_file_note("AE5L500L"))
+        self.assertIn("No stock file for AE5L700L", subaru.stock_file_note("AE5L700L"))
+        self.assertIn("matches", subaru.stock_file_note("ZZUNKNOWN"))
+        self.assertIsNone(subaru.stock_file_note(""))
+
+    def test_identity_shows_stock_line(self):
+        with SimEcu(cal_id="AE5L700L") as ecu:
+            res = subaru.read_identity(None, conn_factory=lambda: _Conn(ecu))
+        self.assertTrue(any("No stock file for AE5L700L" in ln for ln in res["lines"]))
+
+
+class ChecksumsOnFlash(unittest.TestCase):
+    """The checksum table is corrected before a Subaru flash, and the UI adapter
+    reports/corrects with the Subaru rules (not the Volvo ones)."""
+
+    def test_no_table_image_passes_through(self):
+        img = bytearray(b"\x00" * subaru.FLASH_SIZE)      # no checksum table
+        msgs = []
+        out = subaru._correct_checksums(bytes(img), msgs.append)
+        self.assertEqual(out, bytes(img))
+        self.assertTrue(any("No Subaru checksum table" in m for m in msgs))
+
+    @unittest.skipUnless(os.path.exists(STOCK_600), "stock WRX file not present")
+    def test_tampered_file_is_corrected_before_flash(self):
+        data = bytearray(open(STOCK_600, "rb").read())
+        data[0x50000] ^= 0xFF                              # break a checked range
+        self.assertIsNotNone(cs.problem(bytes(data)))
+        out = subaru._correct_checksums(bytes(data), lambda m: None)
+        self.assertIsNone(cs.problem(out))                 # corrected
+        self.assertEqual(out[0x50000], data[0x50000])      # the data byte itself is untouched
+
+    @unittest.skipUnless(os.path.exists(STOCK_600), "stock WRX file not present")
+    def test_ui_adapter_matches_subaru_rules(self):
+        from nodice import operations
+        rules = operations.checksum_rules("Subaru")
+        good = open(STOCK_600, "rb").read()
+        self.assertTrue(rules.check(good)["ok"])
+        bad = bytearray(good); bad[0x50000] ^= 0xFF
+        res = rules.check(bytes(bad))
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["problem"])                  # checkable, just wrong
+        fixed, changed = rules.correct_for_flash(bytes(bad), [(0, subaru.FLASH_SIZE)])
+        self.assertTrue(changed)
+        self.assertTrue(rules.check(fixed)["ok"])
+
+    def test_flash_plan_reports_subaru_checksum(self):
+        import tempfile
+        from nodice import operations
+        with tempfile.TemporaryDirectory() as d:
+            if not os.path.exists(STOCK_600):
+                self.skipTest("stock WRX file not present")
+            path = os.path.join(d, "tune.bin")
+            open(path, "wb").write(open(STOCK_600, "rb").read())
+            plan = operations.flash_plan(0x7E0, path, platform="Subaru")
+            self.assertIsNotNone(plan["checksum"])
+            self.assertTrue(plan["checksum"]["ok"])
+
+
 class _Conn:
     """Wraps a SimEcu as the context manager identify/logging expect, handing
     back an SsmClient on the sim's tester channel."""

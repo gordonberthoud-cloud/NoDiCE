@@ -2278,7 +2278,10 @@ def default_uds_loader(platform, ecu_addr=None, variant=None):
 
 
 def checksum_rules(platform=None, ecu_addr=p1.ECM_ADDRESS):
-    """The module that knows this ECU's checksums (both have the same functions)."""
+    """The module that knows this ECU's checksums (all have the same functions)."""
+    if platform is not None and registry.protocol(platform) == "subaru":
+        from . import checksums_subaru
+        return checksums_subaru.rules
     return checksums_me7 if me7.is_me7(platform, ecu_addr) else checksums
 
 
@@ -2725,9 +2728,16 @@ def flash_plan(ecu_addr, firmware_path, base_address=0, sbl_path=None, start=Non
             "me9": me9, "me7": me7.is_loader(sbl), "checksum": None, "start": start,
             # The stock ME9.0 SBL answers F9 02 to anything but its two addresses.
             "expect_refusal": me9 and start is not None and start not in p1.ME9_ERASE_TARGETS}
-    if (me9 or plan["me7"]) and load_firmware(firmware_path, base_address=base_address).source == "bin":
+    is_subaru = platform is not None and registry.protocol(platform) == "subaru"
+    if (me9 or plan["me7"] or is_subaru) and \
+            load_firmware(firmware_path, base_address=base_address).source == "bin":
         with open(firmware_path, "rb") as fh:
-            plan["checksum"] = (checksums if me9 else checksums_me7).check(fh.read())
+            data = fh.read()
+        if is_subaru:
+            from . import checksums_subaru
+            plan["checksum"] = checksums_subaru.rules.check(data)
+        else:
+            plan["checksum"] = (checksums if me9 else checksums_me7).check(data)
     return plan
 
 

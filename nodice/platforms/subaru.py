@@ -32,6 +32,27 @@ CAL_ID_LEN = 8
 # 11-137-14, ECM 22765AF172); AE5L500L/600L are earlier.
 WRX_2013_CAL_IDS = ("AE5L500L", "AE5L600L", "AE5L700L")
 
+# Calibrations for which a matching STOCK file is available to flash back to.
+# (NoDiCE doesn't bundle the binaries -- they're Subaru's -- but it knows which
+# versions a stock return-to-stock file exists for, and warns when there isn't
+# one so the user doesn't flash a mismatched stock file.)
+STOCK_FILE_CALS = frozenset({"AE5L500L", "AE5L600L"})
+
+
+def stock_file_note(cal_id):
+    """A one-line note about the stock (return-to-stock) file for this version,
+    for the Identify output. None if there's nothing useful to say."""
+    cal = (cal_id or "").strip().upper()
+    if not cal:
+        return None
+    if cal in STOCK_FILE_CALS:
+        return f"Stock file available for {cal} (to return to stock)."
+    if cal in WRX_2013_CAL_IDS:
+        return (f"No stock file for {cal} yet -- don't flash a different version's stock "
+                f"file; get the matching {cal} stock calibration first.")
+    return (f"No stock file on record for {cal}; use the stock calibration that matches "
+            f"this exact version, not another.")
+
 NO_KERNEL_TEXT = (
     "This build is missing its Subaru reflash kernel image "
     "(nodice/data/subaru_kernel_sh7058.bin), so reading and flashing can't "
@@ -445,6 +466,9 @@ def identity_lines(res):
         out.append(f"  Looks like:     {car['car']}")
     if car.get("note"):
         out.append(f"  Note:           {car['note']}")
+    stock = stock_file_note(res.get("cal_id"))
+    if stock:
+        out.append(f"  Stock file:     {stock}")
     out.append("  The calibration id is the software version; read the car for a backup of its current tune.")
     return out
 
@@ -632,11 +656,35 @@ def changed_blocks(kernel, new_image):
     return changed
 
 
+def _correct_checksums(image, say):
+    """Fix the SH7058 checksum table before flashing, so a tuned/edited file
+    won't stop the car. The checksum table lives in the last 128 KB block, which
+    this flash always writes, so the correction reaches the ECU. If the file has
+    no recognisable table, it's left alone (say so) rather than refused."""
+    from .. import checksums_subaru as cs
+    try:
+        why = cs.problem(image)
+    except Exception:  # noqa: BLE001
+        return image
+    if why and "no Subaru checksum table" in why:
+        say("No Subaru checksum table found in this file; flashing it unchanged.")
+        return image
+    if not why:
+        return image                          # already correct
+    fixed = cs.correct(image)
+    if cs.problem(fixed):
+        raise ValueError("Couldn't correct this file's checksums, so nothing was flashed.")
+    say(f"Corrected the checksum table before flashing ({why}); your file is unchanged.")
+    return fixed
+
+
 def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=None,
                    on_status=None, on_progress=None, should_stop=None, conn_factory=None,
                    seed_to_key_fn=None):
     """Flash `new_image` (a full 1 MB image) through the kernel: only the erase
     blocks that differ are erased and rewritten, each verified by CRC-32 after.
+    The checksum table is corrected first (a wrong checksum can stop the car);
+    the file on disk is never changed.
 
     If `backup_path` is given, the whole flash is read and saved there FIRST,
     in the same kernel session (strongly recommended -- there is no spare WRX
@@ -665,6 +713,7 @@ def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=N
     new_image = bytes(new_image)
     if len(new_image) != FLASH_SIZE:
         raise ValueError(f"a Subaru image is {FLASH_SIZE} bytes, got {len(new_image)}")
+    new_image = _correct_checksums(new_image, say)
     say(NEVER_TESTED_NOTE)
     with factory() as channel:
         kernel = ensure_kernel(channel, seed_to_key_fn, say)
