@@ -250,7 +250,10 @@ class ReadFlashEndToEnd(unittest.TestCase):
             res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
                                         seed_to_key_fn=subaru.seed_to_key)
             self.assertEqual(bytes(ecu.image), new)
-            self.assertCountEqual(res["written"], [0x40000, 0x08000])
+            # The app-vector block (0xE0000) is always cycled for recoverability
+            # and is written LAST.
+            self.assertCountEqual(res["written"], [0x40000, 0x08000, subaru.VECTOR_BLOCK])
+            self.assertEqual(res["written"][-1], subaru.VECTOR_BLOCK)
             self.assertFalse(ecu.flash_enabled)  # re-protected at the end
 
     def test_boot_area_skipped_by_default(self):
@@ -262,8 +265,10 @@ class ReadFlashEndToEnd(unittest.TestCase):
         with SimEcu(image=bytearray(old), require_jump=True) as ecu:
             res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
                                         seed_to_key_fn=subaru.seed_to_key)
-            # normal block written; boot block left as it was, and reported
-            self.assertEqual(res["written"], [0x40000])
+            # normal block written (+ the app-vector block cycled last); boot
+            # block left as it was, and reported.
+            self.assertCountEqual(res["written"], [0x40000, subaru.VECTOR_BLOCK])
+            self.assertEqual(res["written"][-1], subaru.VECTOR_BLOCK)
             self.assertEqual(res["skipped_boot"], [0x00000])
             self.assertEqual(bytes(ecu.image[0x00000:0x01000]), old[0x00000:0x01000])
             self.assertEqual(bytes(ecu.image[0x40000:0x41000]), new[0x40000:0x41000])
@@ -279,8 +284,12 @@ class ReadFlashEndToEnd(unittest.TestCase):
                                         conn_factory=_can_conn(ecu),
                                         seed_to_key_fn=subaru.seed_to_key)
             self.assertEqual(bytes(ecu.image), new)           # fully matches now
-            self.assertCountEqual(res["written"], [0x00000, 0x40000])
-            self.assertEqual(res["written"][-1], 0x00000)     # boot block LAST
+            self.assertCountEqual(res["written"],
+                                  [0x00000, 0x40000, subaru.VECTOR_BLOCK])
+            # App-vector block is the very last (re-arms the app); boot is
+            # written before it, after the other blocks.
+            self.assertEqual(res["written"][-1], subaru.VECTOR_BLOCK)
+            self.assertEqual(res["written"][-2], 0x00000)
 
     def test_only_boot_differs_is_a_noop_by_default(self):
         old = self._make_image()
@@ -338,10 +347,13 @@ class ReadFlashEndToEnd(unittest.TestCase):
     def test_recovers_after_power_loss(self):
         """Power lost mid-write wipes the kernel from RAM (unlike a dropped
         cable). Recovery: on the next attempt NoDiCE re-unlocks and re-uploads
-        the kernel, re-diffs by CRC, and finishes -- the flash itself erases
-        only what is still different. The flashed flash survives a power cut
-        (it is non-volatile), so the partly-written ECU is recoverable as long
-        as the boot area is intact (it is, being protected by default)."""
+        the kernel, re-diffs by CRC, and finishes. This works by ordinary retry
+        because NoDiCE blanks the app-entry vectors FIRST, so a cut leaves the
+        ECU in the recoverable 'app missing -> wait for power-up' state (the
+        stock loader answers the stage-2 services again) rather than jumping
+        into a half-written app. The harder case -- a cut that leaves the
+        vectors valid and the ECU hung -- is covered by
+        test_hung_ecu_recovered_by_powerup."""
         old = self._make_image()
         new = bytearray(old)
         new[0x20000] = 0x11; new[0x40000] = 0x22; new[0x60000] = 0x33
@@ -373,6 +385,76 @@ class ReadFlashEndToEnd(unittest.TestCase):
             self.assertEqual(bytes(ecu.image), new)
             self.assertTrue(res["written"])
             self.assertNotEqual(flash_after_cut, new)  # the cut really was partway
+
+    def test_vector_block_cycled_and_written_last_even_if_unchanged(self):
+        """A tune change (only a small map block differs) must still cycle the
+        app-vector block: blank it first, restore it last. So a cut can never
+        leave valid vectors over a half-written app."""
+        old = self._make_image()
+        new = bytearray(old); new[0x40000] = 0x55; new = bytes(new)
+        self.assertEqual(old[subaru.VECTOR_BLOCK:], new[subaru.VECTOR_BLOCK:])  # unchanged
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            res = subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                        seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(bytes(ecu.image), new)
+            self.assertIn(subaru.VECTOR_BLOCK, res["written"])
+            self.assertEqual(res["written"][-1], subaru.VECTOR_BLOCK)
+
+    def test_interrupt_leaves_app_vectors_blank(self):
+        """If a flash is interrupted, the app-entry vectors at the top of flash
+        must be blank (0xFF) -- that is what keeps the ECU recoverable."""
+        old = self._make_image()
+        new = bytearray(old)
+        new[0x20000] = 0x11; new[0x40000] = 0x22; new[0x60000] = 0x33
+        new = bytes(new)
+        stop_flag = {"n": 0}
+        def stop():
+            stop_flag["n"] += 1
+            return stop_flag["n"] > 2
+        with SimEcu(image=bytearray(old), require_jump=True) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                      should_stop=stop,
+                                      seed_to_key_fn=subaru.seed_to_key)
+            # The two vector words are blank, so the stock loader would drop
+            # into the stage-1 wait, not jump into the half-written app.
+            for a in subaru.VECTOR_WORDS:
+                self.assertEqual(bytes(ecu.image[a:a + 4]), b"\xFF\xFF\xFF\xFF")
+
+    def test_hung_ecu_recovered_by_powerup(self):
+        """An ECU that a bad flash left hung (valid vectors over an erased
+        middle) answers nothing over ISO-TP. An ordinary flash attempt fails;
+        the 'Wait for power-up' route catches it with the stage-1 frame and
+        then flashes it good."""
+        old = self._make_image()
+        new = bytearray(old); new[0x40000] = 0x42; new = bytes(new)
+        # Ordinary attempt against a hung ECU: no answer, so it raises.
+        with SimEcu(image=bytearray(old), require_jump=True, hung=True) as ecu:
+            with self.assertRaises(proto.SubaruError):
+                subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                      seed_to_key_fn=subaru.seed_to_key)
+            self.assertTrue(ecu.hung)            # still stuck
+        # Recovery route: spams the stage-1 frame, catches it, flashes.
+        with SimEcu(image=bytearray(old), require_jump=True, hung=True) as ecu:
+            res = subaru.wait_for_powerup_flash(None, new, conn_factory=_can_conn(ecu),
+                                                seed_to_key_fn=subaru.seed_to_key)
+            self.assertFalse(ecu.hung)           # caught at "power-up"
+            self.assertEqual(bytes(ecu.image), new)
+            self.assertTrue(res["written"])
+
+    def test_flash_refusal_becomes_plain_message(self):
+        """When the running app refuses the programming session (voltage, rpm,
+        rolling), NoDiCE surfaces a plain message, not raw hex."""
+        old = self._make_image()
+        new = bytearray(old); new[0x40000] = 0x01; new = bytes(new)
+        with SimEcu(image=bytearray(old), require_jump=True,
+                    refuse_session_nrc=0x22) as ecu:
+            with self.assertRaises(proto.SubaruError) as cm:
+                subaru.flash_firmware(None, new, conn_factory=_can_conn(ecu),
+                                      seed_to_key_fn=subaru.seed_to_key)
+            msg = str(cm.exception)
+            self.assertIn("14", msg)             # names the 14 V refusal
+            self.assertRegex(msg.lower(), r"engine|mov|volt")
 
 
 class _Conn:

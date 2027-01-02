@@ -59,6 +59,27 @@ FBLOCKS = (0x00000, 0x01000, 0x02000, 0x03000, 0x04000, 0x05000, 0x06000,
 BOOT_BLOCKS = (0x00000, 0x01000)
 BOOT_AREA = (0x00000, 0x02000)
 
+# App-entry vector words the stock boot loader reads at power-up to decide
+# whether to run the application (VERIFIED in Ghidra: reset PC=0xC0C ->
+# FUN_0000065c reads these two 32-bit words and, if NEITHER is 0xFFFFFFFF/blank,
+# jumps straight into the app; stock *(0xFFFFC)=0x00002004 = app entry,
+# *(0xFFFF8)=0x0000FA34). If a flash is interrupted while these still hold valid
+# values, the ECU jumps into a half-written app and HANGS. They sit in the last
+# 128 KB erase block, so NoDiCE blanks that block FIRST and restores it LAST:
+# then any interrupted flash reads as "app missing" and drops into the
+# recoverable stage-1 wait instead of hanging.
+VECTOR_WORDS = (FLASH_SIZE - 8, FLASH_SIZE - 4)   # 0x0FFFF8, 0x0FFFFC
+
+
+def _block_of(addr):
+    for i in range(len(FBLOCKS) - 1):
+        if FBLOCKS[i] <= addr < FBLOCKS[i + 1]:
+            return FBLOCKS[i]
+    return FBLOCKS[-2]
+
+
+VECTOR_BLOCK = _block_of(VECTOR_WORDS[0])          # 0x0E0000 (last 128 KB block)
+
 READ_PAGE = 0x400            # bytes per kernel read
 WRITE_CHUNK = 0x400          # bytes per kernel write (multiple of 128)
 
@@ -505,8 +526,6 @@ def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=N
             if skipped_boot:
                 say(f"Boot area differs ({', '.join('0x%06X' % b for b in skipped_boot)}) "
                     f"but is left untouched (turn on 'write boot area' to include it).")
-        # Boot block (0x0000) last, whether or not it is in this flash.
-        todo.sort(key=lambda a: (a == 0x0000, a))
         if not todo:
             msg = "The ECU already matches the file; nothing to flash."
             if skipped_boot and not write_boot:
@@ -514,26 +533,47 @@ def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=N
                        "Nothing was written.")
             say(msg)
             return {"written": [], "skipped_boot": skipped_boot, "skipped": "all"}
-        say(f"{len(todo)} of {len(FBLOCKS) - 1} blocks differ; flashing those.")
+        changed = len(todo)
+        # Recoverability: the ECU decides at power-up whether to run the app by
+        # reading the app-entry vectors at the top of flash (VECTOR_BLOCK). If a
+        # cut leaves those valid but the rest half-written, it jumps in and
+        # hangs. So we always cycle VECTOR_BLOCK on a real flash -- erase it
+        # FIRST (blanking the vectors) and write it LAST (re-arming the app) --
+        # even when it didn't change, so any interrupted flash stays in the
+        # recoverable "app missing -> wait for power-up" state. VECTOR_BLOCK is
+        # never a boot block, so this doesn't touch the protected boot area.
+        if VECTOR_BLOCK not in todo:
+            todo.append(VECTOR_BLOCK)
+        # Order: other blocks first, boot block (0x0000) next, VECTOR_BLOCK last.
+        todo.sort(key=lambda a: (a == VECTOR_BLOCK, a == 0x0000, a))
+        say(f"{changed} of {len(FBLOCKS) - 1} blocks differ; flashing those "
+            f"(the app markers at 0x{VECTOR_BLOCK:06X} are blanked first and "
+            f"restored last so an interrupted flash stays recoverable).")
         written_bytes = [0]
-        total_bytes = sum(FBLOCKS[FBLOCKS.index(s) + 1] - s for s in todo)
         kernel.flash_enable()
         done = []
         try:
+            # Blank the app-entry vectors up front so the ECU is in the
+            # recoverable state for the whole flash.
+            say(f"Blanking the app markers first (erase 0x{VECTOR_BLOCK:06X})...")
+            kernel.erase_block(VECTOR_BLOCK)
+            pre_erased = {VECTOR_BLOCK}
             for start in todo:
                 end = FBLOCKS[FBLOCKS.index(start) + 1]
                 # Stop only BETWEEN blocks: a half-written block is the one
-                # thing we never leave behind. A stop here is safe (boot block
-                # is last, and a re-run resumes).
+                # thing we never leave behind. A stop here is safe -- the
+                # vectors are still blank (or not yet re-armed), so the ECU
+                # stays recoverable and a re-run resumes.
                 if stop() and start != 0x0000:
                     raise SubaruError("Stopped between blocks at your request.")
-                say(f"Erasing 0x{start:06X}...")
-                kernel.erase_block(start)
+                if start not in pre_erased:
+                    say(f"Erasing 0x{start:06X}...")
+                    kernel.erase_block(start)
                 for off in range(start, end, WRITE_CHUNK):
                     chunk = new_image[off:min(off + WRITE_CHUNK, end)]
                     kernel.write_block(off, chunk)
                     written_bytes[0] += len(chunk)
-                    progress(written_bytes[0] * 100 // max(1, total_bytes))
+                    progress(len(chunk))       # incremental bytes (UI accumulates)
                 want = zlib.crc32(new_image[start:end]) & 0xFFFFFFFF
                 if kernel.crc32(start, end - start) != want:
                     raise SubaruError(f"block 0x{start:06X} did not verify after writing")
@@ -556,6 +596,58 @@ def flash_firmware(device, new_image, backup_path=None, write_boot=False, pins=N
         else:
             say("Flash finished and verified.")
         return {"written": done, "skipped_boot": skipped_boot, "skipped": []}
+
+
+def wait_for_powerup_flash(device, new_image, backup_path=None, write_boot=False,
+                           pins=None, on_status=None, on_progress=None,
+                           should_stop=None, conn_factory=None, seed_to_key_fn=None,
+                           attempts=400):
+    """Recover an ECU that an interrupted flash left hanging, then flash it.
+
+    A cut mid-write can leave the ECU jumping into a half-written application
+    and hanging; the only way back is to catch it in a short window at power-up
+    with the stage-1 handshake (extended id 0xFFFFE, frame FF 86 00...). This
+    spams that frame while repeatedly trying to open the programming session,
+    so it lands in the window as the user cycles the ignition. Once the ECU
+    answers from its boot loader, it runs the normal flash (which itself keeps
+    the recoverable ordering, so a second cut is still catchable).
+
+    The user must turn the ignition OFF then ON (or reconnect ECU power) when
+    asked. NEVER TESTED on a car.
+    """
+    from ..protocols.subaru import BootstrapClient, send_stage1_probe, SubaruError
+    say = on_status or (lambda m: None)
+    stop = should_stop or (lambda: False)
+    factory = conn_factory or (lambda: _CanConnection(device, pins))
+    key_fn = seed_to_key_fn or seed_to_key
+    if kernel_image() is None:
+        raise NotBuiltYet(NO_KERNEL_TEXT)
+    say(NEVER_TESTED_NOTE)
+    say("Recovery mode: turn the ignition OFF, then ON (or reconnect ECU "
+        "power). NoDiCE will catch the ECU in the moment it powers up.")
+    with factory() as channel:
+        caught = False
+        for _ in range(attempts):
+            if stop():
+                raise SubaruError("Recovery stopped before the ECU was caught.")
+            send_stage1_probe(channel)
+            boot = BootstrapClient(channel, key_fn, timeout_ms=60)
+            try:
+                boot.start_session()
+                caught = True
+                break
+            except SubaruError:
+                continue
+        if not caught:
+            raise SubaruError(
+                "Couldn't catch the ECU at power-up. Check the cable is on "
+                "HS-CAN and that power is really being cycled, then run "
+                "recovery again -- keep cycling the ignition while it tries.")
+        say("Caught the ECU in its boot loader. Flashing now...")
+    return flash_firmware(device, new_image, backup_path=backup_path,
+                          write_boot=write_boot, pins=pins, on_status=on_status,
+                          on_progress=on_progress, should_stop=should_stop,
+                          conn_factory=conn_factory, seed_to_key_fn=seed_to_key_fn)
 
 
 class _CanConnection:

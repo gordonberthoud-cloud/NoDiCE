@@ -2060,8 +2060,11 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
 
     def _on_wait_for_power_up(self):
         """For an ECU whose software crashes, so that Flash gets no answer."""
+        if platforms.protocol(self.selected_platform()) == "subaru" and not self.tcu_picked():
+            self._on_subaru_recover(); return
         if self.selected_platform() != platforms.DEFAULT or self.tcu_picked():
-            self._status("Wait for power-up works on the P1 Bosch ME9.0 engine ECU only."); return
+            self._status("Wait for power-up works on the P1 Bosch ME9.0 engine "
+                         "ECU and the Subaru WRX only."); return
         if self.wireless_on and self.selected_elm() is None and not self.wican_does_it():
             self._status("Not started: set CAN pins and speed on the Connection page back to the P1's first."); return
         if not messagebox.askokcancel(
@@ -2085,6 +2088,45 @@ class NoDiceApp(WirelessMixin, TcuMixin, ctk.CTk):
             operations.last_traffic_log = None
             try:
                 operations.wait_for_power_up(d, ecu, p, self._cb_status(), self.stop_flag.is_set)
+            finally:
+                self._note_traffic_log()
+        self._run(work)
+
+    def _on_subaru_recover(self):
+        """WRX recovery: catch the ECU at power-up (stage-1 handshake), then
+        flash the chosen file. Use when a flash was interrupted and the ECU no
+        longer answers."""
+        if not self._adapter_allows("flash"):
+            return
+        d, p, ecu = self.selected_device(), self.selected_pins(), self.selected_ecu()
+        fw = self.flash_fw.get().strip()
+        if not fw:
+            self._status("Choose the firmware file to flash (Flasher page) first."); return
+        allow_boot = bool(self.allow_boot_var.get())
+        if not messagebox.askokcancel(
+                "Recover the WRX ECU", parent=self,
+                message="Use this if a flash was interrupted and the ECU no longer answers. "
+                        "The ECU can be left jumping into a half-written program and hanging; "
+                        "the only way back is to catch it in the brief moment it powers up.\n\n"
+                        f"It will then flash the chosen file:\n{os.path.basename(fw)}\n\n"
+                        "1. Switch the ECU's power off (key off for a minute, or pull its fuse, "
+                        "or the bench supply off). Leave the adapter powered.\n"
+                        "2. Press OK.\n"
+                        "3. Switch the ECU's power on.\n\n"
+                        "If it isn't caught, switch the power off and on again while NoDiCE keeps "
+                        "trying. The dash stays dark until the flash has finished.\n\n"
+                        "This hasn't been tried on a real car yet. Proceed?"):
+            return
+        def work():
+            inc = self._cb_progress(0x100000)        # WRX flash is 1 MB
+            operations.last_traffic_log = None
+            try:
+                operations.flash_firmware(
+                    d, ecu, fw, None, pins=p, on_status=self._cb_status(),
+                    on_state=self._cb_state(), on_progress=inc,
+                    should_stop=self._should_stop_or_pause,
+                    platform=self.selected_platform(),
+                    allow_boot=allow_boot, recover=True)
             finally:
                 self._note_traffic_log()
         self._run(work)

@@ -2769,8 +2769,11 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                    base_address=0, pins=p1.PINS_DEFAULT, sbl_path=None,
                    on_state=None, on_status=None, on_progress=None, should_stop=None, start=None,
                    pause_point=None, platform=None, security=None, on_address=None,
-                   loader_variant=None, allow_boot=False):
+                   loader_variant=None, allow_boot=False, recover=False):
     """Write firmware to the ECU. WRITES -- the UI confirms first.
+
+    `recover=True` (Subaru only) runs the "Wait for power-up" recovery first:
+    it catches an ECU that an interrupted flash left hung, then flashes.
 
     `on_address(addr)` is told the flash address being written as it goes
     (for the loading bar).
@@ -2811,10 +2814,11 @@ def flash_firmware(device, ecu_addr, firmware_path, out_backup_path=None,
                 f"A Subaru image must be the full {subaru.FLASH_SIZE} bytes "
                 f"(1 MB); this file is {len(image)} bytes.")
         on_state("write")
-        res = subaru.flash_firmware(device, image, backup_path=out_backup_path,
-                                    write_boot=allow_boot,
-                                    pins=pins, on_status=on_status,
-                                    on_progress=on_progress, should_stop=should_stop)
+        flash = subaru.wait_for_powerup_flash if recover else subaru.flash_firmware
+        res = flash(device, image, backup_path=out_backup_path,
+                    write_boot=allow_boot,
+                    pins=pins, on_status=on_status,
+                    on_progress=on_progress, should_stop=should_stop)
         on_state("done")
         return res
     # Refuse an incomplete non-D2 flash BEFORE any car traffic -- it must not

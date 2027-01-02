@@ -58,6 +58,27 @@ class BusChannel(CanChannel):
             self._in.clear()
 
 
+class _EcuChannel(BusChannel):
+    """The ECU's endpoint, which also watches for the raw stage-1 power-up
+    frame (extended id 0xFFFFE, FF 86 00...). That frame is not ISO-TP and is
+    not addressed to 0x7E0, so the ISO-TP link would just drop it; we pick it
+    off here and tell the ECU it has been "caught" at power-up."""
+
+    def __init__(self, bus, out_lane, in_lane, on_stage1):
+        super().__init__(bus, out_lane, in_lane)
+        self._on_stage1 = on_stage1
+
+    def receive(self, max_frames=16, timeout_ms=100):
+        frames = super().receive(max_frames, timeout_ms)
+        kept = []
+        for f in frames:
+            if f.can_id == proto.STAGE1_EXT_ID and bytes(f.data) == proto.STAGE1_MESSAGE:
+                self._on_stage1()
+            else:
+                kept.append(f)
+        return kept
+
+
 class SimEcu:
     """The simulated ECU. `start()`/`stop()` run its thread; `tester_channel()`
     gives the CanChannel the client talks through."""
@@ -69,8 +90,16 @@ class SimEcu:
 
     def __init__(self, image=None, cal_id="AE5L600L", ecu_id="8A12587007",
                  vin="JF1GR7E6XDG123456", cvn="1234ABCD", kernel_running=False,
-                 seed_to_key=None, check_upload=True, require_jump=False):
+                 seed_to_key=None, check_upload=True, require_jump=False,
+                 hung=False, refuse_session_nrc=None):
         self.require_jump = require_jump    # if set, kernel answers only after the jump
+        # `hung` models an ECU that an interrupted flash left jumping into a
+        # half-written app: it answers nothing over ISO-TP until the stage-1
+        # power-up frame catches it. `refuse_session_nrc`, if set, makes 0x10
+        # return that negative-response code (to model the voltage/rpm/rolling
+        # refusals the running app gives).
+        self.hung = hung
+        self.refuse_session_nrc = refuse_session_nrc
         self.image = bytearray(image if image is not None else b"\x00" * proto_flash_size())
         self.cal_id = cal_id
         self.ecu_id_bytes = bytes.fromhex(ecu_id)
@@ -98,7 +127,13 @@ class SimEcu:
         return BusChannel(self._bus, self._bus.to_ecu, self._bus.to_tester)
 
     def _ecu_channel(self):
-        return BusChannel(self._bus, self._bus.to_tester, self._bus.to_ecu)
+        return _EcuChannel(self._bus, self._bus.to_tester, self._bus.to_ecu,
+                           self._caught_at_powerup)
+
+    def _caught_at_powerup(self):
+        # The stage-1 frame landed in the power-up window: the loader stays put
+        # instead of jumping into the broken app, so it answers stage-2 again.
+        self.hung = False
 
     # -- thread --------------------------------------------------------------
 
@@ -139,6 +174,10 @@ class SimEcu:
     def _dispatch(self, req):
         if not req:
             return None
+        if self.hung:
+            # Stuck in the half-written app: nothing answers over ISO-TP. Only
+            # the raw stage-1 frame (handled in _EcuChannel) can rescue it.
+            return None
         if len(req) >= 3 and req[0] == ((proto.KERNEL_COMM >> 8) & 0xFF) \
                 and req[1] == (proto.KERNEL_COMM & 0xFF):
             if self.require_jump and not self.kernel_running:
@@ -170,6 +209,8 @@ class SimEcu:
 
     def _session(self, req):
         sub = req[1] if len(req) > 1 else 0
+        if self.refuse_session_nrc is not None and sub in (0x03, 0x43):
+            return bytes([0x7F, 0x10, self.refuse_session_nrc])
         if sub in (0x03, 0x43):
             return bytes([0x50, sub])
         if sub in (0x02, 0x42):

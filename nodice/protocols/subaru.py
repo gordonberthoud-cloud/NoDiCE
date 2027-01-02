@@ -293,6 +293,48 @@ def decrypt_payload(buf):
 
 UPLOAD_BLOCK = 128              # the boot loader takes 128-byte TransferData blocks
 
+# Stage-1 power-up handshake, for recovering an ECU that an interrupted flash
+# left hanging. VERIFIED in Ghidra on the stock ROM: right after reset the boot
+# loader (FUN_0000065c) decides whether to run the application by reading the
+# app-entry vector words at the top of flash; if they are still valid it jumps
+# straight into the app. For a short window it instead listens on EXTENDED CAN
+# id 0x000FFFFE, and a frame [FF 86 00 00 00 00 00 00] (matcher FUN_0000089e:
+# byte0==0xFF, byte1==0x86, rest 0) holds it in the loader. Only then do the
+# normal stage-2 services (0x7E0/0x7E8) answer. So to rescue an ECU that jumped
+# into a half-written app and hung, power-cycle it and spam this frame as it
+# boots, then run the usual unlock + kernel upload. NEVER TESTED on a car.
+STAGE1_EXT_ID = 0x000FFFFE
+STAGE1_MESSAGE = bytes((0xFF, 0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+
+
+def send_stage1_probe(channel):
+    """Send one stage-1 'stay in the loader' frame (the recovery handshake)."""
+    from ..can.frame import CanFrame
+    channel.send(CanFrame(can_id=STAGE1_EXT_ID, data=STAGE1_MESSAGE, extended=True))
+
+
+def explain_refusal(service, reply):
+    """If `reply` is a negative response (0x7F) to `service`, return a plain
+    message; otherwise None. The running Subaru application refuses a flash
+    request (0x10 programming session) when conditions are wrong -- the repo
+    teardown lists battery >= 14.0 V, battery < 10 V, engine from ~100 rpm, or
+    the car rolling. The ECU answers 0x7F with an NRC; 0x22 (conditions not
+    correct) is the usual one for these. We can't tell which condition from the
+    NRC alone, so we name them all."""
+    reply = bytes(reply or b"")
+    if len(reply) < 3 or reply[0] != 0x7F or reply[1] != service:
+        return None
+    nrc = reply[2]
+    if nrc in (0x22, 0x7E, 0x7F, 0x13, 0x21):
+        return (
+            "The ECU refused to start a flash. On this ECU that usually means a "
+            "condition isn't right: the engine is running, the car is moving, or "
+            "the battery voltage is out of range (it won't flash at 14.0 V or "
+            "more, or under 10 V -- a battery charger alone can push it past 14 "
+            "V). Key on with the engine off, car stopped, healthy battery and no "
+            f"charger, then try again. (ECU said 0x7F 0x{service:02X} 0x{nrc:02X}.)")
+    return None
+
 
 class BootstrapClient:
     """Drive the stock boot loader to unlock the ECU and upload + start a
@@ -322,13 +364,20 @@ class BootstrapClient:
     def start_session(self):
         """Open the programming session; returns which session modes answered."""
         modes = []
+        last_reply = b""
         for req, resp in ((0x03, 0x03), (0x43, 0x43)):
             try:
-                self._expect([0x10, req], [0x50, resp])
-                modes.append(req)
+                last_reply = self._ask([0x10, req])
             except SubaruError:
-                pass
+                continue
+            if len(last_reply) >= 2 and last_reply[0] == 0x50 and last_reply[1] == resp:
+                modes.append(req)
         if not modes:
+            # The running app refuses when conditions are wrong (voltage, rpm,
+            # rolling) -- turn that into a plain message instead of raw hex.
+            friendly = explain_refusal(0x10, last_reply)
+            if friendly:
+                raise SubaruError(friendly)
             raise SubaruError("the ECU would not enter a programming session (0x10)")
         return modes
 
