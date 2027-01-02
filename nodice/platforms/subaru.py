@@ -658,53 +658,103 @@ def wait_for_powerup_flash(device, new_image, backup_path=None, write_boot=False
 # has to copy this chip too, or the spare won't start the car.
 #
 # The EEPROM wiring (which SCI the chip hangs off, and which port pin is its
-# chip-select) is board-specific, so we only allow EEPROM access on CALs whose
-# wiring we have actually traced in the ROM. For any other CAL we STOP rather
-# than guess a pin -- driving the wrong output pin on a live car could fire an
-# injector, coil or relay. AE5L600L is traced (SCI3 + chip-select PJ2); the
-# other 2013 WRX CALs are not yet.
-TRACED_EEPROM_CALS = frozenset({"AE5L600L"})
+# chip-select) is board-specific, so driving the wrong output pin on a live car
+# could fire an injector, coil or relay. We therefore DON'T trust the CAL name
+# (a custom tune can carry any ID); instead we look in the ECU's OWN flash for
+# the exact EEPROM driver code + pin setup we have traced, and allow EEPROM work
+# only when it is present, once. Otherwise we STOP and say why.
+#
+# The signature below is the driver's literal pool: the on-chip addresses it
+# uses (SCI3 0x..F018, port J 0x..F76C) and the set-pin helper (0x..E6E4),
+# taken from the traced AE5L600L ROM (Ghidra, file offset 0x6800). It is present
+# and identical in AE5L500L (the whole ~3.3 KB driver region matches byte for
+# byte), and a calibration tune leaves this low ROM untouched, so the same
+# signature identifies the wiring on any 2013 WRX ROM that really has it. If a
+# board used a different pin, this exact code could not be there.
+EEPROM_WIRING_SIGNATURES = (
+    (bytes.fromhex("64f27f084f26000b000900e00080f018f01af01ef01900fc"
+                   "00faf76c000be81c000be82c0000e6e4"),
+     "SCI3 + chip-select PJ2 (2013 WRX Denso)"),
+)
+# Where in the flash to look (the driver sits in low ROM; a tune doesn't move
+# it). Kept small so the gate is a quick read, not a whole-flash read.
+EEPROM_SIG_WINDOW = (0x00000, 0x10000)
+# Known-traced families, for messages only -- NOT the gate (the signature is).
+TRACED_EEPROM_CALS = frozenset({"AE5L500L", "AE5L600L"})
 
 EEPROM_UNTRACED_TEXT = (
-    "NoDiCE only does EEPROM work on ECUs whose EEPROM wiring it has traced, to "
-    "avoid driving the wrong pin on a live ECU. This ECU's calibration ({cal}) "
-    "has not been traced yet, so EEPROM read/write is turned off for it. The "
-    "flash read and write are unaffected. Ask for this CAL to be traced before "
-    "cloning."
+    "NoDiCE didn't find the EEPROM driver wiring it has traced in this ECU's "
+    "flash (calibration {cal}), so it won't touch the EEPROM -- it won't guess "
+    "which pin is the chip-select on a live ECU. EEPROM read/write/clone is "
+    "turned off for this ECU; the flash read and write are unaffected. The "
+    "traced wiring is known for the 2013 WRX (AE5L500L/AE5L600L and tunes based "
+    "on them); another ROM has to be traced and its signature added first."
 )
 
 
-def _require_traced_eeprom(cal_id):
-    cal = (cal_id or "").strip().upper()
-    if cal not in TRACED_EEPROM_CALS:
+def eeprom_wiring(flash_bytes):
+    """Return the traced EEPROM wiring descriptor if `flash_bytes` contains
+    exactly one known driver signature, else None (absent, or ambiguous). This
+    is the gate: it works on a live ECU's flash or on a saved read, and it keys
+    off the ECU's OWN code, not its CAL name."""
+    flash_bytes = bytes(flash_bytes)
+    found = None
+    for sig, desc in EEPROM_WIRING_SIGNATURES:
+        n = flash_bytes.count(sig)
+        if n == 1:
+            if found is not None:
+                return None                  # two different signatures: ambiguous
+            found = desc
+        elif n > 1:
+            return None                      # same signature twice: ambiguous
+    return found
+
+
+def eeprom_supported_in_file(path):
+    """(ok, reason) for a saved flash read -- so NoDiCE can tell offline, before
+    touching any chip, whether this ECU's EEPROM can be cloned."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        return False, f"couldn't read {path}: {exc}"
+    desc = eeprom_wiring(data)
+    if desc:
+        return True, f"EEPROM wiring recognised ({desc})."
+    cal = data[CAL_ID_ADDR:CAL_ID_ADDR + CAL_ID_LEN].decode("latin-1", "replace").strip("\x00").strip()
+    return False, EEPROM_UNTRACED_TEXT.format(cal=cal or "unknown")
+
+
+def _gate_eeprom(kernel, on_status=None):
+    """Refuse (NotBuiltYet) unless the connected ECU's own flash carries a traced
+    EEPROM driver signature. Reads just the low-ROM window where the driver
+    lives. Uses the software on the ECU in front of us right now."""
+    say = on_status or (lambda m: None)
+    lo, hi = EEPROM_SIG_WINDOW
+    window = bytearray()
+    for addr in range(lo, hi, READ_PAGE):
+        window += kernel.read_area(addr, min(READ_PAGE, hi - addr))
+    desc = eeprom_wiring(window)
+    if not desc:
+        cal = kernel.read_area(CAL_ID_ADDR, CAL_ID_LEN).decode("latin-1", "replace").strip("\x00").strip()
         raise NotBuiltYet(EEPROM_UNTRACED_TEXT.format(cal=cal or "unknown"))
-    return cal
-
-
-def _resolve_cal(kernel, cal_id):
-    """The CAL to gate on: the one the caller passed, else the connected ECU's,
-    read from flash through the kernel (0x2004). Either way it must be traced."""
-    if cal_id is None:
-        raw = kernel.read_area(CAL_ID_ADDR, CAL_ID_LEN)
-        cal_id = raw.decode("latin-1").strip("\x00").strip()
-    return _require_traced_eeprom(cal_id)
+    say(f"EEPROM wiring recognised in this ECU's flash ({desc}).")
+    return desc
 
 
 def read_eeprom(device, cal_id, pins=None, on_status=None, conn_factory=None,
                 seed_to_key_fn=None):
     """Read the whole external EEPROM through the kernel and return its bytes.
-    Refused (NotBuiltYet) for a CAL whose EEPROM wiring isn't traced. If cal_id
-    is None it is read from the connected ECU. Read-only.
+    Refused (NotBuiltYet) unless the connected ECU's own flash carries a traced
+    EEPROM driver signature. `cal_id` is for messages only. Read-only.
     """
     from ..protocols.subaru import SubaruError
-    if cal_id is not None:
-        _require_traced_eeprom(cal_id)       # refuse before any car traffic
     say = on_status or (lambda m: None)
     factory = conn_factory or (lambda: _CanConnection(device, pins))
     say(NEVER_TESTED_NOTE)
     with factory() as channel:
         kernel = ensure_kernel(channel, seed_to_key_fn, say)
-        _resolve_cal(kernel, cal_id)         # gate (re-checks the connected ECU)
+        _gate_eeprom(kernel, say)            # refuse unless the wiring is traced
         size = kernel.eeprom_info()
         if not size:
             raise SubaruError(
@@ -724,24 +774,23 @@ def write_eeprom(device, cal_id, data, pins=None, on_status=None,
                  conn_factory=None, seed_to_key_fn=None, backup_path=None):
     """Write `data` to the external EEPROM through the kernel. The kernel reads
     every byte back and compares; this also re-reads the whole chip afterwards
-    and checks it matches. Refused for an untraced CAL.
+    and checks it matches. Refused unless the connected ECU's own flash carries
+    a traced EEPROM driver signature.
 
     If `backup_path` is given, the chip's CURRENT contents are read and saved
     there FIRST (so a donor's own immobiliser data can be put back). Strongly
     recommended when writing to a donor; offered by the UI, never forced.
 
-    If cal_id is None it is read from the connected ECU.
+    `cal_id` is for messages only.
     """
     from ..protocols.subaru import SubaruError
-    if cal_id is not None:
-        _require_traced_eeprom(cal_id)       # refuse before any car traffic
     say = on_status or (lambda m: None)
     factory = conn_factory or (lambda: _CanConnection(device, pins))
     data = bytes(data)
     say(NEVER_TESTED_NOTE)
     with factory() as channel:
         kernel = ensure_kernel(channel, seed_to_key_fn, say)
-        _resolve_cal(kernel, cal_id)         # gate (re-checks the connected ECU)
+        _gate_eeprom(kernel, say)            # refuse unless the wiring is traced
         size = kernel.eeprom_info()
         if not size:
             raise SubaruError(
@@ -773,15 +822,16 @@ def write_clone(device, cal_id, flash_image, eeprom_data, pins=None,
                 eeprom_backup_path=None, flash_backup_path=None, write_boot=False):
     """Write a clone (flash + EEPROM read from a good ECU) onto the connected
     spare ECU: EEPROM first (backing up the spare's own EEPROM), then the flash.
-    Both are read back and verified. Refused for an untraced CAL.
+    Both are read back and verified. The EEPROM write is refused unless the
+    spare's OWN flash carries a traced EEPROM driver signature (checked inside
+    write_eeprom, on the ECU in front of us now -- a spare may run a different
+    version than the donor file). `cal_id` is for messages only.
 
     The boot area may differ between the good ECU and the spare; by default it
     is left untouched (write_boot to include it) and any difference is reported,
     because a clone of a different hardware revision can carry a boot area the
     spare shouldn't run.
     """
-    if cal_id is not None:
-        _require_traced_eeprom(cal_id)       # EEPROM write also gates (on the spare)
     say = on_status or (lambda m: None)
     say("Cloning onto the spare ECU: EEPROM first, then the flash.")
     write_eeprom(device, cal_id, eeprom_data, pins=pins, on_status=say,

@@ -461,9 +461,12 @@ class Eeprom(unittest.TestCase):
     """The external-EEPROM (clone) path, against the simulated ECU. The CAL
     gate, read, write+read-back-verify, donor backup, and the combined clone."""
 
-    def _img(self, cal=b"AE5L600L", fill=0x00):
+    def _img(self, cal=b"AE5L600L", fill=0x00, traced=True):
         img = bytearray(fill.to_bytes(1, "big") * subaru.FLASH_SIZE)
         img[0x2004:0x2004 + 8] = cal
+        if traced:                                   # embed the EEPROM driver signature
+            sig = subaru.EEPROM_WIRING_SIGNATURES[0][0]
+            img[0x6800:0x6800 + len(sig)] = sig
         return bytes(img)
 
     def test_read_returns_chip_contents(self):
@@ -483,15 +486,49 @@ class Eeprom(unittest.TestCase):
         self.assertEqual(got, eep)
         self.assertEqual(len(got), 256)
 
-    def test_untraced_cal_refused_read_and_write(self):
-        with SimEcu(image=self._img(b"AE5L700L"), require_jump=True) as ecu:
+    def test_untraced_flash_refused_read_and_write(self):
+        # No driver signature in the flash -> refused, whatever the CAL says.
+        with SimEcu(image=self._img(b"AE5L700L", traced=False), require_jump=True) as ecu:
             with self.assertRaises(subaru.NotBuiltYet):
-                subaru.read_eeprom(None, "AE5L700L", conn_factory=_can_conn(ecu),
+                subaru.read_eeprom(None, None, conn_factory=_can_conn(ecu),
                                    seed_to_key_fn=subaru.seed_to_key)
             with self.assertRaises(subaru.NotBuiltYet):
-                subaru.write_eeprom(None, "AE5L700L", b"\x00" * 512,
+                subaru.write_eeprom(None, None, b"\x00" * 512,
                                     conn_factory=_can_conn(ecu),
                                     seed_to_key_fn=subaru.seed_to_key)
+
+    def test_gate_keys_off_signature_not_cal_name(self):
+        # A custom tune with an unknown CAL id but the traced driver present is
+        # allowed; the same CAL id without the driver is refused.
+        tune = bytearray(self._img(b"MYTUNE00", traced=True))
+        with SimEcu(image=bytes(tune), require_jump=True,
+                    eeprom=b"\x5A" * 512) as ecu:
+            got = subaru.read_eeprom(None, None, conn_factory=_can_conn(ecu),
+                                     seed_to_key_fn=subaru.seed_to_key)
+            self.assertEqual(got, b"\x5A" * 512)
+        self.assertIsNotNone(subaru.eeprom_wiring(self._img(b"MYTUNE00", traced=True)))
+        self.assertIsNone(subaru.eeprom_wiring(self._img(b"AE5L600L", traced=False)))
+
+    def test_real_stock_roms_carry_the_signature(self):
+        found = False
+        for name in ("AE5L600L-2013-USDM-Subaru-Impreza-WRX-MT.hex",
+                     "AE5L500L-2013-USDM-Subaru-Impreza-WRX-MT.hex"):
+            path = os.path.join(STOCK_DIR, name)
+            if os.path.exists(path):
+                found = True
+                self.assertIsNotNone(subaru.eeprom_wiring(open(path, "rb").read()),
+                                     f"{name} should carry the traced EEPROM signature")
+        if not found:
+            self.skipTest("stock WRX files not present")
+
+    def test_supported_in_file_offline(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            good = os.path.join(d, "good.bin"); bad = os.path.join(d, "bad.bin")
+            open(good, "wb").write(self._img(traced=True))
+            open(bad, "wb").write(self._img(traced=False))
+            self.assertTrue(subaru.eeprom_supported_in_file(good)[0])
+            self.assertFalse(subaru.eeprom_supported_in_file(bad)[0])
 
     def test_no_chip_stops_cleanly(self):
         with SimEcu(image=self._img(), require_jump=True,
